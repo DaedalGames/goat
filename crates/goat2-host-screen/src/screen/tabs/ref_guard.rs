@@ -79,9 +79,9 @@ impl Drop for PendingMutation<'_> {
 
 type Node = (Option<String>, u64);
 
-/// Rows compared on each side of a target.
+/// Rows compared on each side of a control whose label occurs once.
 const MAX_SIDE_ROWS: usize = 64;
-/// How far a target may move against what surrounds it, in CSS pixels.
+/// How far a target may move by itself, in CSS pixels.
 const MAX_DRIFT: f64 = 4.0;
 /// An unnamed picture of at least this width and height may be what the target is about.
 const TELLING_PICTURE: f64 = 96.0;
@@ -93,41 +93,21 @@ pub(super) struct RefGuard {
     signature: u64,
     // A delta reuses the previous handle for each unchanged row, updating its observation id.
     issued: HashMap<Node, (u64, Identity)>,
+    places: Arc<HashMap<Node, (f64, f64)>>,
 }
 
 /// What must stay the same for a ref to still mean the element the agent saw.
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 enum Identity {
-    /// The element, the rows that say what it acts on, and where it is among them.
+    /// The element and the rows that say what it acts on.
     Local {
         words: u64,
-        offsets: Vec<Option<(f64, f64)>>,
+        /// No other row has its label, so nothing but its place tells which row a shared toolbar belongs to.
+        is_single: bool,
+        is_disabled: bool,
     },
     /// Its surroundings cannot tell it apart, so only an unchanged page will do.
     Page,
-}
-
-impl Identity {
-    fn holds(&self, live: &Self) -> bool {
-        let (
-            Self::Local { words, offsets },
-            Self::Local {
-                words: live_words,
-                offsets: live_offsets,
-            },
-        ) = (self, live)
-        else {
-            return false;
-        };
-        words == live_words
-            && offsets.len() == live_offsets.len()
-            && offsets.iter().zip(live_offsets).all(|pair| match pair {
-                (Some(was), Some(is)) => {
-                    (was.0 - is.0).abs() <= MAX_DRIFT && (was.1 - is.1).abs() <= MAX_DRIFT
-                }
-                (was, is) => was.is_none() && is.is_none(),
-            })
-    }
 }
 
 fn key(item: &Value) -> Option<Node> {
@@ -136,6 +116,11 @@ fn key(item: &Value) -> Option<Node> {
         node.frame_id.map(|s| s.as_str().to_owned()),
         node.backend_node_id,
     ))
+}
+
+fn node_of(element: &Value, key: &str) -> Option<Node> {
+    let frame = element["frameId"].as_str().map(str::to_owned);
+    Some((frame, element[key].as_u64()?))
 }
 
 fn hash_of(value: impl Hash) -> u64 {
@@ -149,6 +134,42 @@ fn has_state(element: &Value, wanted: &[&str]) -> bool {
     states.any(|state| state.as_str().is_some_and(|s| wanted.contains(&s)))
 }
 
+fn places(page: &Value) -> HashMap<Node, (f64, f64)> {
+    let elements = page["elements"].as_array().into_iter().flatten();
+    let place = |element: &Value| {
+        let bounds = &element["bounds"];
+        let at = (bounds["x"].as_f64()?, bounds["y"].as_f64()?);
+        Some((node_of(element, "backendNodeId")?, at))
+    };
+    elements.filter_map(place).collect()
+}
+
+/// Whether an element went somewhere most of its document did not go: not a scroll, but a control moved to another row.
+fn moved_alone(
+    node: &Node,
+    then: &HashMap<Node, (f64, f64)>,
+    now: &HashMap<Node, (f64, f64)>,
+) -> bool {
+    let shift = |node: &Node| {
+        let (was, is) = (then.get(node)?, now.get(node)?);
+        Some((is.0 - was.0, is.1 - was.1))
+    };
+    let is_near = |a: (f64, f64), b: (f64, f64)| {
+        (a.0 - b.0).abs() <= MAX_DRIFT && (a.1 - b.1).abs() <= MAX_DRIFT
+    };
+    let Some(own) = shift(node).filter(|own| !is_near(*own, (0.0, 0.0))) else {
+        return false;
+    };
+    let others = then
+        .keys()
+        .filter(|other| other.0 == node.0)
+        .filter_map(shift);
+    let (all, along) = others.fold((0, 0), |(all, along), other| {
+        (all + 1, along + usize::from(is_near(own, other)))
+    });
+    along * 2 <= all
+}
+
 /// Times with seconds, which a clock changes without changing what a control does.
 static CLOCK: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
     regex::Regex::new(r"\b\d{1,2}:\d{2}:\d{2}\b").expect("a valid pattern")
@@ -156,49 +177,61 @@ static CLOCK: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
 
 struct Row<'a> {
     element: &'a Value,
+    /// The document it is in. A closed shadow root counts as one, because its rows come after all others.
+    document: (Option<&'a str>, bool),
     parent: Option<usize>,
-    /// The page has a parent for it that is no row.
-    orphan: bool,
     label: u64,
     words: u64,
+    /// The words without times.
+    calm_words: u64,
     /// Not all of its words are known.
-    opaque: bool,
-    timed: bool,
+    is_opaque: bool,
 }
 
-impl Row<'_> {
-    fn is_dialog(&self) -> bool {
-        matches!(
-            self.element["role"].as_str(),
-            Some("dialog" | "alertdialog")
-        )
-    }
-
-    fn words(&self, masks_clock: bool) -> u64 {
-        if !masks_clock || !self.timed {
-            return self.words;
-        }
-        let said = ["name", "text"]
-            .map(|key| CLOCK.replace_all(self.element[key].as_str().unwrap_or_default(), ""));
-        hash_of((&self.element["role"], said, &self.element["href"]))
-    }
-
-    fn offset_from(&self, other: &Self) -> Option<(f64, f64)> {
-        let place = |row: &Self| {
-            let bounds = &row.element["bounds"];
-            Some((bounds["x"].as_f64()?, bounds["y"].as_f64()?))
+impl<'a> Row<'a> {
+    fn new(element: &'a Value, parent: Option<usize>, is_whole: bool) -> Self {
+        use crate::direct_cdp::{oopif::OOPIF_ID_OFFSET, pierce::CLOSED_SHADOW_ID_OFFSET};
+        let said = ["name", "text"].map(|key| element[key].as_str().unwrap_or_default());
+        let label = (&element["role"], said, &element["field"]["kind"]);
+        let rest = (&element["href"], &element["level"], &element["omitted"]);
+        let is_masked = |s: &str| {
+            ["[redacted]", "[REDACTED]", "••••"]
+                .iter()
+                .any(|mark| s.contains(mark))
+                || s.ends_with(OBSERVATION_TRUNCATION_MARKER)
         };
-        let (own, other) = (place(self)?, place(other)?);
-        Some((own.0 - other.0, own.1 - other.1))
+        let is_large = ["width", "height"].iter().all(|side| {
+            element["bounds"][side]
+                .as_f64()
+                .is_some_and(|px| px >= TELLING_PICTURE)
+        });
+        let is_picture = matches!(element["role"].as_str(), Some("img" | "image"));
+        let id = element["backendNodeId"].as_u64().unwrap_or_default();
+        let is_closed = (CLOSED_SHADOW_ID_OFFSET..OOPIF_ID_OFFSET).contains(&id);
+        Self {
+            element,
+            document: (element["frameId"].as_str(), is_closed),
+            parent,
+            label: hash_of(label),
+            words: hash_of((label, rest)),
+            calm_words: hash_of((
+                &element["role"],
+                said.map(|s| CLOCK.replace_all(s, "")),
+                rest,
+            )),
+            is_opaque: !is_whole
+                || element["omitted"]
+                    .as_str()
+                    .is_some_and(|reason| reason != "sensitive")
+                || said.into_iter().any(is_masked)
+                || is_picture && is_large && element["name"].is_null(),
+        }
     }
-}
 
-/// Why no more rows are compared on one side of a target.
-#[derive(PartialEq)]
-enum End {
-    Boundary,
-    Limit,
-    Page,
+    fn heading_level(&self) -> Option<u64> {
+        let is_heading = self.element["role"] == "heading";
+        is_heading.then(|| self.element["level"].as_u64().unwrap_or(2))
+    }
 }
 
 /// The rows of one observed page, to find out what surrounds a target.
@@ -206,113 +239,44 @@ struct Surroundings<'a> {
     page: u64,
     rows: Vec<Row<'a>>,
     at: HashMap<Node, usize>,
-    frames: HashMap<&'a str, &'a Value>,
-    labels: HashMap<u64, usize>,
-    /// How many rows with a label have the same words before or after them.
-    sides: HashMap<(u64, bool, u64), usize>,
-    /// Whether the page goes on before the first row and after the last one.
-    goes_on: [bool; 2],
+    /// Whether the page goes on after the last row.
+    is_cut: bool,
 }
 
 impl<'a> Surroundings<'a> {
-    /// None when the read left out the rows that would tell its elements apart.
-    fn read(page: &'a Value, request: &ScreenTabRequest, cut: bool) -> Option<Self> {
+    /// None when the read left out rows that would tell its elements apart.
+    fn read(page: &'a Value, request: &ScreenTabRequest, is_cut: bool) -> Option<Self> {
         let ScreenTabRequest::Observe {
-            interactive_only,
-            query,
-            scope,
-            full_page,
+            interactive_only: None | Some(false),
+            query: None,
+            scope: None,
+            full_page: None | Some(true),
             ..
         } = request
         else {
             return None;
         };
-        if *interactive_only == Some(true) || query.is_some() {
-            return None;
-        }
         let elements = page["elements"].as_array()?;
         let whole = match page["wholeElements"].as_u64() {
-            _ if !cut => usize::MAX,
-            Some(count) => count as usize,
-            None => 0,
+            _ if !is_cut => usize::MAX,
+            count => count.unwrap_or(0) as usize,
         };
-        let node_of = |element: &Value, key: &str| {
-            let frame = element["frameId"].as_str().map(str::to_owned);
-            Some((frame, element[key].as_u64()?))
-        };
-        let at: HashMap<Node, usize> = elements
-            .iter()
-            .enumerate()
+        let nodes = elements.iter().enumerate();
+        let at: HashMap<Node, usize> = nodes
             .filter_map(|(index, element)| Some((node_of(element, "backendNodeId")?, index)))
             .collect();
-        let frames: HashMap<&str, &Value> = page["frames"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|frame| Some((frame["frameId"].as_str()?, frame)))
-            .collect();
-        let parent_of = |element: &Value| {
-            let (frame, parent) = node_of(element, "parentBackendNodeId")?;
-            // The parent of a frame's first elements is the <iframe> in the document around it.
-            let outer = frame
-                .as_deref()
-                .and_then(|id| frames.get(id)?["parentFrameId"].as_str());
-            let outer = outer.map(str::to_owned);
-            at.get(&(frame, parent))
-                .or_else(|| at.get(&(outer, parent)))
-                .copied()
-        };
-        let rows: Vec<Row> = elements
-            .iter()
-            .enumerate()
-            .map(|(index, element)| {
-                let kind = &element["field"]["kind"];
-                let label = (&element["role"], &element["name"], &element["text"], kind);
-                let said = || {
-                    ["name", "text"]
-                        .into_iter()
-                        .filter_map(|key| element[key].as_str())
-                };
-                let is_wide = |side: &str| {
-                    element["bounds"][side]
-                        .as_f64()
-                        .is_some_and(|px| px >= TELLING_PICTURE)
-                };
-                let parent = parent_of(element);
-                Row {
-                    element,
-                    orphan: parent.is_none() && element["parentBackendNodeId"].is_u64(),
-                    parent,
-                    label: hash_of(label),
-                    words: hash_of((
-                        label,
-                        &element["href"],
-                        &element["level"],
-                        &element["omitted"],
-                    )),
-                    opaque: index >= whole
-                        || element["omitted"]
-                            .as_str()
-                            .is_some_and(|reason| reason != "sensitive")
-                        || said().any(|s| {
-                            s.contains("[REDACTED]") || s.ends_with(OBSERVATION_TRUNCATION_MARKER)
-                        })
-                        || (element["role"] == "img"
-                            && element["name"].is_null()
-                            && is_wide("width")
-                            && is_wide("height")),
-                    timed: said().any(|s| CLOCK.is_match(s)),
-                }
-            })
-            .collect();
-        let mut labels = HashMap::new();
-        for row in &rows {
-            *labels.entry(row.label).or_default() += 1;
-        }
-        // A button elsewhere can act on what is chosen anywhere on the page.
+        let parent = |element| at.get(&node_of(element, "parentBackendNodeId")?).copied();
+        let rows = elements.iter().enumerate();
+        let rows = rows.map(|(index, element)| Row::new(element, parent(element), index < whole));
+        // A button can act on what is chosen anywhere on the page.
         let chosen: Vec<_> = elements
             .iter()
-            .filter(|element| has_state(element, &["checked", "mixed", "selected", "pressed"]))
+            .filter(|element| {
+                has_state(
+                    element,
+                    &["active", "checked", "mixed", "pressed", "selected"],
+                )
+            })
             .map(|element| {
                 (
                     &element["frameId"],
@@ -321,156 +285,148 @@ impl<'a> Surroundings<'a> {
                 )
             })
             .collect();
-        let partial = scope.is_some() || *full_page == Some(false);
-        let mut surroundings = Self {
-            page: hash_of((
-                &page["surfaceGeneration"],
-                &page["url"],
-                &page["dialog"],
-                chosen,
-            )),
-            rows,
+        let shown = ["surfaceGeneration", "url", "frames", "dialog"].map(|key| &page[key]);
+        Some(Self {
+            page: hash_of((shown, chosen)),
+            rows: rows.collect(),
             at,
-            frames,
-            labels,
-            sides: HashMap::new(),
-            goes_on: [partial, partial || cut],
-        };
-        for index in 0..surroundings.rows.len() {
-            for after in [false, true] {
-                if surroundings.has_twin(index) {
-                    let side = surroundings.side_words(index, after);
-                    *surroundings.sides.entry(side).or_default() += 1;
-                }
+            is_cut,
+        })
+    }
+
+    /// The rows from after start to before end in the document of a row.
+    fn between(&self, row: usize, start: usize, end: usize) -> Vec<usize> {
+        let document = self.rows[row].document;
+        let range = start..end.max(start);
+        range
+            .filter(|&other| self.rows[other].document == document)
+            .collect()
+    }
+
+    /// The headings above a row, each of a higher rank than the one below it.
+    fn headings_above(&self, index: usize) -> Vec<usize> {
+        let mut rank = u64::MAX;
+        let mut above = self.between(index, 0, index);
+        above.reverse();
+        above.retain(|&row| {
+            let is_above = self.rows[row]
+                .heading_level()
+                .is_some_and(|level| level < rank);
+            if is_above {
+                rank = self.rows[row].heading_level().unwrap_or(rank);
             }
-        }
-        Some(surroundings)
-    }
-
-    fn has_twin(&self, index: usize) -> bool {
-        self.labels[&self.rows[index].label] > 1
-    }
-
-    /// The rows of the same document on one side, up to a row with the same label or the heading of a section.
-    fn side(&self, index: usize, after: bool) -> (Vec<usize>, End) {
-        let target = &self.rows[index];
-        let path: Box<dyn Iterator<Item = usize>> = if after {
-            Box::new(index + 1..self.rows.len())
-        } else {
-            Box::new((0..index).rev())
-        };
-        let mut side = Vec::new();
-        for next in
-            path.filter(|&next| self.rows[next].element["frameId"] == target.element["frameId"])
-        {
-            let row = &self.rows[next];
-            if row.label == target.label {
-                return (side, End::Boundary);
-            }
-            if side.len() == MAX_SIDE_ROWS {
-                return (side, End::Limit);
-            }
-            side.push(next);
-            if row.element["role"] == "heading" && !self.has_twin(next) {
-                return (side, End::Boundary);
-            }
-        }
-        (side, End::Page)
-    }
-
-    fn side_words(&self, index: usize, after: bool) -> (u64, bool, u64) {
-        let (side, _) = self.side(index, after);
-        let words: Vec<u64> = side.iter().map(|&row| self.rows[row].words).collect();
-        (self.rows[index].label, after, hash_of(words))
-    }
-
-    fn ancestors(&self, index: usize) -> impl Iterator<Item = usize> {
-        std::iter::successors(self.rows[index].parent, |&row| self.rows[row].parent)
-            .take(MAX_NESTING)
-    }
-
-    fn inside(&self, index: usize) -> impl Iterator<Item = usize> {
-        (index + 1..self.rows.len())
-            .take_while(move |&row| self.ancestors(row).any(|around| around == index))
-    }
-
-    /// The rows of the dialog a target is in. Where the page's own containers are no rows, a dialog that began shortly
-    /// before the target counts as around it.
-    fn dialog_rows(&self, index: usize) -> Vec<usize> {
-        if let Some(dialog) = self
-            .ancestors(index)
-            .find(|&row| self.rows[row].is_dialog())
-        {
-            return self.inside(dialog).collect();
-        }
-        let is_known = |row: usize| !self.rows[row].orphan;
-        if is_known(index) && self.ancestors(index).all(is_known) {
-            return Vec::new();
-        }
-        let frame = &self.rows[index].element["frameId"];
-        let near = index.saturating_sub(MAX_SIDE_ROWS)..index;
-        let mut before = near
-            .rev()
-            .filter(|&row| self.rows[row].element["frameId"] == *frame);
-        before
-            .find(|&row| self.rows[row].is_dialog())
-            .map_or_else(Vec::new, |dialog| (dialog..index).collect())
+            is_above
+        });
+        above
     }
 
     fn identity(&self, node: &Node) -> Option<Identity> {
-        use crate::direct_cdp::{oopif::OOPIF_ID_OFFSET, pierce::CLOSED_SHADOW_ID_OFFSET};
         let index = *self.at.get(node)?;
-        // Elements of closed shadow roots come after all others, away from what is around them.
-        if (CLOSED_SHADOW_ID_OFFSET..OOPIF_ID_OFFSET).contains(&node.1) {
+        let target = &self.rows[index];
+        if target.document.1 {
             return Some(Identity::Page);
         }
-        let target = &self.rows[index];
-        let has_twin = self.has_twin(index);
-        let mut context = BTreeSet::from([index]);
-        for after in [false, true] {
-            let (side, end) = self.side(index, after);
-            let is_unseen = match end {
-                End::Boundary => false,
-                End::Limit => has_twin,
-                End::Page => self.goes_on[usize::from(after)],
-            };
-            if is_unseen || has_twin && self.sides[&self.side_words(index, after)] > 1 {
+        let same = self.between(index, 0, self.rows.len());
+        let twins: Vec<usize> = same
+            .iter()
+            .copied()
+            .filter(|&row| self.rows[row].label == target.label)
+            .collect();
+        let is_single = twins.len() == 1;
+        let place = same.partition_point(|&row| row < index);
+        let own: Vec<usize>;
+        let mut around: Vec<usize>;
+        if is_single {
+            let end = same.len().min(place + 1 + MAX_SIDE_ROWS);
+            if self.is_cut && end == same.len() {
                 return Some(Identity::Page);
             }
-            context.extend(side);
+            own = Vec::new();
+            around = same[place.saturating_sub(MAX_SIDE_ROWS)..end].to_vec();
+        } else {
+            let gaps = twins
+                .windows(2)
+                .map(|pair| self.between(index, pair[0] + 1, pair[1]).len());
+            let (least, most) = gaps.fold((usize::MAX, 0), |(least, most), gap| {
+                (least.min(gap), most.max(gap))
+            });
+            // What a twin has on each side: up to the next one, and as far as others reach at either end of the list.
+            let side = |twin: usize, after: bool| {
+                let at = twins.partition_point(|&row| row < twin);
+                match (
+                    after,
+                    at.checked_sub(1).map(|at| twins[at]),
+                    twins.get(at + 1),
+                ) {
+                    (false, Some(before), _) => self.between(index, before + 1, twin),
+                    (true, _, Some(&next)) => self.between(index, twin + 1, next),
+                    (false, None, _) => {
+                        let above = self.between(index, 0, twin);
+                        above[above.len().saturating_sub(least)..].to_vec()
+                    }
+                    (true, _, None) => {
+                        let below = self.between(index, twin + 1, self.rows.len());
+                        below[..below.len().min(most)].to_vec()
+                    }
+                }
+            };
+            let words = |rows: &[usize]| {
+                rows.iter()
+                    .map(|&row| self.rows[row].words)
+                    .collect::<Vec<_>>()
+            };
+            for after in [false, true] {
+                let side_words = words(&side(index, after));
+                let is_like =
+                    |&&twin: &&usize| twin != index && words(&side(twin, after)) == side_words;
+                if twins.iter().any(|twin| is_like(&twin)) {
+                    return Some(Identity::Page);
+                }
+            }
+            if self.is_cut && twins.last() == Some(&index) {
+                return Some(Identity::Page);
+            }
+            own = [side(index, false), side(index, true)].concat();
+            // The title of the whole list stands above its first row.
+            let above = self.between(index, 0, twins[0]);
+            around = above[..above.len().saturating_sub(least)].to_vec();
+            around.extend(self.headings_above(index));
         }
-        context.extend(self.ancestors(index));
-        context.extend(self.inside(index));
-        context.extend(self.dialog_rows(index));
-        if context.iter().any(|&row| self.rows[row].opaque) {
+        let parents = std::iter::successors(target.parent, |&row| self.rows[row].parent);
+        around.extend(parents.take(MAX_NESTING));
+        // Where a document stands in the one around it is not known, so all others count.
+        around
+            .extend((0..self.rows.len()).filter(|&row| self.rows[row].document != target.document));
+        around.sort_unstable();
+        around.dedup();
+        if [index]
+            .iter()
+            .chain(&own)
+            .chain(&around)
+            .any(|&row| self.rows[row].is_opaque)
+        {
             return Some(Identity::Page);
         }
         let mut state = DefaultHasher::new();
-        self.page.hash(&mut state);
-        let mut frame = target.element["frameId"].as_str();
-        for _ in 0..MAX_NESTING {
-            let Some(shown) = frame.and_then(|id| self.frames.get(id)) else {
-                break;
-            };
-            shown["url"].hash(&mut state);
-            frame = shown["parentFrameId"].as_str();
-        }
-        for &at in &context {
-            let row = &self.rows[at];
-            (at == index).hash(&mut state);
-            row.words(!has_twin && at != index).hash(&mut state);
-            has_state(row.element, &["expanded"]).hash(&mut state);
-            has_state(row.element, &["collapsed"]).hash(&mut state);
-            if has_twin {
+        let own_field = (!is_single).then(|| &target.element["field"]["value"]);
+        (self.page, target.words, own_field).hash(&mut state);
+        for (rows, is_own) in [(&own, true), (&around, false)] {
+            for &at in rows {
+                let row = &self.rows[at];
                 let field = &row.element["field"];
-                (&field["value"], &field["selected"]).hash(&mut state);
+                (at == index, if is_own { row.words } else { row.calm_words }).hash(&mut state);
+                is_own
+                    .then(|| (&field["value"], &field["selected"]))
+                    .hash(&mut state);
             }
         }
-        let others = context.iter().filter(|&&at| at != index && !has_twin);
-        let others = others.map(|&at| &self.rows[at]).filter(|row| !row.timed);
+        for open in ["expanded", "collapsed"] {
+            has_state(target.element, &[open]).hash(&mut state);
+        }
         Some(Identity::Local {
             words: state.finish(),
-            offsets: others.map(|row| target.offset_from(row)).collect(),
+            is_single,
+            is_disabled: has_state(target.element, &["disabled"]),
         })
     }
 }
@@ -542,6 +498,7 @@ impl RefGuard {
             request: Arc::new(request),
             signature: signature(page),
             issued,
+            places: Arc::new(places(page)),
         }
     }
 }
@@ -576,7 +533,7 @@ pub(super) async fn verify(
     thread: &goat2_contracts::ThreadId,
     deadline: Instant,
 ) -> Result<(), Value> {
-    let (request, signature_then, targets) = {
+    let (request, signature_then, places_then, targets) = {
         let table = tabs.lock().unwrap();
         let stored = table.tabs.get(id).ok_or_else(stale)?;
         if method.effecting()
@@ -608,24 +565,45 @@ pub(super) async fn verify(
             if item["generation"] != *generation {
                 return Err(stale());
             }
-            targets.push((node, seen.clone()));
+            targets.push((node, *generation, *seen));
         }
-        (guard.request.clone(), guard.signature, targets)
+        let places = guard.places.clone();
+        (guard.request.clone(), guard.signature, places, targets)
     };
     let live = send_and_unwrap(port, thread, (*request).clone(), deadline, false)
         .await
         .map_err(|(error, _)| error)?;
-    let changed: Vec<Node> = if signature(&live.value) == signature_then {
-        Vec::new()
+    let is_changed: Vec<bool> = if signature(&live.value) == signature_then {
+        vec![false; targets.len()]
     } else {
-        let cut = live.truncated || live.value["truncated"] == true;
-        let page = Surroundings::read(&live.value, &request, cut);
-        let is_same = |(node, seen): &(Node, Identity)| {
+        let is_cut = live.truncated || live.value["truncated"] == true;
+        let page = Surroundings::read(&live.value, &request, is_cut);
+        let places_now = places(&live.value);
+        let is_same = |node: &Node, seen: Identity| {
             let now = page.as_ref().and_then(|page| page.identity(node));
-            now.is_some_and(|now| seen.holds(&now))
+            let (
+                Identity::Local {
+                    words,
+                    is_single,
+                    is_disabled,
+                },
+                Some(Identity::Local {
+                    words: now,
+                    is_disabled: off,
+                    ..
+                }),
+            ) = (seen, now)
+            else {
+                return false;
+            };
+            words == now
+                && (is_disabled || !off)
+                && !(is_single && moved_alone(node, &places_then, &places_now))
         };
-        let changed = targets.into_iter().filter(|target| !is_same(target));
-        changed.map(|(node, _)| node).collect()
+        targets
+            .iter()
+            .map(|(node, _, seen)| !is_same(node, *seen))
+            .collect()
     };
     let mut table = tabs.lock().unwrap();
     let snapshot = table
@@ -638,10 +616,21 @@ pub(super) async fn verify(
         .as_mut()
         .filter(|guard| Arc::ptr_eq(&request, &guard.request))
         .ok_or_else(stale)?;
-    if changed.is_empty() {
+    // Another call may have found one of them changed meanwhile.
+    let is_issued = |(node, generation, _): &(Node, u64, Identity)| {
+        guard
+            .issued
+            .get(node)
+            .is_some_and(|(known, _)| known == generation)
+    };
+    if !is_changed.contains(&true) && targets.iter().all(is_issued) {
         return Ok(());
     }
-    for node in &changed {
+    for ((node, ..), _) in targets
+        .iter()
+        .zip(&is_changed)
+        .filter(|(_, changed)| **changed)
+    {
         guard.issued.remove(node);
     }
     // A delta would leave out a row whose own words are the same, and with it the fresh handle.
