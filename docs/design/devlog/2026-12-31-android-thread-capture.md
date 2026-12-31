@@ -113,3 +113,21 @@ then returned an empty rectangle for a visible tile in `b6427abb1c5`. At `2322ac
 keeps the mounted region selected at start. Command output registers its scroll region alongside
 the feed, approvals and questions. All six cases passed in the native graphics test
 `Beta29ScrollComposerStabilityTest.longScreenshotHandlesFoldingCommandsAndResolvedApprovals`.
+
+### Pending child questions and integration
+
+The mobile audit on `a6f78368bdc` identified the outer list of child questions as a separate capture
+target. The regression at `8e1d6886e28` verified the 534 px list height on a 411 × 891 dp screen at
+2× density, then resolved eight requests after dispatch and before draw. The original callback
+returned no result and threw `LayoutNode should be attached to an owner` at
+`ComposeScrollCaptureCallback.android.kt:169`.
+
+At `a961ae8ee82`, `ThreadPendingRequestSlot.kt:77–83` registers the list's own scroll state. Both
+native capture tests passed with the host library. Removing the whole slot completes the pending
+request once with an empty rectangle. The next capture returns a real tile with no exception.
+The independent sibling feed case still receives its tiles. The two checks share the existing
+activity harness, including the Android image surface, frame dispatch and exception handling.
+
+Merge `6470b3121d4` incorporates `0bcbb62fd15c977de4e136cfb889cf93d3c2127c`. The only conflict
+was the Android Rust test list. The 339 selectors equal the union of the two parents without
+omissions or duplicates.
