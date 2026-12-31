@@ -278,11 +278,15 @@
   if (spec.mode === 'count') return { status: 'ok', count: nodes.length };
   if (nodes.length === 0) return { status: 'missing' };
   if (nodes.length > 1) {
-    const candidates = nodes.slice(0, 5).map((el) => ({ role: implicitRole(el) || el.tagName.toLowerCase(), name: accessibleName(el).slice(0, 80) }));
+    // A name is whole or left out: the host cannot recognise half a secret, and a field's words were typed.
+    const nameOf = (el) => {
+      const name = el.isContentEditable || el.querySelector('input, textarea, [contenteditable]') ? '' : accessibleName(el);
+      return name.length > 80 ? '' : name;
+    };
+    const candidates = nodes.slice(0, 5).map((el) => ({ role: implicitRole(el) || el.tagName.toLowerCase(), name: nameOf(el) }));
     return { status: 'ambiguous', count: nodes.length, candidates };
   }
   const [only] = nodes;
-  if (spec.mode === 'single') return { status: 'ok', single: true };
   if (spec.mode === 'text') return { status: 'ok', text: textOf(only) };
   const sel = uniqueSelector(only);
   return sel ? { status: 'ok', selector: sel } : { status: 'unreachable' };

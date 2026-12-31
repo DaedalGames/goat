@@ -85,15 +85,12 @@ const __isChainSelector = (target) =>
 const __describeSteps = (steps) => 'locator ' + __safeStringify(steps);
 const __combineCss = (steps) =>
   steps.length === 1 ? steps[0].selector : steps.map((step) => (step.selector.includes(',') ? ':is(' + step.selector + ')' : step.selector)).join(' ');
-// The selector of a chain the host can resolve alone, as it takes the first match. A lone id names
-// one element; any other selector is counted first unless .first() asked for the first match.
+// The selector of a chain the host can resolve alone, as it takes the first match. Such a chain never
+// asks the page: GOAT refuses to fill a secret on a page a script has run on.
 const __directSelector = (steps) => {
   const last = steps[steps.length - 1];
-  const first = steps.length > 1 && last.kind === 'nth' && last.index === 0;
-  const css = first ? steps.slice(0, -1) : steps;
-  if (!css.every((step) => step.kind === 'css')) return undefined;
-  const selector = __combineCss(css);
-  return { selector, sure: first || /^#[\w-]+$/.test(selector) };
+  const css = steps.length > 1 && last.kind === 'nth' && last.index === 0 ? steps.slice(0, -1) : steps;
+  return css.every((step) => step.kind === 'css') ? __combineCss(css) : undefined;
 };
 // Optional leading CSS scope steps, one role step, then filter and nth steps: observe() answers these.
 const __rolePlan = (steps) => {
@@ -130,13 +127,19 @@ const __isCapTruncated = (observation) =>
     (Array.isArray(observation.omitted) && observation.omitted.some((entry) => entry && entry.kind === 'cap'))));
 
 const __ambiguous = (steps, count, candidates) => {
-  const named = candidates.slice(0, 5).map((item) =>
-    (Number.isInteger(item.index) ? '[' + item.index + '] ' : '') + item.role + (item.name ? ' ' + __jsonStringify(String(item.name).slice(0, 80)) : ''));
+  const named = candidates.slice(0, 5).map((item) => {
+    const role = /^[a-z][a-z-]{0,39}$/.test(item.role) ? item.role : 'element';
+    const name = typeof item.name === 'string' && item.name.length > 0 && item.name.length <= 80 ? ' ' + __jsonStringify(item.name) : '';
+    return (Number.isInteger(item.index) ? '[' + item.index + '] ' : '') + role + name;
+  });
+  const total = Number.isInteger(count) ? count : 'Several';
   const more = count > named.length && named.length > 0 ? ' and ' + (count - named.length) + ' more' : '';
-  return new ScreenError('target_ambiguous', count + ' elements match ' + __describeSteps(steps) +
+  return new ScreenError('target_ambiguous', total + ' elements match ' + __describeSteps(steps) +
     (named.length > 0 ? ': ' + named.join(', ') + more : '') +
     '; narrow with .first(), .nth(i), or .filter({ hasText }). Nothing was sent.', true);
 };
+const __missing = (steps, waitMs) =>
+  new ScreenError('target_missing', 'Nothing matches ' + __describeSteps(steps) + (waitMs > 0 ? ' within ' + waitMs + ' ms' : '') + '; nothing was sent.', true);
 // Asks the page itself, read-only. Answers undefined when nothing matches yet.
 const __askPage = async (page, steps, mode) => {
   const spec = __safeStringify({ steps, mode });
@@ -179,25 +182,23 @@ const __findLocator = async (page, steps, mode, waitMs) => {
     const found = plan ? await __askObservation(page, steps, mode, plan, turn > 0) : await __askPage(page, steps, mode);
     if (found !== undefined) return found;
     const left = end - __locatorNow();
-    if (left <= 0) {
-      const waited = waitMs > 0 ? ' within ' + waitMs + ' ms' : '';
-      throw new ScreenError('target_missing', 'Nothing matches ' + __describeSteps(steps) + waited + '; nothing was sent.', true);
-    }
+    if (left <= 0) throw __missing(steps, waitMs);
     await __sleep(Math.min(left, __LOCATOR_DELAYS_MS[Math.min(turn, __LOCATOR_DELAYS_MS.length - 1)]));
   }
 };
-const __locatorTarget = async (page, steps, waitMs) => {
-  const direct = __directSelector(steps);
-  if (!direct) return __findLocator(page, steps, 'selector', waitMs);
-  if (direct.sure) return direct.selector;
-  try { await __findLocator(page, steps, 'single', waitMs); }
-  catch (raw) {
-    // A page that holds a filled secret answers no question about itself, and the host can still
-    // resolve the selector. The question only reads, so nothing was done.
-    const error = __error(raw);
-    if (['target_missing', 'target_ambiguous', 'invalid_argument'].includes(error.code)) throw error;
+const __NO_ELEMENT = new Set(['target_missing', 'field_mismatch']);
+// Runs an action on a selector. When the host finds no element and has sent nothing, the action waits
+// for one to appear and runs once more.
+const __onSelector = async (page, steps, selector, waitMs, run) => {
+  try {
+    const done = await run(selector);
+    if (waitMs === 0 || !done || done.verdict !== 'refused' || done.nothingSent !== true || !__NO_ELEMENT.has(done.refusalCode)) return done;
+  } catch (error) {
+    if (waitMs === 0 || !(error instanceof ScreenError) || error.nothingSent !== true || !__NO_ELEMENT.has(error.code)) throw error;
   }
-  return direct.selector;
+  const { met } = await page.common.waitFor({ target: selector, state: 'attached' }, { timeoutMs: waitMs });
+  if (!met) throw __missing(steps, waitMs);
+  return run(selector);
 };
 
 const __locatorMethod = (fn, allowRegex = false) => (...args) => {
@@ -230,7 +231,10 @@ const __requireText = (what, text) => {
 
 const __makeLocator = (page, steps) => {
   const next = (...more) => __makeLocator(page, [...steps, ...more]);
-  const target = (waitMs) => __locatorTarget(page, steps, waitMs);
+  const act = async (waitMs, run) => {
+    const selector = __directSelector(steps);
+    return selector === undefined ? run(await __findLocator(page, steps, 'selector', waitMs)) : __onSelector(page, steps, selector, waitMs, run);
+  };
   const loc = Object.create(__guestObjectPrototype);
   loc.nth = __locatorMethod((index) => {
     if (!Number.isInteger(index)) throw __locatorProblem('nth(index) requires an integer index');
@@ -251,32 +255,33 @@ const __makeLocator = (page, steps) => {
   loc.getByPlaceholder = __locatorMethod((text, options = {}) => next(__parseTextStep('placeholder', 'getByPlaceholder', text, options)), true);
   loc.getByTestId = __locatorMethod((id) => next(__parseTestIdStep(id)));
   // click and hover also give the host the time they were given, for a target that is covered or still moving.
+  const timed = ({ options, waitMs }, given) => (given && given.timeoutMs > 0 ? { ...options, timeoutMs: waitMs } : options);
   loc.click = __locatorMethod(async (given = {}) => {
-    const { waitMs } = __locatorOptions('click options', given, ['button', 'count', 'send', 'verify', 'modifiers', 'throwOnRefusal', 'checked']);
-    return page.common.click(await target(waitMs), given);
+    const parsed = __locatorOptions('click options', given, ['button', 'count', 'send', 'verify', 'modifiers', 'throwOnRefusal', 'checked']);
+    return act(parsed.waitMs, (target) => page.common.click(target, timed(parsed, given)));
   });
   loc.hover = __locatorMethod(async (given = {}) => {
-    const { waitMs } = __locatorOptions('hover options', given, []);
-    return page.common.hover(await target(waitMs), given);
+    const parsed = __locatorOptions('hover options', given, []);
+    return act(parsed.waitMs, (target) => page.common.hover(target, timed(parsed, given)));
   });
   loc.type = __locatorMethod(async (text, given = {}) => {
     const { options, waitMs } = __locatorOptions('type options', given, ['send', 'verify', 'throwOnRefusal']);
     __requireText('type(text, opts?)', text);
-    return page.common.type(text, await target(waitMs), options);
+    return act(waitMs, (target) => page.common.type(text, target, options));
   });
   loc.fill = __locatorMethod(async (text, given = {}) => {
     const { options, waitMs } = __locatorOptions('setValue options', given, ['throwOnRefusal']);
     __requireText('fill(text, opts?)', text);
-    return page.common.setValue(await target(waitMs), text, options);
+    return act(waitMs, (target) => page.common.setValue(target, text, options));
   });
   loc.press = __locatorMethod(async (key, given = {}) => {
     __keys(key, true);
     const { options, waitMs } = __locatorOptions('press options', given, ['send', 'destructive', 'verify', 'holdMs', 'delivery_mode', 'deliveryMode', 'throwOnRefusal']);
-    return page.common.press(key, await target(waitMs), options);
+    return act(waitMs, (target) => page.common.press(key, target, options));
   });
   loc.select = __locatorMethod(async (value, given = {}) => {
     const { waitMs } = __locatorOptions('select options', given, []);
-    return page.select(await target(waitMs), value);
+    return act(waitMs, (target) => page.select(target, value));
   });
   loc.text = __locatorMethod(async (given = {}) => __findLocator(page, steps, 'text', __locatorOptions('text options', given, []).waitMs));
   loc.count = __locatorMethod((...extra) => { __noArguments('count', extra); return __findLocator(page, steps, 'count', 0); });

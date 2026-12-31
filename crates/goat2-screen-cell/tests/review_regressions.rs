@@ -1991,16 +1991,17 @@ fn a_locator_waits_for_its_element_and_refuses_several() {
             try { await run(); return 'sent'; } catch (e) { return [e.code, e.nothingSent, e.message]; }
           };
           const late = await tab.getByText('Ready').text();
-          const several = await refusal(() => tab.locator('.row').click());
+          const several = await refusal(() => tab.getByText('Row').click());
           await tab.locator('.row').first().click();
           const gone = await refusal(() => tab.getByText('Gone').click({ timeoutMs: 0 }));
-          // After a secret fill the page answers no question, and the host resolves the selector.
-          await tab.locator('.row').hover();
+          // A plain CSS locator never runs a script in the page: a secret fill would be refused after it.
+          await tab.locator('.late').fill('x');
+          const none = await refusal(() => tab.locator('.none').click({ timeoutMs: 0 }));
           await tab.click('li >> text="Save"');
           const bad = [];
           for (const target of ['li >> nth=x', 'text=/a/', 'li >> ']) bad.push((await refusal(() => tab.click(target)))[0]);
           bad.push((await refusal(() => tab.locator('nth=0')))[0], (await refusal(() => tab.locator('.row').click({ timeoutMs: -1 })))[0]);
-          return { late, several, gone: gone[0], bad };
+          return { late, several, gone: gone[0], none: none[0], bad };
         })()"##,
     );
     let bound = json!({"v":{"targetRef":target_ref("tab", "tab-1"),"tab":{"tabId":"t1"}}});
@@ -2012,11 +2013,13 @@ fn a_locator_waits_for_its_element_and_refuses_several() {
         r##"[
           ["tab_evaluate", {}, {"v":{"result":{"status":"missing"}}}],
           ["tab_evaluate", {}, {"v":{"result":{"status":"ok","text":"Ready"}}}],
-          ["tab_evaluate", {}, {"v":{"result":{"status":"ambiguous","count":7,"candidates":[{"role":"row","name":"Row 1"},{"role":"row","name":""}]}}}],
+          ["tab_evaluate", {}, {"v":{"result":{"status":"ambiguous","count":7,"candidates":[{"role":"row","name":"Row 1"},{"role":"X\\n!","name":""}]}}}],
           ["click", {"selector":".row"}, {"v":{},"c":"confirmed"}],
           ["tab_evaluate", {}, {"v":{"result":{"status":"missing"}}}],
-          ["tab_evaluate", {}, {"code":"redaction_refused","effectStarted":false}],
-          ["hover", {"selector":".row"}, {"v":{},"c":"confirmed"}],
+          ["set_value", {"selector":".late"}, {"code":"field_mismatch","effectStarted":false}],
+          ["wait_for", {"selector":".late","state":"attached","timeoutMs":3000}, {"v":{"status":"met"}}],
+          ["set_value", {"selector":".late"}, {"v":{},"c":"confirmed"}],
+          ["click", {"selector":".none","timeoutMs":null}, {"code":"field_mismatch","effectStarted":false}],
           ["tab_evaluate", {}, {"v":{"result":{"status":"ok","selector":"html > li"}}}],
           ["click", {"selector":"html > li"}, {"v":{},"c":"confirmed"}]
         ]"##,
@@ -2024,13 +2027,14 @@ fn a_locator_waits_for_its_element_and_refuses_several() {
     let value = p.next_work()["value"].take();
     let said = value["several"][2].as_str().unwrap();
     assert!(said.starts_with("7 elements match locator"), "{said}");
-    assert!(said.contains(r#": row "Row 1", row and 5 more; narrow with .first()"#));
+    assert!(said.contains(r#": row "Row 1", element and 5 more; narrow with .first()"#));
     assert_eq!(
         json!([
             value["late"],
             value["several"][0],
             value["several"][1],
             value["gone"],
+            value["none"],
             value["bad"]
         ]),
         json!([
@@ -2038,6 +2042,7 @@ fn a_locator_waits_for_its_element_and_refuses_several() {
             "target_ambiguous",
             true,
             "target_missing",
+            "field_mismatch",
             vec!["invalid_argument"; 5]
         ]),
     );

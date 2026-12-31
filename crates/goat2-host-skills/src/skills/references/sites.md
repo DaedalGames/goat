@@ -135,10 +135,13 @@ Runtime patterns for driving web pages and web apps through GOAT's browser in `g
 - `tab.locator` and the string targets of `click`, `hover`, `type`, `press`, `setValue` and `select` also take
   `text=Save` (part of the text), `text="Save"` (the whole text) and `>>` chains such as `li >> nth=-1`.
 - A locator action waits up to 3 seconds for its element. Pass `{ timeoutMs }` (0 to 30000) to change that; `0` looks
-  once. `count()` never waits.
-- A locator that fits several elements is refused as `target_ambiguous` with up to five of them, and nothing is sent.
-  Add `.first()` when the first one is meant. A plain CSS string passed straight to `tab.click` still takes the first
-  match, and so does a CSS locator after a secret fill, when the page is not asked any more.
+  once. `count()` never waits, and the cell's own deadline still ends a longer wait.
+- A role, text, label, placeholder or test id locator or a `>>` chain that fits several elements is refused as
+  `target_ambiguous` with up to five of them, and nothing is sent. Add `.first()` when the first one is meant. A plain
+  CSS locator still takes the first match.
+- Before a login or secret fill, use `getByRole`, plain CSS or observed numbers. Text, label, placeholder and test id
+  locators, chains, `count()` and `text()` of a CSS locator, and `getByRole` on a page too large to observe whole run a
+  read-only script in the page, and GOAT refuses to fill a secret there until the page has loaded a new document.
 - `await tab.waitFor({ load: "networkIdle" })` waits until the page has loaded and its main frame and own origin had no
   open request for half a second. Workers, event streams, media and pings do not count. A page that keeps polling never
   gets there: wait for its text or an element instead.

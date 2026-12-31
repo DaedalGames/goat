@@ -29,13 +29,14 @@ Base `a7112752fe9189a2df6cad463341b9074388491a`, observed on 2026-12-31.
 
 Locators (second pull request):
 
-- A CSS locator took the first of several matches without a word, because the host resolves a selector with
-  `querySelector`. The cell now asks the page how many match first. A lone `#id` and `.first()` are sent as before.
-- After a secret fill the page answers no question, so a CSS locator goes to the host unchecked. Refusing it would break
-  every login form that is submitted with a locator.
+- A plain CSS locator still takes the first of several matches. The cell cannot count them: a script in the page makes GOAT
+  refuse a later secret fill there, so a CSS click that opens a login form would block the login. A review of the first
+  version found this. The host has to count, in `query_selector.js` and the code that calls it.
+- A CSS locator acts first and waits only after the host found no element and sent nothing. A hit costs no extra call.
+- The names in a refusal are whole or left out, because the host cannot recognise half a secret. Fields give no name.
 - The page script is a file of its own. The pattern matcher is left out unless a step has a pattern, because the host
   checks every byte of an expression.
-- Held keys, held mouse buttons, the request wait, paste and pacing need host changes and follow separately.
+- The refusal of several CSS matches, held keys, held mouse buttons, the request wait, paste and pacing need host changes and follow separately.
 
 ## Verification Proofs
 The pull request lists the commands and results for its final head. Pi 1.12.0 loaded the two files in RPC mode, and refused
