@@ -367,13 +367,13 @@ fn a_failed_start_names_its_cause_and_the_packages_to_install() {
     use LaunchProblem::*;
     let blocked = "[1:FATAL:zygote_host_impl_linux.cc:144] No usable sandbox! If you are";
     let as_root = "[1:ERROR:zygote_host_impl_linux.cc:103] Running as root without --no-sandbox is";
-    let library = "chrome: error while loading shared libraries: libnss3.so: cannot open shared";
+    let lib = "chrome: error while loading shared libraries: libnss3.so: cannot open shared";
     for (said, root, apparmor, problem, step) in [
         (blocked, false, true, Some(AppArmor), "apparmor_parser"),
         (blocked, false, false, Some(NoUserNamespaces), "containers"),
         (blocked, true, true, Some(Root), "nonroot"),
         (as_root, false, false, Some(Root), "nonroot"),
-        (library, false, true, Some(MissingLibraries), "status"),
+        (lib, false, true, Some(MissingLibraries), "browser status"),
         ("DevTools listening on ws://x", true, true, None, ""),
     ] {
         assert_eq!(LaunchProblem::find(said, root, apparmor), problem, "{said}");

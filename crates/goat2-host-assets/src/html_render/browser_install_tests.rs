@@ -374,18 +374,18 @@ async fn a_stopped_install_keeps_its_lock_until_its_files_are_gone() {
         found.any(|entry| entry.path().join("browser").exists())
     };
     let until = std::time::Instant::now() + Duration::from_secs(20);
-    while !unpacks() && !installing.is_finished() && std::time::Instant::now() < until {
+    while !unpacks() {
+        let waits = !installing.is_finished() && std::time::Instant::now() < until;
+        assert!(waits, "no unpacking was seen");
         tokio::time::sleep(Duration::from_millis(1)).await; // discipline-allow: test-fixed-sleep poll inside a 20 s deadline
     }
     installing.abort();
     let _ = installing.await;
     let lock = lock_installs(&folder, Duration::from_secs(20)).await;
     assert!(lock.is_ok());
-    for version in fixture.versions() {
-        assert_eq!(version, VERSION, "a staging folder is left");
-        let files = std::fs::read_dir(folder.join(version)).unwrap();
-        assert_eq!(files.count(), 3001);
-    }
+    assert_eq!(fixture.versions(), [VERSION], "no staging folder");
+    let files = std::fs::read_dir(folder.join(VERSION)).unwrap();
+    assert_eq!(files.count(), 3001);
 }
 
 #[cfg(unix)]
