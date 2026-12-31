@@ -36,6 +36,7 @@ import {
 import { DebuggerManager, ORPHAN_RECONCILE_GRACE_MS } from "./debugger.ts";
 import { DownloadGuardManager } from "./downloads.ts";
 import { HumanYieldManager } from "./humanYield.ts";
+import { KeptPauses } from "./takeoverGuards.ts";
 import { NativePortManager } from "./nativePort.ts";
 import {
   NetworkNavigationGuard,
@@ -68,6 +69,7 @@ export class BridgeController {
   readonly wsCarrier: WsCarrier;
 
   private updatePending = false;
+  private readonly keptPauses: KeptPauses;
   /** False until the tabs a worker before this one left attached have been looked through. */
   private knowsAttachedTabs = false;
   private cachedIdentity: ProfileIdentity | null = null;
@@ -88,6 +90,7 @@ export class BridgeController {
     });
     this.urlGuard = new UrlGuard();
     this.identityStore = new PersistentIdentityStore(resolvedApi.storage.local);
+    this.keptPauses = new KeptPauses(resolvedApi.storage.local);
     this.vaultGate = new VaultPermissionGate();
     this.panelFallback = new AppModePopupFallbackManager(buildPanelFallbackApi(resolvedApi));
 
@@ -142,9 +145,7 @@ export class BridgeController {
       detachTabOnYield: async (tabId) => {
         await this.debuggerManager.detachTab(tabId);
       },
-      sendIsolatedEval: async (tabId, expression, awaitPromise) => {
-        return this.debuggerManager.evaluateInIsolatedWorld(tabId, expression, awaitPromise);
-      },
+      sendIsolatedEval: (...args) => this.debuggerManager.evaluateInIsolatedWorld(...args),
     });
 
     this.debuggerManager = new DebuggerManager(
@@ -193,6 +194,7 @@ export class BridgeController {
         onTabDraggedOut: async (tabId) => {
           await this.humanYield.triggerYield(tabId, "tab_dragged_out");
         },
+        isHeldByPerson: (tabId) => this.humanYield.isHeldByPerson(tabId),
         onSessionStateChanged: () => {
           void this.persistSessionState();
         },
@@ -220,6 +222,7 @@ export class BridgeController {
           ...computeAdvertisedCapabilities(this.capabilities),
           ...(this.capabilities.hasDebugger ? [SCRIPT_CATALOG_CAPABILITY] : []),
         ],
+        getFileSchemeAccess: () => (this.capabilities.hasAllowedFileSchemeAccess ? this.cachedFileSchemeAllowed : undefined),
         identityStore: this.identityStore,
       },
       {
@@ -242,15 +245,21 @@ export class BridgeController {
     );
   }
 
+  async startWithBrowser(): Promise<void> {
+    await this.start();
+    await this.readyPromise;
+    this.keptPauses.drop(this);
+  }
+
   async start(): Promise<void> {
     if (this.started) return;
     this.started = true;
 
     this.registerBrowserListeners();
     try {
+      await rehydrateSessionStateHelper(this.stateDeps());
       this.cachedIdentity = await this.identityStore.loadOrCreate();
       await this.wsCarrier.load();
-      await rehydrateSessionStateHelper(this.stateDeps());
       if (typeof this.api.extension?.isAllowedFileSchemeAccess === "function") {
         try {
           this.cachedFileSchemeAllowed = (await this.api.extension.isAllowedFileSchemeAccess()) === true;
@@ -353,6 +362,7 @@ export class BridgeController {
     api.tabs.onRemoved.addListener((tabId) => {
       void this.readyPromise.then(() => {
         this.debuggerManager.clearTab(tabId);
+        this.humanYield.clearTab(tabId);
         this.tabLifecycle.handleTabRemoved(tabId);
         this.downloadGuard.disarmTab(tabId);
       });
@@ -468,6 +478,7 @@ export class BridgeController {
         this.cachedFileSchemeAllowed = allowed;
       },
       isUpdatePending: () => this.updatePending,
+      keptPauses: this.keptPauses,
       restoreUpdatePending: () => {
         this.updatePending = true;
       },
@@ -503,8 +514,6 @@ if (runtimeApi !== null) {
   runtimeApi.runtime.onInstalled.addListener(() => {
     void controller.start();
   });
-  runtimeApi.runtime.onStartup.addListener(() => {
-    void controller.start();
-  });
+  runtimeApi.runtime.onStartup.addListener(() => void controller.startWithBrowser());
   void controller.start();
 }
