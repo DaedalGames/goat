@@ -1,7 +1,7 @@
 // The page scripts by id, for a host that names a script and an extension that runs its own copy of it.
 // No Node or bundler API here: whoever builds the catalog reads and hashes the files.
 
-/** Files of each script under page-scripts/. observe is a walk with its helper files in one scope around it. */
+/** Files of each script under page-scripts/. observe and replace_field have their helper files in one scope around them. */
 export const PAGE_SCRIPT_FILES: Readonly<Record<string, readonly string[]>> = {
   center_by_id: ["center_by_id.js"],
   clear_session_storage: ["clear_session_storage.js"],
@@ -9,12 +9,14 @@ export const PAGE_SCRIPT_FILES: Readonly<Record<string, readonly string[]>> = {
   dom_settle: ["dom_settle.js"],
   file_input_by_id: ["file_input_by_id.js"],
   fill_fields: ["fill_fields.js"],
+  fill_frame_proof: ["fill_frame_proof.js"],
   match_value_by_id: ["match_value_by_id.js"],
   observe: ["parts/observe_fields.js", "parts/observe_names.js", "parts/observe_read.js", "observe.js"],
   page_wait: ["page_wait.js"],
   page_witness: ["page_witness.js"],
   print_text: ["print_text.js"],
   query_selector: ["query_selector.js"],
+  replace_field: ["parts/observe_fields.js", "parts/observe_names.js", "parts/secret_field.js", "replace_field.js"],
   select_option_by_id: ["select_option_by_id.js"],
   select_text_by_id: ["select_text_by_id.js"],
   sensitive_history: ["sensitive_history.js"],
@@ -24,6 +26,7 @@ export const PAGE_SCRIPT_FILES: Readonly<Record<string, readonly string[]>> = {
   set_value_by_id: ["set_value_by_id.js"],
   site_probe: ["site_probe.js"],
   tab_fetch: ["tab_fetch.js"],
+  upload_parts: ["upload_parts.js"],
 };
 
 export interface CataloguedScript {
@@ -32,11 +35,11 @@ export interface CataloguedScript {
 }
 export type ScriptCatalog = Readonly<Record<string, CataloguedScript>>;
 
-/** Must equal OBSERVE_FN in crates/goat2-host-screen/src/direct_cdp/scripts.rs byte for byte. */
+/** Must equal OBSERVE_FN and REPLACE_FIELD_FN in crates/goat2-host-screen/src/direct_cdp/scripts.rs byte for byte. */
 function assemble(texts: readonly string[]): string {
   const walk = texts.at(-1) ?? "";
   if (texts.length === 1) return walk;
-  return "(function (opts) {\n" + texts.slice(0, -1).join("") + "return (\n" + walk + "\n)(opts);\n})";
+  return "(function (opts, node) {\n" + texts.slice(0, -1).join("") + "return (\n" + walk + "\n)(opts, node);\n})";
 }
 
 export function buildScriptCatalog(read: (file: string) => string, sha256: (text: string) => string): ScriptCatalog {
