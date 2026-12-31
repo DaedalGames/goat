@@ -212,11 +212,54 @@ impl VaultItem {
         Ok(())
     }
 
+    /// Makes a secret an API key or the other way round. Every other kind holds different fields.
+    pub(super) fn change_kind(self, kind: &VaultItemKind) -> Result<Self, VaultError> {
+        if self.kind() == *kind {
+            return Ok(self);
+        }
+        let payload = match (self.payload, kind) {
+            (VaultPayload::Secret(value), VaultItemKind::ApiKey) => {
+                let allowed_hosts = Vec::new();
+                VaultPayload::ApiKey(ApiKeyPayload {
+                    value,
+                    allowed_hosts,
+                })
+            }
+            (VaultPayload::ApiKey(key), VaultItemKind::Secret) if key.allowed_hosts.is_empty() => {
+                VaultPayload::Secret(key.value)
+            }
+            _ => return Err(VaultError::Refused),
+        };
+        Ok(Self { payload, ..self })
+    }
+
+    /// Only an API key has other hosts.
+    pub(super) fn set_allowed_hosts(&mut self, hosts: Vec<String>) -> Result<(), VaultError> {
+        match &mut self.payload {
+            VaultPayload::ApiKey(key) => key.allowed_hosts = hosts,
+            _ if hosts.is_empty() => {}
+            _ => return Err(VaultError::Refused),
+        }
+        Ok(())
+    }
+
+    /// Where its sign-in codes come from.
+    pub(super) fn code_setup(&self) -> Option<&AuthenticatorSetup> {
+        match &self.payload {
+            VaultPayload::Login(login) => login.totp.as_ref(),
+            VaultPayload::TotpOnly(setup) => Some(setup),
+            _ => None,
+        }
+    }
+
     /// The item with its texts in the form that is stored.
-    fn checked(mut self) -> Result<Self, VaultError> {
+    pub(super) fn checked(mut self) -> Result<Self, VaultError> {
         self.name = validate_name(&self.name)?;
         self.domain = validate_domain(self.domain.as_deref())?;
-        if matches!(self.access, VaultAgentAccessPolicy::Unknown(_)) {
+        // Nobody lets an agent pay without being asked.
+        let pays_alone = self.kind() == VaultItemKind::PaymentCard
+            && self.access == VaultAgentAccessPolicy::AutoUse;
+        if pays_alone || matches!(self.access, VaultAgentAccessPolicy::Unknown(_)) {
             return Err(VaultError::Refused);
         }
         if let Some(value) = self.single_value() {

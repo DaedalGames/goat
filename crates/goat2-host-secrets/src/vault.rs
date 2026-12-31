@@ -34,6 +34,7 @@ use items::{Identity, VaultItem, fits_site, is_listed_by_name, is_never_shared, 
 use records::{MigrationState, VaultCore};
 
 mod audit;
+mod edit;
 pub(crate) mod envelope;
 pub mod items;
 pub(crate) mod records;
@@ -549,17 +550,7 @@ impl ManagedSecretsVault {
             }
 
             let mut unlocked = self.core.unlock_to_write(&held)?;
-            for listed in &index.entries {
-                let record = managed_record(listed);
-                if self.core.is_item(&record)?
-                    && match unlocked.open_item(&record) {
-                        Ok(item) => new.clashes(&item.identity()),
-                        Err(_) => new.may_clash(&Identity::listed(listed)),
-                    }
-                {
-                    return Err(VaultError::AlreadyExists);
-                }
-            }
+            self.refuse_clash(&unlocked, &index.entries, &new)?;
             let plain;
             let (format, bytes) = match &content {
                 Content::Value(value) => (Format::Value, value.as_str().as_bytes()),
@@ -581,6 +572,28 @@ impl ManagedSecretsVault {
             self.record_change(VaultAuditAction::Created, &entry.id);
             Ok(entry.clone())
         })
+    }
+
+    /// By the list, and by what each item has sealed.
+    fn refuse_clash(
+        &self,
+        unlocked: &records::Unlocked<'_>,
+        others: &[ManagedSecretEntry],
+        new: &Identity<'_>,
+    ) -> Result<(), VaultError> {
+        for listed in others {
+            let record = managed_record(listed);
+            if new.clashes(&Identity::listed(listed))
+                || self.core.is_item(&record)?
+                    && match unlocked.open_item(&record) {
+                        Ok(item) => new.clashes(&item.identity()),
+                        Err(_) => new.may_clash(&Identity::listed(listed)),
+                    }
+            {
+                return Err(VaultError::AlreadyExists);
+            }
+        }
+        Ok(())
     }
 
     /// Replaces the value of an existing secret and updates its `rotatedAt` timestamp. Refuses a login, so a key that is

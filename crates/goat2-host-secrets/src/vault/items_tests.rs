@@ -706,3 +706,172 @@ fn no_value_leaves_before_its_use_is_written_down() {
     assert_eq!(refused, ResolveSecretError::Vault(VaultError::Storage));
     assert!(adapter.record_use(&api, &url).is_err());
 }
+
+#[test]
+fn a_person_changes_the_rule_of_an_entry_and_its_value_stays() {
+    use goat2_contracts::SecretMetadataPatch;
+    let place = Place::new();
+    let raw = place
+        .vault
+        .create(secret("RAW", Some("api.example")))
+        .unwrap();
+    let paid = place.save(card("Visa")).unwrap();
+    let shop = place
+        .save(login("Shop", Some("shop.example"), "ann"))
+        .unwrap();
+    let patch =
+        |json: serde_json::Value| serde_json::from_value::<SecretMetadataPatch>(json).unwrap();
+    let change = |id: &str, json| place.vault.update_metadata(id, patch(json));
+    let value = || {
+        place
+            .vault
+            .read_secret_value_by_name("KEY")
+            .unwrap()
+            .unwrap()
+    };
+
+    // A name and a description do not make it an item.
+    let named = change(
+        &raw.id,
+        serde_json::json!({"name": "KEY", "description": "for the shop"}),
+    );
+    let named = named.unwrap();
+    assert_eq!((&*named.name, named.vault), ("KEY", None));
+    assert_eq!(value().as_str(), CANARY_INITIAL);
+    let hosts = serde_json::json!({"allowedHosts": ["cdn.example"]});
+    assert_eq!(
+        change(&raw.id, hosts),
+        Err(VaultError::Refused),
+        "a secret has one site"
+    );
+    let key = serde_json::json!({
+        "itemKind": "api_key", "agentAccess": "auto_use", "allowedHosts": ["CDN.example"], "description": ""
+    });
+    let key = change(&raw.id, key).unwrap();
+    assert_eq!(key.description, None);
+    let sealed = place.vault.read_named("KEY").unwrap().unwrap();
+    assert_eq!(sealed.rule(), VaultAgentAccessPolicy::AutoUse);
+    assert_eq!(sealed.allowed_hosts, ["cdn.example"]);
+    assert_eq!(
+        (sealed.domain.as_deref(), value().as_str()),
+        (Some("api.example"), CANARY_INITIAL)
+    );
+    // Only what the change names is different.
+    let asks = change(
+        &raw.id,
+        serde_json::json!({"agentAccess": "ask_every_time"}),
+    )
+    .unwrap();
+    let shown = asks.vault.unwrap();
+    assert_eq!(
+        shown.agent_access,
+        Some(VaultAgentAccessPolicy::AskEveryTime)
+    );
+    assert_eq!(shown.allowed_hosts, ["cdn.example"]);
+
+    let refused = [
+        (
+            &paid.id,
+            serde_json::json!({"agentAccess": "auto_use"}),
+            VaultError::Refused,
+        ),
+        (
+            &paid.id,
+            serde_json::json!({"itemKind": "secret"}),
+            VaultError::Refused,
+        ),
+        (
+            &shop.id,
+            serde_json::json!({"itemKind": "api_key"}),
+            VaultError::Refused,
+        ),
+        (
+            &raw.id,
+            serde_json::json!({"itemKind": "secret"}),
+            VaultError::Refused,
+        ),
+        (
+            &raw.id,
+            serde_json::json!({"name": " "}),
+            VaultError::InvalidName,
+        ),
+        (
+            &raw.id,
+            serde_json::json!({"allowedHosts": ["*.example"]}),
+            VaultError::InvalidDomain,
+        ),
+    ];
+    let list = place.vault.list().unwrap();
+    for (id, json, error) in refused {
+        assert_eq!(change(id, json.clone()), Err(error), "{json}");
+    }
+    place.vault.create(secret("OTHER", None)).unwrap();
+    let taken = change(&raw.id, serde_json::json!({"name": "other"}));
+    assert_eq!(taken, Err(VaultError::AlreadyExists));
+    let list_now = place.vault.list().unwrap();
+    assert!(list.iter().all(|entry| list_now.contains(entry)));
+    let never = serde_json::json!({"agentAccess": "never_share"});
+    assert!(change(&paid.id, never.clone()).is_ok() && change(&raw.id, never).is_ok());
+    assert_eq!(place.vault.read_secret_value_by_name("KEY"), Ok(None));
+    no_file_holds(place.dir.path(), CANARY_INITIAL);
+}
+
+#[test]
+fn a_shown_code_and_every_use_stand_in_the_history() {
+    let place = Place::new();
+    let setup = || crate::authenticator::parse_setup_key("JBSWY3DP").unwrap();
+    let mut with_code = login("Shop", Some("shop.example"), "ann");
+    login_in(&mut with_code).totp = Some(setup());
+    let shop = place.save(with_code).unwrap();
+    let codes = place
+        .save(item("Codes", None, VaultPayload::TotpOnly(setup())))
+        .unwrap();
+    let key = place.save(api_key("API", "api.example")).unwrap();
+    let now = 1_764_637_200_000;
+    let code = crate::authenticator::generate_code(&setup(), now as u64).unwrap();
+    for id in [&shop.id, &codes.id] {
+        let (shown, until) = place.vault.current_code(id).unwrap();
+        assert_eq!((shown.as_str(), until), (&*code, now + 30_000));
+    }
+    assert_eq!(place.vault.current_code(&key.id), Err(VaultError::Refused));
+
+    for _ in 0..120 {
+        place
+            .vault
+            .resolve_for_origin(&key.id, "https://api.example")
+            .unwrap();
+    }
+    let (first, next) = place.vault.history(None, None).unwrap();
+    let (rest, end) = place.vault.history(None, next.as_deref()).unwrap();
+    assert_eq!((first.len(), rest.len(), end), (100, 25, None));
+    let actions: Vec<_> = rest
+        .iter()
+        .rev()
+        .map(|entry| entry.action.as_str())
+        .collect();
+    assert_eq!(
+        actions[..6],
+        [
+            "created",
+            "created",
+            "created",
+            "code_shown",
+            "code_shown",
+            "filled"
+        ]
+    );
+    let (of_shop, _) = place.vault.history(Some(&shop.id), None).unwrap();
+    assert_eq!(of_shop.len(), 2);
+    assert_eq!(
+        place.vault.history(None, Some("unknown")).unwrap(),
+        (Vec::new(), None)
+    );
+    no_file_holds(place.dir.path(), &code);
+
+    // An entry whose value is gone, but not its line in the list, was not used.
+    fs::remove_file(sealed_path(place.dir.path(), &key.id)).unwrap();
+    let gone = place
+        .vault
+        .record_use(&key.id, None, "https://api.example", false);
+    assert_eq!(gone, Err(VaultError::NotFound));
+}

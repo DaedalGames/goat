@@ -384,20 +384,32 @@ impl VaultCore {
         format: Format,
         record: &RecordRef,
     ) -> Result<Option<HostSecret<Vec<u8>>>, VaultError> {
-        blocking(|| {
-            let _held = self.hold()?;
-            let Some(unlocked) = self.unlock(false)? else {
-                return Ok(None);
-            };
-            self.refuse_plaintext_beside(record)?;
-            unlocked.open_sealed_record(format, record)
-        })
+        blocking(|| self.open_record_held(&self.hold()?, format, record))
+    }
+
+    /// [Self::open_record_as] for a caller that holds the Vault for more than this.
+    pub(crate) fn open_record_held(
+        &self,
+        _held: &Held<'_>,
+        format: Format,
+        record: &RecordRef,
+    ) -> Result<Option<HostSecret<Vec<u8>>>, VaultError> {
+        let Some(unlocked) = self.unlock(false)? else {
+            return Ok(None);
+        };
+        self.refuse_plaintext_beside(record)?;
+        unlocked.open_sealed_record(format, record)
     }
 
     /// Whether the record says it is a typed item. Needs no key.
     pub(crate) fn is_item(&self, record: &RecordRef) -> Result<bool, VaultError> {
+        Ok(self.format_of(record)? == Some(Format::Item))
+    }
+
+    /// What the record says it is. None when there is no record or it is damaged. Needs no key.
+    pub(crate) fn format_of(&self, record: &RecordRef) -> Result<Option<Format>, VaultError> {
         let sealed = self.files.read(&sealed_name(&record.name))?;
-        Ok(sealed.is_some_and(|sealed| Format::of(&sealed) == Ok(Format::Item)))
+        Ok(sealed.and_then(|sealed| Format::of(&sealed).ok()))
     }
 
     /// This record's 32 random bytes, made on first use. An older GOAT that ran here since the
