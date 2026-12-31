@@ -262,3 +262,22 @@ changed page covered inputs only. The code below replaces that guard and the two
   then. The run before it passed that case and had only the two known failures.
 - Two handoff tests became one that runs the same three cases.
 - Net changes are +596 production lines, −16 test lines and −1 line in host-core. The production count is above the advisory 500.
+
+### Fourth review on 2026-12-31
+
+The review of `34c8fed9777242db08f3a91b35d85611719882c7` failed with two gaps in the new guard. The fix is
+`b171c1e22b99b64a6c4461de6625214f54577407`.
+
+- A tab that got a new browser session keeps its document number. Only its surface generation moves, so a scroll whose first read
+  lost the session could still go to the recovered tab. The guard compares both numbers now, taken at the start of the op.
+- An event could bring up another page between the comparison and the moment the call was queued. Both now happen under the state
+  lock, like the parts of an upload.
+- Proof: `an_input_does_not_follow_the_tab_to_a_new_session` fails when the lock is released before the call is queued, and when the
+  second send is back. The page is compared in two places. With the document number alone in one of them the other still stops
+  the scroll. With it in both the scroll is sent and the test fails.
+- The exact refusal and the check that no input was sent are back in `a_document_that_takes_over_before_an_op_acts_gets_nothing`.
+- Not changed: the parts of one upload compare the page once for each batch. They go to an object of the original document, so they
+  cannot reach another one.
+- Library suites: the same results as after the third review. Screen passed 1,424 with one ignored and failed the two known cases
+  and the closed-shadow case that fails now and then.
+- Net changes are +610 production lines, −3 test lines and −1 line in host-core. The production count is above the advisory 500.
