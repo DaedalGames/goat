@@ -49,6 +49,9 @@ class GoatAppsStore {
   private snapshot: GoatAppsStoreSnapshot = INITIAL_SNAPSHOT;
   private readonly listeners = new Set<() => void>();
   private loadingPromise: Promise<void> | null = null;
+  private questions = 0;
+  /** The number of the last question about each app whose answer is on screen. */
+  private readonly answered = new Map<string, number>();
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
@@ -127,15 +130,30 @@ class GoatAppsStore {
     this.set({ error: null, installed: this.snapshot.installed.map(a => a.manifest.id === app.manifest.id ? app : a) });
   }
 
+  /**
+   * Asks the host about an app. The returned function shows the answer, unless a later question was answered first.
+   * Only the host knows which of the two is newer, so it is asked again.
+   */
+  private question() {
+    const number = ++this.questions;
+    return (app: InstalledGoatApp) => {
+      const id = app.manifest.id;
+      if (number < (this.answered.get(id) ?? 0)) return void this.refresh();
+      this.answered.set(id, number);
+      this.replace(app);
+    };
+  }
+
   /** `agreed` only when the person was asked about an open page before the request. */
   private async update(appId: string, request: Promise<InstalledResult>, sensitive = false, agreed = false): Promise<InstalledResult> {
     const generation = this.owner;
+    const show = this.question();
     const res = await request;
     if (generation !== this.owner) return stale;
     if (res.ok && res.value.manifest?.id !== appId) return stale;
     if (res.ok) {
       if (agreed) this.agreed.add(res.value);
-      this.replace(res.value);
+      show(res.value);
     } else if (sensitive) return { ...res, message: webT("rail.more.sidebar.error") };
     else this.set({ error: res.message });
     return res;
@@ -234,13 +252,14 @@ class GoatAppsStore {
     transport?: AppsHttpTransport | null,
   ): Promise<AppsApiResult<InstalledGoatApp>> {
     const generation = this.owner;
+    const show = this.question();
     const res = await updateAppSha({ appId, commitSha }, transport);
     if (generation !== this.owner) return stale;
     if (!res.ok) {
       this.set({ error: res.message });
       return res;
     }
-    this.replace(res.value);
+    show(res.value);
     return res;
   }
 
@@ -271,10 +290,11 @@ class GoatAppsStore {
     transport?: AppsHttpTransport | null,
   ): Promise<AppsApiResult<{ readonly remix: LocalRemixResult; readonly app?: InstalledGoatApp | undefined }>> {
     const generation = this.owner;
+    const show = this.question();
     const res = await remixLocalApp(appId, action, transport);
     if (generation !== this.owner) return stale;
     if (!res.ok) this.set({ error: res.message });
-    else if (res.value.app) this.replace(res.value.app);
+    else if (res.value.app) show(res.value.app);
     else await this.refresh(transport);
     return generation === this.owner ? res : stale;
   }

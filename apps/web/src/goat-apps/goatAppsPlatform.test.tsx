@@ -230,6 +230,7 @@ describe("GitHub Import Modal (INV-03), preview_github, Level 2 Sidecar consent 
         if (url.endsWith("/api/apps/rpc/list")) {
           return Response.json({ apps: [installedApp] });
         }
+        if (url.endsWith("/api/apps/rpc/get")) return Response.json({ app: installedApp });
         if (url.endsWith("/api/apps/rpc/open")) {
           return Response.json({
             renderUrl: "/api/artifacts/render/tok-canvas/index.html",

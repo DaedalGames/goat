@@ -197,11 +197,13 @@ function useAppRender(props: AppPageProps) {
     void openGoatAppRender(appId, artifactRenderShell(), { transport, signal: controller.signal }).then(async (res) => {
       if (controller.signal.aborted) return;
       if (res.ok) generation.current = res.value.frameGeneration;
-      // The page has the rights that its app has on the host by now. This window may not have heard of them yet.
-      await goatAppsStore.refreshApp(appId, (opened) => { if (!controller.signal.aborted) props.onOpened(opened); });
+      // The page has the rights that its app has on the host by now. This window may not have heard of them yet, and
+      // without them it could not tell when the page has to go.
+      const known = await goatAppsStore.refreshApp(appId, (opened) => { if (!controller.signal.aborted) props.onOpened(opened); });
       if (controller.signal.aborted) return;
-      if (res.ok) setOpenRender(res.value);
-      else setOpenError(res.message);
+      if (!res.ok) setOpenError(res.message);
+      else if (!known.ok) setOpenError(known.message);
+      else setOpenRender(res.value);
     });
     return () => {
       controller.abort();
