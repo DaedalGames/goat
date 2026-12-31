@@ -23,8 +23,18 @@ Baseline `c51068e496c`, 2027-01-01.
   platform and a held key needs its key-up, which the shared keybinding rules do not carry.
 - Settings refuses keys that would type, system and editing keys, bare F5 to F12 (browsers and Japanese input) and keys
   another GOAT command uses in the composer. Alt+Space off macOS is one of them, so the Electron main process is unchanged.
+- One composer records at a time. In toggle mode the next press stops it from anywhere in the window, because starting
+  from the microphone button or moving to another composer takes the focus away.
+- AltGr writes text on Windows and Linux, and so does Option with a letter on macOS. Neither starts dictation nor can be
+  recorded. Option+Space stays the macOS default.
+- When an IME hides the key, its letter comes from the active keyboard layout, so QWERTZ and QWERTY agree.
 - Starting while text is composed first commits it, so the transcript lands after it.
 - The iOS and Android apps have no hardware-key dictation shortcut, so there is nothing to mirror there.
+
+## Review
+An independent review of `30d08741f65` found that a toggled recording could not be stopped after the focus moved, that
+typed characters and several fixed app keys were accepted, and that the layout was ignored while composing. Each got a
+test that failed first, then the fix.
 
 ## Verification Proofs
 Commands and results for the final head are in the pull request. Nine unit cases failed on the baseline. The Chromium
