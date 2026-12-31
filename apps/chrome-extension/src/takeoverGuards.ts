@@ -78,11 +78,9 @@ export function buildAgentInputWindowScript(
 }
 
 /**
- * Isolated-world Promise script evaluated with `Runtime.evaluate({ awaitPromise: true })`.
- * Resolves on a trusted press or key that is not the agent's own, or on the overlay "Take over" button. Scrolling
- * resolves it only in a popup window, which is there for one thing the person is asked to look at. During a command and its
- * grace time one press of the kind that was sent counts as the agent's, wherever it lands (zoom moves coordinates); after
- * that only the exact press does, until it expires.
+ * Resolves on a trusted press or key that is not the agent's own, or on the "Take over" button, and in a popup window on
+ * scrolling. During a command and its grace time one press of the kind that was sent counts as the agent's, wherever it
+ * lands (zoom moves coordinates). After that only the exact press does, until it expires.
  */
 export function buildTrustedInputWatcherScript(isPopup = false): string {
   const types = JSON.stringify(isPopup ? [...PERSON_INPUT, "wheel"] : PERSON_INPUT);
