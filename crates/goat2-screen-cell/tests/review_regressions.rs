@@ -940,10 +940,8 @@ fn v1_tab_and_low_level_calling_forms_keep_their_wire_forms() {
       const tab = await screen.tab();
       await tab.waitFor({role:'button',name:'Save'}, 1234);
       await tab.waitFor({role:'button',name:'Save'}, {timeoutMs:5678});
-      await tab.click('#submit', {count:2});
-      await tab.click({selector:'#submit'});
-      await tab.press('Enter', {send:true});
-      await tab.press('Enter', '#name', {send:true});
+      await tab.click('#submit', {count:2}); await tab.click({selector:'#submit'});
+      await tab.press('Enter', {send:true}); await tab.press('Enter', '#name', {send:true});
       await tab.waitFor({text:'Saved'},50);
       await tab.scroll({deltaY:120});
       const {targetRef} = tab;
@@ -968,7 +966,7 @@ fn v1_tab_and_low_level_calling_forms_keep_their_wire_forms() {
         ("click", json!({"selector":"#submit","count":2})),
         ("click", json!({"selector":"#submit"})),
         ("press_key", json!({"key":"Enter"})),
-        ("click", json!({"selector":"#name"})),
+        ("click", json!({"selector":"#name","continues":true})),
         ("press_key", json!({"key":"Enter"})),
         ("wait_for", json!({"text":"Saved","timeoutMs":50})),
         ("scroll", json!({"deltaY":120})),
@@ -1106,7 +1104,7 @@ fn v1_tab_legacy_point_and_screenshot_point_retirement() {
         ),
         (
             "click",
-            json!({"point":{"coordinateSpace":"screenshot","observationId":"obs","regionId":"region","x":20,"y":30}}),
+            json!({"continues":true,"point":{"coordinateSpace":"screenshot","observationId":"obs","regionId":"region","x":20,"y":30}}),
         ),
         ("press_key", json!({"key":"Enter"})),
     ];

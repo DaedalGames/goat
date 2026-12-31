@@ -330,8 +330,13 @@ const __secretRef = (secretRef) => {
   if (typeof secretRef !== 'string' || secretRef.length === 0)
     throw new ScreenError('invalid_argument', 'A secret reference must be a nonempty string; nothing was sent.', true);
 };
+// The first call says that the action goes on, so a host that pauses after a write does not pause between the two.
+let __goesOn = false;
 const __afterInput = async (first, next) => {
-  const done = await first();
+  __goesOn = true;
+  let sent;
+  try { sent = first(); } finally { __goesOn = false; }
+  const done = await sent;
   const firstId = __doneCallIds.get(done);
   try { return await next(); }
   catch (raw) {
@@ -1097,7 +1102,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
       observationDirty = true;
       if (method !== 'click' && method !== 'right_click') retire();
     }
-    const reply = await __checked(method, { ...arg, targetRef: ref }, !tab && __batchable.has(method) && (__batchWithoutTarget.has(method) || arg.elementRef !== undefined || 'x' in arg));
+    const reply = await __checked(method, { ...arg, ...(tab && __goesOn ? { continues: true } : {}), targetRef: ref }, !tab && __batchable.has(method) && (__batchWithoutTarget.has(method) || arg.elementRef !== undefined || 'x' in arg));
     const result = done(reply, arg, verify, throwOnRefusal);
     if (result && result.verdict === 'refused') {
       __remember({ call: name, verdict: 'refused', refusalCode: result.refusalCode, nothingSent: result.nothingSent });

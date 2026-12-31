@@ -70,7 +70,13 @@ Pause after writes (fifth pull request):
 - Opening a tab, navigation, clicks, keys, text, fields, lists, drags and uploads pause. Copy, cut and paste do not, because a
   copy of the person could pass for one of the agent for longer. Secret fills do not, because they hold the permit of the vault.
   `evaluate` and answers to dialogs do not either.
-- A pause leaves half a second of the cell's time for the answer. While it lasts, the cell keeps its turn in the browser.
+- An action of two calls, such as `tab.press("Enter", "#field")` or a login with a target, pauses only at its end. The cell
+  marks its first call.
+- A pause leaves half a second of the cell's time for the answer. In that half second a write is refused as `not_sent`, because
+  it would follow without a pause. While a pause lasts, the cell keeps its turn in the browser.
+- With the pause on, text locators in one `Promise.all` still look up all their elements before the first write. A wait for a
+  download that starts beside its click begins after the pause, so an attached Chrome can miss a small file.
+- An emergency stop during a pause reports the finished write as interrupted.
 - A shorter pause for loops over many pages follows with the helper for such loops. Nothing would use it yet.
 
 ## Verification Proofs

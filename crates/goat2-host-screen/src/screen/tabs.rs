@@ -156,6 +156,9 @@ async fn call_single_step(
     images: &Mutex<Vec<AppImage>>,
     delivery: &mut CallDelivery<'_>,
 ) -> (Value, bool) {
+    if let Some(refusal) = pace::before(method, frame, ctx.deadline) {
+        return (refusal, false);
+    }
     let result = dispatch_step(port, ctx, method, frame, tabs, images, delivery).await;
     delivery.mutation.answered(method, frame, &result.0);
     pace::after(method, frame, result.1, ctx.deadline).await;

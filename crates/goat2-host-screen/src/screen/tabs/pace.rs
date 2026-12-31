@@ -4,6 +4,7 @@
 //! The answer to the write is held back, so what follows starts after the pause. A pause before a write would lie
 //! between the lookup of its element and the input, and the page could put another element in that place.
 
+use super::args::refused;
 use super::{TabMethod, first_arg};
 use crate::screen::child::tab_call::classify_tab_press_key_clipboard_chord;
 use serde_json::Value;
@@ -35,6 +36,21 @@ fn parse_pause(value: Option<&str>) -> Result<Duration, String> {
     }
 }
 
+/// Refuses a write when the cell has no time left for a pause: the last writes would go out without one.
+pub(super) fn before(method: TabMethod, frame: &Value, deadline: Instant) -> Option<Value> {
+    (!PAUSE.is_zero() && is_step(method, frame) && !has_time(deadline)).then(|| {
+        refused(
+            "not_sent",
+            "This host pauses after each write on a tab, and the cell has no time left for that; nothing was sent.",
+            "Run the remaining steps in a new cell.",
+        )
+    })
+}
+
+fn has_time(deadline: Instant) -> bool {
+    Instant::now() + LEFT_FOR_ANSWER < deadline
+}
+
 /// Waits after a call that a site saw as a step of its visitor.
 pub(super) async fn after(
     method: TabMethod,
@@ -48,9 +64,11 @@ pub(super) async fn after(
 }
 
 /// A copy, cut or paste does not count: a pause would make the time longer in which a copy of the person looks like
-/// one of the agent. Neither does a secret fill, which holds the permit of the vault.
+/// one of the agent. Neither does a secret fill, which holds the permit of the vault, nor the click that begins an
+/// action of two calls, such as a key for a field.
 fn is_step(method: TabMethod, frame: &Value) -> bool {
     match method {
+        _ if first_arg(frame)["continues"] == true => false,
         TabMethod::PressKey => first_arg(frame)
             .as_object()
             .and_then(classify_tab_press_key_clipboard_chord)
@@ -94,6 +112,11 @@ mod tests {
         let key = |key: &str| json!({"args": [{"key": key, "modifiers": ["ctrl"]}]});
         for (method, frame, step) in [
             (TabMethod::Click, json!({}), true),
+            (
+                TabMethod::Click,
+                json!({"args": [{"continues": true}]}),
+                false,
+            ),
             (TabMethod::PressKey, key("Enter"), true),
             (TabMethod::PressKey, key("c"), false),
             (TabMethod::FillSecret, json!({}), false),
@@ -111,6 +134,7 @@ mod tests {
             )
             .await;
             assert_eq!(start.elapsed().as_millis(), ended);
+            assert_eq!(has_time(deadline), ended < 700);
         }
     }
 }
