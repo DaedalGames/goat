@@ -2,6 +2,7 @@ import type { ReadyUpdateTarget, UpdateMenuResult } from "../env.d.ts";
 import { useRef, useState, useSyncExternalStore } from "react";
 import { isReadyDesktopUpdateStatus, sharedDesktopUpdatesStore, useDesktopUpdates, type DesktopUpdatesStore } from "../desktop/desktopUpdates.ts";
 import { useAppliedUpdate } from "../desktop/ConfirmUpdateWorkspace.tsx";
+import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { useWebT } from "../i18n/index.ts";
 import { CircleArrowUpIcon } from "../components/solar";
 import { Button } from "../components/ui/button";
@@ -161,7 +162,7 @@ function MenuContent({ notice, state, store }: {
   const offer = menu.download;
   const canDownload = offer && state?.epoch === offer.epoch && state.seq === offer.seq && state.status === "available";
   return <>
-    <PopoverTitle ref={menu.mounted}>{menu.title}</PopoverTitle>
+    <PopoverTitle ref={node => menu.mounted?.(node)}>{menu.title}</PopoverTitle>
     <div role={menu.warning ? "alert" : "status"} className="mt-1 text-xs leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">
       <p>{menu.message}</p>
       {menu.detail && <p className="mt-1 whitespace-pre-line">{menu.detail}</p>}
@@ -253,7 +254,7 @@ export function UpdateButton({ fleet, side = "right", store = sharedDesktopUpdat
       <PopoverPopup side={side} align="end" width="sm" contentGrows finalFocus={trigger}
         data-update-ready-popover={prompt ? "" : undefined} data-update-menu-popover={prompt ? undefined : ""}>
         {prompt && ready && menu ? <>
-          <PopoverTitle ref={menu.mounted}>{label}</PopoverTitle>
+          <PopoverTitle ref={node => menu.mounted?.(node)}>{label}</PopoverTitle>
           <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
             {t(state?.installPolicy === "install-on-quit" ? "desktop.readySnooze.quit" : "desktop.readySnooze.idle", { version })}
           </p>
@@ -267,11 +268,12 @@ export function UpdateButton({ fleet, side = "right", store = sharedDesktopUpdat
             </Button>
             <Button type="button" size="sm" data-update-ready-restart="" disabled={desktop.restartingPending}
               onKeyDown={event => {
-                if ((event.key === " " || event.key === "Enter") && (event.repeat || !prompt.armed())) event.preventDefault();
+                if (event.key !== " " && event.key !== "Enter") return;
+                if (isImeComposingEvent(event) || event.repeat || !prompt.armed()) event.preventDefault();
               }} onClick={() => {
                 if (!prompt.armed() || store.getSnapshot() !== state || updateReadySnooze.getSnapshot() !== snooze) return;
                 void notice.restart(menu.ready);
-            }}>{t("desktop.readySnooze.restart")}</Button>
+              }}>{t("desktop.readySnooze.restart")}</Button>
           </div>
         </> : <MenuContent notice={notice} state={state} store={store} />}
       </PopoverPopup>
