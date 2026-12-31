@@ -356,8 +356,8 @@ export interface BridgeUiSnapshot {
   readonly fileSchemeAccessAllowed: boolean;
   /** This profile reaches GOAT over the encrypted WebSocket. */
   readonly wsPaired: boolean;
-  /** Why the pairing that was just asked for failed. */
-  readonly wsFailure?: string;
+  /** Why the last pairing or connection over it failed. */
+  readonly wsFailure: string | null;
 }
 
 export type UiMessage =
@@ -368,7 +368,7 @@ export type UiMessage =
   | { readonly type: "goat.ui.detach_all" }
   | { readonly type: "goat.ui.reconnect" }
   | { readonly type: "goat.ui.open_panel"; readonly windowId: number }
-  | { readonly type: "goat.ui.ws_pair"; readonly code: string; readonly channel: "release" | "dev" }
+  | { readonly type: "goat.ui.ws_pair"; readonly code: string }
   | { readonly type: "goat.ui.ws_forget" };
 
 export class BridgeOperationError extends Error {

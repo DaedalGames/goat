@@ -51,12 +51,13 @@ export class Line {
     return records;
   }
 
-  /** The frame this record completes, or null while more records follow. */
+  /** The frame this record completes, or null while more records follow. Skips the kinds a newer host may send. */
   open(record: Uint8Array): Uint8Array | null {
     const plain = this.#keys.recv.open(record);
+    if (plain[0] !== undefined && plain[0] > 1) return null;
     const part = plain.subarray(1);
     this.#size += part.length;
-    if (plain[0] === undefined || plain[0] > 1 || part.length === 0 || this.#size > MAX_HOST_FRAME_BYTES) {
+    if (part.length === 0 || this.#size > MAX_HOST_FRAME_BYTES) {
       throw new Error("The host sent a frame that is not valid.");
     }
     this.#parts.push(part);

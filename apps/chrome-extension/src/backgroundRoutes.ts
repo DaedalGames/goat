@@ -319,11 +319,9 @@ export async function handleUiMessageHelper(
     case "goat.ui.open_panel":
       await deps.panelFallback.openForWindow(message.windowId);
       return deps.buildUiSnapshot();
-    case "goat.ui.ws_pair": {
-      const failure = await deps.wsCarrier.pair(message.code, message.channel);
-      const snapshot = await deps.buildUiSnapshot();
-      return failure === null ? snapshot : { ...snapshot, wsFailure: failure };
-    }
+    case "goat.ui.ws_pair":
+      await deps.wsCarrier.pair(String(message.code));
+      return deps.buildUiSnapshot();
     case "goat.ui.ws_forget":
       await deps.wsCarrier.forget();
       return deps.buildUiSnapshot();

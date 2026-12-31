@@ -183,6 +183,7 @@ export async function buildUiSnapshotHelper(deps: BridgeStateDeps): Promise<Brid
     notificationsPermissionGranted: notificationsGranted,
     fileSchemeAccessAllowed: fileAccess,
     wsPaired: deps.wsCarrier.isPaired(),
+    wsFailure: deps.wsCarrier.failure,
   };
 }
 

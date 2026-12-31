@@ -1,41 +1,22 @@
 // The host over an encrypted WebSocket, with the interface of a Native Messaging port, so NativePortManager runs the same
 // protocol over either.
-import { GOAT2_DEV_NOISE_PROTO, GOAT2_NOISE_PROTO } from "@goat2/pen-protocol/client/noise";
+import { GOAT2_NOISE_PROTO, MAX_CIPHERTEXT } from "@goat2/pen-protocol/client/noise";
 import { rejectDuplicateJsonObjectKeys } from "./framing.ts";
 import { LINE_PROTOCOL, openLine, pairLine, type Line, type LineOptions, type Messages } from "./line.ts";
 import { SYSTEM_CLOCK, type ClockAdapter } from "./nativePort.ts";
 
-/** The listeners of crates/goat2-host-ws/src/chrome_bridge_ws.rs. */
-export const LOCAL_HOSTS = {
-  release: { url: "ws://127.0.0.1:17831/chrome-bridge", proto: GOAT2_NOISE_PROTO },
-  dev: { url: "ws://127.0.0.1:17832/chrome-bridge", proto: GOAT2_DEV_NOISE_PROTO },
-} as const;
+/** The release GOAT's listener (crates/goat2-host-ws/src/chrome_bridge_ws.rs), the GOAT Native Messaging reaches too. */
+export const LOCAL_HOST = { url: "ws://127.0.0.1:17831/chrome-bridge", proto: GOAT2_NOISE_PROTO };
 
 /** The host allows as long from accepting the connection to the first frame. */
 const OPEN_TIMEOUT_MS = 10_000;
 
-/** A code a person typed. It is good for one try: NativePortManager reconnects by itself, and must not guess again. */
-export class PairingCode {
-  #code: string | null;
-
-  constructor(code: string) {
-    this.#code = code;
-  }
-
-  take(): string {
-    const code = this.#code;
-    this.#code = null;
-    if (code === null) throw new Error("This pairing code was already used.");
-    return code;
-  }
-}
-
 export interface WsPortOptions extends LineOptions {
   readonly url: string;
-  /** The paired host's key, or a code to pair with. */
-  readonly trust: Uint8Array | PairingCode;
-  /** The host accepted the pairing: from now on `trust` is this key. */
-  readonly onPaired: (hostKey: Uint8Array) => void;
+  /** The paired host's key, or a code to pair with. A caller gives a code to one port only. */
+  readonly trust: Uint8Array | string;
+  /** The host is proved and accepts this browser. After a pairing, from now on `trust` is `hostKey`. */
+  readonly onOpen: (hostKey: Uint8Array) => void;
   /**
    * The WebSocket close code, to explain an end this side did not ask for. Anything that holds the port can send one, so
    * it never removes a pairing.
@@ -75,7 +56,10 @@ function readSocket(socket: WebSocket, onClosed: (code: number) => void): Messag
     });
   });
   socket.addEventListener("message", ({ data }: MessageEvent<unknown>) => {
-    if (!(data instanceof ArrayBuffer)) return end("The host sent a message that is not valid.");
+    if (ended !== null) return;
+    if (!(data instanceof ArrayBuffer) || data.byteLength > MAX_CIPHERTEXT) {
+      return end("The host sent a message that is not valid.");
+    }
     inbox.push(new Uint8Array(data));
     wake();
   });
@@ -100,7 +84,6 @@ export function connectWsPort(options: WsPortOptions): chrome.runtime.Port {
   const onDisconnect = event<[]>();
   const createSocket = options.createSocket ?? ((url, protocol) => new WebSocket(url, protocol));
   const { trust } = options;
-  const code = trust instanceof PairingCode ? trust.take() : "";
   const socket = createSocket(options.url, LINE_PROTOCOL);
   let line: Line | null = null;
   let waiting: Uint8Array[] = [];
@@ -117,11 +100,12 @@ export function connectWsPort(options: WsPortOptions): chrome.runtime.Port {
 
   const run = async () => {
     await messages.opened;
-    let hostKey: Uint8Array | null = null;
-    if (trust instanceof PairingCode) {
-      ({ line, hostKey } = await pairLine(messages, options, code));
+    let hostKey: Uint8Array | null;
+    if (typeof trust === "string") {
+      ({ line, hostKey } = await pairLine(messages, options, trust));
     } else {
       line = await openLine(messages, options, trust);
+      hostKey = trust;
     }
     waiting.forEach(post);
     waiting = [];
@@ -130,7 +114,7 @@ export function connectWsPort(options: WsPortOptions): chrome.runtime.Port {
       if (frame === null) continue;
       clock.clearTimeout(timer);
       // The host answers a pairing only after it stored it.
-      if (hostKey !== null) options.onPaired(hostKey);
+      if (hostKey !== null) options.onOpen(hostKey);
       hostKey = null;
       const text = new TextDecoder("utf-8", { fatal: true }).decode(frame);
       rejectDuplicateJsonObjectKeys(text);

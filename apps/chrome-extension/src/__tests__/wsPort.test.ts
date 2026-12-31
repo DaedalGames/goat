@@ -2,15 +2,17 @@
 // discipline-allow: test-bloat-ratio the check pairs tests with code in one folder, and this code is in src/
 import { CipherState } from "@goat2/pen-protocol/client/noise";
 import { generateX25519 } from "@goat2/pen-protocol/client/crypto";
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { startCpace } from "../cpace.ts";
 import { Line } from "../line.ts";
 import { MAX_HOST_FRAME_BYTES } from "../protocol.ts";
 import { STORAGE_KEY_WS, WsCarrier } from "../wsCarrier.ts";
-import { connectWsPort, LOCAL_HOSTS, PairingCode } from "../wsPort.ts";
+import { connectWsPort, LOCAL_HOST } from "../wsPort.ts";
 import { FakeClock, MemoryStorage } from "./testHelpers.ts";
 /** What the Rust host answered to the random values and the hello below: a pairing, then a second connection. */
 import host from "./wsPortHost.json" with { type: "json" };
+
+afterEach(() => void vi.restoreAllMocks());
 
 const EXTENSION_ID = "abcdefghijklmnopabcdefghijklmnop";
 const HELLO = {
@@ -54,17 +56,17 @@ class RecordedHost extends EventTarget {
   }
 }
 
-function dial(answers: Uint8Array[], trust: Uint8Array | PairingCode, seed: number) {
+function dial(answers: Uint8Array[], trust: Uint8Array | string, seed: number) {
   const socket = new RecordedHost(answers);
   const clock = new FakeClock();
-  const seen = { messages: [] as unknown[], paired: [] as Uint8Array[], closed: [] as number[], disconnected: 0 };
+  const seen = { messages: [] as unknown[], opened: [] as Uint8Array[], closed: [] as number[], disconnected: 0 };
   const port = connectWsPort({
-    ...LOCAL_HOSTS.release,
+    ...LOCAL_HOST,
     extensionId: EXTENSION_ID,
     browserKey: generateX25519(fixedRandom(0x40)),
     random: fixedRandom(seed),
     trust,
-    onPaired: (key) => seen.paired.push(key),
+    onOpen: (key) => seen.opened.push(key),
     onClosed: (code) => seen.closed.push(code),
     createSocket: () => socket as unknown as WebSocket,
     clock,
@@ -95,9 +97,9 @@ it("computes the shares and key of the CPace draft (appendix B.3)", async () => 
 });
 
 it("pairs with the host by code, then connects by its key", async () => {
-  const first = dial(host.pairing.map(bytes), new PairingCode(host.code), 1);
+  const first = dial(host.pairing.map(bytes), host.code, 1);
   await vi.waitFor(() => expect(first.seen.messages).toMatchObject([{ t: "auth.challenge" }]));
-  expect(first.seen.paired).toEqual([bytes(host.hostKey)]);
+  expect(first.seen.opened).toEqual([bytes(host.hostKey)]);
   // A port this side closed says nothing more.
   first.port.disconnect();
   await new Promise(setImmediate);
@@ -105,7 +107,7 @@ it("pairs with the host by code, then connects by its key", async () => {
 
   const again = dial(host.again.map(bytes), bytes(host.hostKey), 0x20);
   await vi.waitFor(() => expect(again.seen.messages).toMatchObject([{ t: "auth.challenge" }]));
-  expect(again.seen.paired).toEqual([]);
+  expect(again.seen.opened).toEqual([bytes(host.hostKey)]);
   // The challenge again: a repeated record ends the line.
   again.socket.dispatchEvent(new MessageEvent("message", { data: bytes(host.again[1]!).buffer }));
   await vi.waitFor(() => expect(again.seen.disconnected).toBe(1));
@@ -116,26 +118,24 @@ it("stores no pairing and passes nothing on unless the host proves the code or i
   const changed = (messages: string[], at: number) =>
     messages.map(bytes).map((message, i) => (i === at ? message.with(-1, message.at(-1)! ^ 1) : message));
   const refused = [
-    ...[0, 1, 2].map((at) => () => dial(changed(host.pairing, at), new PairingCode(host.code), 1)),
-    () => dial(host.pairing.map(bytes), new PairingCode("AAAAAA"), 1),
+    ...[0, 1, 2].map((at) => () => dial(changed(host.pairing, at), host.code, 1)),
+    () => dial(host.pairing.map(bytes), "AAAAAA", 1),
     ...[0, 1].map((at) => () => dial(changed(host.again, at), bytes(host.hostKey), 0x20)),
     () => dial(host.again.map(bytes), generateX25519(fixedRandom(9)).publicKey, 0x20),
   ];
   for (const [i, start] of refused.entries()) {
     const { seen, socket } = start();
     await vi.waitFor(() => expect(seen.disconnected, `case ${i}`).toBe(1));
-    expect(seen, `case ${i}`).toMatchObject({ messages: [], paired: [] });
+    expect(seen, `case ${i}`).toMatchObject({ messages: [], opened: [] });
     expect(socket.close).toHaveBeenCalledTimes(1);
   }
 });
 
-it("offers a code once, reports why the host closed, and gives up on a silent host", async () => {
-  const code = new PairingCode(host.code);
-  const { seen, socket } = dial([], code, 1);
+it("reports why the host closed and gives up on a silent host", async () => {
+  const { seen, socket } = dial([], host.code, 1);
   await vi.waitFor(() => expect(socket.sent).toBe(1));
   socket.end(4403);
   await vi.waitFor(() => expect(seen).toMatchObject({ closed: [4403], disconnected: 1 }));
-  expect(() => dial([], code, 1)).toThrow("already used");
 
   const silent = dial([], bytes(host.hostKey), 1);
   await vi.waitFor(() => expect(silent.socket.sent).toBe(1));
@@ -156,20 +156,23 @@ it("carries whole frames in records and refuses the rest", () => {
     const [sender, receiver] = [new CipherState(key), line()];
     return () => parts.map((part) => receiver.open(sender.seal(part)));
   };
+  expect(raw(Uint8Array.of(2, 7), Uint8Array.of(1, 5))()).toEqual([null, Uint8Array.of(5)]);
   const long = new Uint8Array(65_000);
-  for (const parts of [[Uint8Array.of(1)], [Uint8Array.of(0)], [Uint8Array.of(2, 1)], [new Uint8Array(0)]]) {
+  for (const parts of [[Uint8Array.of(1)], [Uint8Array.of(0)], [new Uint8Array(0)]]) {
     expect(raw(...parts)).toThrow();
   }
   expect(raw(...Array.from({ length: Math.ceil(MAX_HOST_FRAME_BYTES / 64_999) + 1 }, () => long))).toThrow();
 });
 
-it("keeps a pairing for later connections, spends a code on one, and goes back to Native Messaging", async () => {
+/** A carrier whose sockets give the recorded answers, with the random values they were recorded for. */
+async function recordedCarrier() {
   const storage = new MemoryStorage();
   const sockets: RecordedHost[] = [];
   const answers = [host.pairing, host.again].map((messages) => messages.map(bytes));
   const seeds = [0x40, 1, 2, 3, 0x20];
-  const random = vi.spyOn(crypto, "getRandomValues");
-  random.mockImplementation((array) => ((array as unknown as Uint8Array).fill(seeds.shift()!), array));
+  vi.spyOn(crypto, "getRandomValues").mockImplementation(
+    (array) => ((array as unknown as Uint8Array).fill(seeds.shift() ?? 0x50), array),
+  );
   let port: chrome.runtime.Port | null = null;
   const connect = () => {
     port?.disconnect();
@@ -186,24 +189,43 @@ it("keeps a pairing for later connections, spends a code on one, and goes back t
     },
   });
   await carrier.load();
+  const saved = async () => (await storage.get([STORAGE_KEY_WS]))[STORAGE_KEY_WS];
+  return { carrier, connect, sockets, saved };
+}
+const hostKey = Buffer.from(host.hostKey, "base64").toString("base64url");
+
+it("keeps a pairing for later connections and spends a code on one", async () => {
+  const { carrier, connect, sockets, saved } = await recordedCarrier();
   expect(carrier.connect()).toBeNull();
-  expect(await carrier.pair("O0O0O0", "release")).toContain("six");
-  const typed = ` ${host.code.toLowerCase().slice(0, 3)}-${host.code.slice(3)}`;
-  expect(await carrier.pair(typed, "release")).toBeNull();
-  const hostKey = Buffer.from(host.hostKey, "base64").toString("base64url");
-  expect(await storage.get([STORAGE_KEY_WS])).toMatchObject({ [STORAGE_KEY_WS]: { channel: "release", hostKey } });
+  await carrier.pair("O0O0O0");
+  expect(carrier.failure).toContain("six");
+  await carrier.pair(` ${host.code.toLowerCase().slice(0, 3)}-${host.code.slice(3)}`);
+  expect([carrier.failure, await saved()]).toMatchObject([null, { hostKey }]);
   connect();
   await vi.waitFor(() => expect(sockets[1]!.sent).toBe(3));
-  random.mockRestore();
 
   // A failed second pairing keeps the first, and its code is not offered again.
-  const failure = carrier.pair("AAAAAA", "release");
+  const failed = carrier.pair("AAAAAA");
   await vi.waitFor(() => expect(sockets[2]!.sent).toBe(1));
   sockets[2]!.end(4403);
-  expect(await failure).toContain("no longer valid");
+  await failed;
+  expect(carrier.failure).toContain("no longer valid");
   connect();
   await vi.waitFor(() => expect(sockets[3]!.sent).toBe(1));
   expect(sockets[3]!.first[0]).toBe(1);
+  // Whoever holds the port can say this, so the pairing stays.
+  sockets[3]!.end(4401);
+  await vi.waitFor(() => expect(carrier.failure).toContain("Pair again"));
+  expect(await saved()).toMatchObject({ hostKey });
   await carrier.forget();
-  expect([carrier.isPaired(), carrier.connect()]).toEqual([false, null]);
+  expect([carrier.isPaired(), carrier.failure, carrier.connect()]).toEqual([false, null, null]);
+});
+
+it("does not bring back a pairing that was forgotten while it finished", async () => {
+  const { carrier, sockets, saved } = await recordedCarrier();
+  const pairing = carrier.pair(host.code);
+  await vi.waitFor(() => expect(sockets[0]?.sent).toBe(4));
+  await Promise.all([carrier.forget(), pairing]);
+  await new Promise(setImmediate);
+  expect([carrier.isPaired(), Object.keys((await saved()) as object)]).toEqual([false, ["browserKey"]]);
 });
