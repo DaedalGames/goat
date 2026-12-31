@@ -51,23 +51,38 @@ final class WorkspaceDockDraft {
     /// The person is back at the tabs and no screen took the message.
     func keep() { pending = nil }
 
-    /// True once [ready] holds. False when the screen went away, the words changed or it took too long.
-    static func waits(until ready: () -> Bool, while unchanged: () -> Bool) async -> Bool {
+    /// True once [ready] holds. False when the screen went away, it took too long, or the person changed the words or anything else that
+    /// goes with them: then they send it themselves.
+    static func waits<Message: Equatable>(until ready: () -> Bool, unchanged message: () -> Message) async -> Bool {
+        let handed = message()
         let deadline = ContinuousClock.now + sendLimit
         while !ready() {
-            guard unchanged(), ContinuousClock.now < deadline, (try? await Task.sleep(for: .milliseconds(50))) != nil else { return false }
+            guard message() == handed, ContinuousClock.now < deadline, (try? await Task.sleep(for: .milliseconds(50))) != nil else { return false }
         }
-        return unchanged()
+        return message() == handed
     }
 }
 
 extension NewTaskDraftViewModel {
     /// The first message of a thread typed in the dock.
     func takeDockMessage(from dock: WorkspaceDockDraft = .shared) async {
-        guard text.isEmpty, let message = dock.take(for: .threads) else { return }
+        guard let message = dock.take(for: .threads) else { return }
+        guard text.isEmpty, draftAttachments.isEmpty else {
+            text = [text, message.text].filter { !$0.isEmpty }.joined(separator: "\n")
+            return
+        }
         text = message.text
-        guard message.sends, await WorkspaceDockDraft.waits(until: { canSend }, while: { text == message.text }) else { return }
+        guard message.sends, await WorkspaceDockDraft.waits(until: { canSend }, unchanged: { chosenByPerson }) else { return }
         await send()
+    }
+
+    /// The draft without what the app fills in while it loads: the default model, the branch and the project's workspace.
+    private var chosenByPerson: NewTaskDraftRecord? {
+        guard var draft = record else { return nil }
+        draft.revision = 0
+        draft.updatedAt = .distantPast
+        if draft.workspaceFollowsProject == true { draft.workspace = NewTaskWorkspaceSelection() } else { draft.workspace.branch = nil }
+        return draft
     }
 }
 
@@ -84,7 +99,9 @@ extension GoatBotFullViewModel {
             return
         }
         composerText = message.text
-        guard message.sends, await WorkspaceDockDraft.waits(until: { canSubmit }, while: { composerText == message.text }), approvals.isEmpty else { return }
+        guard message.sends, await WorkspaceDockDraft.waits(until: { canSubmit }, unchanged: {
+            [composerText, chatID, addressedBotTarget.map { "\($0)" }, composerQuote.map { "\($0)" }, "\(attachmentSlotsInUse)"]
+        }), approvals.isEmpty else { return }
         sendWithComposerTriggers()
     }
 }

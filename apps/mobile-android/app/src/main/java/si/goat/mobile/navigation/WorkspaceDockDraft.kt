@@ -63,7 +63,8 @@ private const val DOCK_SEND_LIMIT_MS = 10_000L
 
 /**
  * Puts the message of the dock into the composer of the screen it opened, once that is [ready], and sends it when it may be sent. It is only
- * sent by itself into an empty composer ([isFree]): words left there before would go with it.
+ * sent by itself into an empty composer ([isFree]): words left there before would go with it. [choices] is what else goes with the words
+ * and the person can change, such as the model they pick. After a change they send it themselves.
  */
 @Composable
 internal fun DockMessageEffect(
@@ -72,23 +73,26 @@ internal fun DockMessageEffect(
     ready: Boolean,
     text: String,
     isFree: Boolean,
+    choices: List<Any?>,
     canSend: Boolean,
     onText: (String) -> Unit,
     onSend: () -> Unit,
 ) {
     val shown by rememberUpdatedState(text)
     val free by rememberUpdatedState(isFree)
+    val chosen by rememberUpdatedState(choices)
     val sendable by rememberUpdatedState(canSend)
     val send by rememberUpdatedState(onSend)
     LaunchedEffect(dock, ready) {
         if (!ready) return@LaunchedEffect
         val message = dock.take(tab) ?: return@LaunchedEffect
         if (!free || shown.isNotBlank()) return@LaunchedEffect onText(listOf(shown, message.text).filter(String::isNotBlank).joinToString("\n"))
+        val handed = message.text to chosen
         onText(message.text)
         if (!message.sends) return@LaunchedEffect
         val last = withTimeoutOrNull(DOCK_SEND_LIMIT_MS) {
-            snapshotFlow { shown to sendable }.dropWhile { it.first != message.text }.first { (now, ok) -> ok || now != message.text }
+            snapshotFlow { (shown to chosen) to sendable }.dropWhile { it.first.first != message.text }.first { (now, ok) -> ok || now != handed }
         }
-        if (last?.first == message.text) send()
+        if (last?.first == handed) send()
     }
 }

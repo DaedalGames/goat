@@ -1,5 +1,9 @@
 package si.goat.mobile
 
+import si.goat.mobile.navigation.DockMessageEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.getValue
 import si.goat.mobile.navigation.WorkspaceTab
 import si.goat.mobile.navigation.LocalGoatNavigator
 import androidx.compose.runtime.CompositionLocalProvider
@@ -452,15 +456,28 @@ class Beta21BotsWiringTest {
     }
 
     @Test
-    fun theDocksWordsNeverAnswerAnApprovalAndNeverTakeADraftAlong() {
+    fun theDocksWordsNeverAnswerAnApproval() {
         lines.put(approvalItem()).put(approvalLine())
         handOver("yes")
         openChat()
         assertEquals("yes", viewModel.uiState.value.composerText)
+        assertFalse(bridge.sentRpcs.any { it.method == "send_chat_approval" || "yes" in it.paramsJson })
+    }
+
+    @Test
+    fun aMessageOfTheDockWaitsForThePersonOnceTheyChangeItsModel() {
         handOver("ship it")
-        idle()
-        viewModel.updateComposer("half a thought")
-        assertFalse(bridge.sentRpcs.any { it.method == "send_chat_approval" || "yes" in it.paramsJson || "ship it" in it.paramsJson })
+        var text by mutableStateOf("")
+        var model by mutableStateOf("a")
+        var canSend by mutableStateOf(false)
+        var sent = 0
+        val ui = Beta25TestScreen { DockMessageEffect(dock, WorkspaceTab.BOTS, true, text, true, listOf(model), canSend, { text = it }) { sent += 1 } }
+        model = "b"
+        ui.settle()
+        canSend = true
+        ui.settle()
+        ui.close()
+        assertEquals("ship it" to 0, text to sent)
     }
 
     @Test

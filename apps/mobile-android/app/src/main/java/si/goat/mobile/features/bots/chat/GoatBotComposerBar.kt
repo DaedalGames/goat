@@ -398,6 +398,7 @@ private fun GoatBotComposerBarContent(
             ready = slice.draftKey != null,
             text = slice.composerText,
             isFree = !slice.hasExtras && !slice.editsQueued,
+            choices = listOf(slice.draftKey, slice.target, slice.attachments, slice.quote, slice.selectedModel),
             // With an open approval the words could read as its answer.
             canSend = slice.canSubmit && !typedApproval.isAsked,
             onText = viewModel::updateComposer,
