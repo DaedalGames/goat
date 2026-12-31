@@ -4,7 +4,7 @@ import type { ThreadCard } from "@goat2/contracts-rs";
 import { demoProviderEntries } from "../host/fakeProviders.ts";
 import { defaultSelection, startableSelection } from "../providers/ModelChip.tsx";
 import { knownRemoteThread, selectionForMachine, waitForRemoteThread } from "./newThreadRemote.ts";
-import { __resetNewThreadDraftForTests, applyNewThreadDefault, beginNewThreadDraft, readNewThreadDraft, resetNewThreadWorkspace, setNewThreadWorkspace, targetNewThread } from "../newThreadDraft.ts";
+import { __resetNewThreadDraftForTests, applyNewThreadDefault, beginNewThreadDraft, readNewThreadDraft, resetNewThreadWorkspace, setNewThreadWorkspace, targetNewThread, targetNewThreadMachine } from "../newThreadDraft.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 
 describe("remote new-thread selection", () => {
@@ -63,6 +63,7 @@ describe("remote new-thread selection", () => {
       for (const choose of [
         () => targetNewThread({ environmentId: EnvironmentId.make(machine.nodeId), projectId: ProjectId.make("other") }),
         () => setNewThreadWorkspace({ branch: "other" }),
+        () => { targetNewThreadMachine(null); targetNewThreadMachine(machine); },
         null,
       ]) {
         resetNewThreadWorkspace();

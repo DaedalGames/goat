@@ -16,3 +16,7 @@ GOAT 1 `916b5ccc1b2`, `apps/web/src/components/chat/useComposerSend.ts:1414-1438
 - Observed the real composer and toast providers in an isolated web fixture with scripted command replies, including the original popup, timeout, stacked notices and a narrow error with actions. Final SHA, review and CI evidence belong to the Stage 1 PR.
 
 NOT RUN: packaged app, live host, mobile, release and deployment. The change is confined to the web client.
+
+## Independent review follow-up
+
+At `fadfb901d807ab4cbab89907a93edbdb4e13094a`, the reviewer found an accepted attachment could survive a manual workspace change and that picking a different machine then returning could reopen an older start. Both failures reproduced in the existing web suites. Sent attachment and paste IDs now retire independently of permission to navigate. A null text argument preserves intervening edits. Explicit machine choices advance the same selection revision as workspace choices. The expanded local run passed 109 tests across 13 files. The first browser test launch lacked the default Chromium revision. The repository supports an existing local Chromium via its test configuration.

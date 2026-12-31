@@ -280,7 +280,7 @@ export function __resetNewThreadDraftForTests(): void {
   set({ ...initialRouting, machine: null, machineRevision: 0, namedWorkspace: null, additionalWorkspaceRoots: [], projectId: null, logicalProjectKey: null, hostProjects: [], remoteProviders: null, worktreeProjectIds: [], remoteAddProject: null, projectsUnavailable: null, workspace: LOCAL_WORKSPACE });
 }
 
-type Routing = Pick<NewThreadDraftState, "intent" | "generation" | "blocked">;
+type Routing = Pick<NewThreadDraftState, "intent" | "generation" | "blocked"> & { selectionRevision?: number };
 
 /** Choose the intent before navigation. A late settings or fleet reply cannot change a new draft. */
 export function beginNewThreadDraft(choice: NewThreadIntent, project?: WireProject | null) {
@@ -304,7 +304,7 @@ export function applyNewThreadDefault(generation: number, resolved: ResolvedExec
 }
 
 export function targetNewThreadMachine(machine: MachineRef | null) {
-  switchMachine(machine, { intent: "explicit", generation: state.generation, blocked: null });
+  switchMachine(machine, { intent: "explicit", generation: state.generation, selectionRevision: state.selectionRevision + 1, blocked: null });
 }
 
 export interface RemoteGroupTargetOptions {

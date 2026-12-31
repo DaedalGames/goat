@@ -7,6 +7,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { resetNewThreadWorkspace, setRemoteNewThreadOptions, targetNewThreadMachine } from "../surfaces.ts";
 import { setComposerDraftText, composerDraftKeyForThread, getComposerDraft } from "../composer/composerDraftStore.ts";
+import { readNewThreadDraft, setNewThreadWorkspace } from "../newThreadDraft.ts";
 import { newChatStarter } from "../mux/newChatTerminal.ts";
 import { selectCodexModel } from "../test/testSelectModel.ts";
 
@@ -225,7 +226,7 @@ it("a remote thread's attach button uploads the file to this machine as a draft 
   }
 });
 
-it("starting a new thread on a remote machine uploads draft attachments and sends start_thread with machine and attachments (including attachments-only)", async () => {
+it.each([false, true])("starts with only remote attachments and retires sent files (branch changed before acceptance: %s)", async (changeBranch) => {
   vi.stubGlobal("XMLHttpRequest", AcceptingXhr);
   try {
     const transport = new ScriptedTransport();
@@ -293,10 +294,16 @@ it("starting a new thread on a remote machine uploads draft attachments and send
     expect(startFrame.machine).toEqual(MACHINE);
     expect(startFrame.text).toBe("");
     expect(startFrame.attachments).toEqual([{ type: "file", id: "att_start1", name: "FirstTurn.pdf", mimeType: "application/pdf", sizeBytes: file.size }]);
+    expect(host.textContent).toContain("FirstTurn.pdf");
+    if (changeBranch) act(() => setNewThreadWorkspace({ branch: "next" }));
     vi.useFakeTimers();
     await act(async () => transport.emit({ type: "command_result", reqId: startFrame.reqId, ok: true, value: { threadId: "accepted" } }));
     const status = () => host.querySelector('[data-composer-lane][role="status"]')?.textContent;
-    expect(status()).toContain(MACHINE.name);
+    expect(host.textContent).not.toContain("FirstTurn.pdf");
+    if (changeBranch) {
+      expect(readNewThreadDraft().workspace.branch).toBe("next");
+      expect(status()).toBeUndefined();
+    } else expect(status()).toContain(MACHINE.name);
     expect(toastAdd).not.toHaveBeenCalledWith(expect.objectContaining({ type: "success" }));
     act(() => setComposerDraftText(key, "next draft"));
     expect(status()).toBeUndefined();

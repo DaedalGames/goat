@@ -567,7 +567,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
       // Release the composer on acceptance, while the remote card is still in transit.
       void finish(r.value.threadId, (createdKey, unchanged) => {
         if (text) composer.recordSent(text, createdKey);
-        if (unchanged) composer.clearAfterSend(snapshot.text, snapshot.largePastes, snapshot.quotedMessage);
+        if (unchanged || snapshot.largePastes.length) composer.clearAfterSend(unchanged ? snapshot.text : null, snapshot.largePastes, unchanged ? snapshot.quotedMessage : null);
         if (sentAttachments.length > 0 || snapshot.largePastes.length > 0) uploads.clearSent(sentAttachments.map((a) => a.id), snapshot.largePastes.map((p) => p.id));
       });
     } else if (!r.ok) {

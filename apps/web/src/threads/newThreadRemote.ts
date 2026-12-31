@@ -86,8 +86,10 @@ export function useNewThreadStart(
     revision.current++;
     setNotice(null);
   };
-  if (notice && (!area || notice.generation !== target.generation || readNewThreadDraft().intent !== "default" ||
-      notice.selectionRevision !== readNewThreadDraft().selectionRevision || notice.files !== fileCount || notice.draft !== getComposerDraft(draftKey))) setNotice(null);
+  if (notice && (
+    !area || notice.generation !== target.generation || notice.selectionRevision !== readNewThreadDraft().selectionRevision ||
+    notice.files !== fileCount || notice.draft !== getComposerDraft(draftKey)
+  )) setNotice(null);
 
   const prepare = () => {
     cancel();
@@ -107,9 +109,11 @@ export function useNewThreadStart(
       recordLastExecutionMachine(machine?.nodeId ?? null);
       joinStartedThread(section, key);
       const before = readNewThreadDraft();
-      if (generation !== before.generation || (machine && before.selectionRevision !== selectionRevision)) return null;
-      const unchanged = !machine || (revision.current === request && draft() === sent && before.machine?.nodeId === machine.nodeId);
-      const canOpen = current() && unchanged && (!machine || files() === staged);
+      if (!machine && generation !== before.generation) return null;
+      const unchanged = !machine || (generation === before.generation && revision.current === request && draft() === sent);
+      const canOpen = current() && unchanged && (!machine || (
+        before.selectionRevision === selectionRevision && before.machine?.nodeId === machine.nodeId && files() === staged
+      ));
       accept?.(key, unchanged);
       if (!canOpen && (machine || !accept)) return null;
       if (canOpen) resetSelection();
@@ -129,7 +133,7 @@ export function useNewThreadStart(
       setNotice({ ...info, waiting: false });
       return waitForRemoteThread(
         () => client.getSnapshot().state.cards, threadId, machine,
-        () => current() && draft() === remaining && files() === attachments && readNewThreadDraft().intent === "default",
+        () => current() && draft() === remaining && files() === attachments,
         id => { setNotice(null); open(id); },
         () => setNotice({ ...info, waiting: true }),
       );
