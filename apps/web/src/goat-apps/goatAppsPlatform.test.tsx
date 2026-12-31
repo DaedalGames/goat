@@ -230,7 +230,6 @@ describe("GitHub Import Modal (INV-03), preview_github, Level 2 Sidecar consent 
         if (url.endsWith("/api/apps/rpc/list")) {
           return Response.json({ apps: [installedApp] });
         }
-        if (url.endsWith("/api/apps/rpc/get")) return Response.json({ app: installedApp });
         if (url.endsWith("/api/apps/rpc/open")) {
           return Response.json({
             renderUrl: "/api/artifacts/render/tok-canvas/index.html",
@@ -446,50 +445,53 @@ it("keeps a concurrent publication without losing a host install or removal", as
   expect(updated[0]?.sidebarItems).toEqual(items);
 });
 
-it("shows what the host said last, whatever the order in which its answers come", async () => {
+it("shows the latest state of the host, whatever the order in which its answers come", async () => {
   const { manifest } = OFFICIAL_APPS_CATALOG[0];
-  const reach = (...allowlist: string[]) => ({ manifest: { ...manifest, network: { allowlist } }, bundleId: "canvas",
-    permissions: { ...manifest.permissions, network: true }, source: { kind: "local_dir" } });
-  const [wide, narrow] = [reach("https://a.test", "https://b.test"), reach("https://a.test")];
-  const questions: Array<{ readonly method: string; readonly answer: (app: unknown) => void }> = [];
-  setAppsHttpTransportForTest({ base: "https://host.test", token: null, fetcher: (url) => new Promise((resolve) => {
-    const method = String(url).split("/").at(-1)!;
-    questions.push({ method, answer: (app) => resolve(Response.json(method === "list" ? { apps: [app] } : { app })) });
+  const app = (revision: number) => ({ revision, manifest, bundleId: "canvas", permissions: manifest.permissions, source: { kind: "local_dir" } });
+  const list = (revision: number, ...apps: unknown[]) => ({ revision, apps });
+  const answers: Array<(json: object) => void> = [];
+  setAppsHttpTransportForTest({ base: "https://host.test", token: null, fetcher: () => new Promise((resolve) => {
+    answers.push((json) => resolve(Response.json(json)));
   }) });
-  const question = (method: string) => vi.waitFor(() => {
-    const at = questions.findIndex((asked) => asked.method === method);
-    if (at < 0) throw new Error(method);
-    return questions.splice(at, 1)[0]!;
-  });
-  const changed = () => { goatAppsStore.hostEvent({ type: "goat_apps.changed" }); return question("list"); };
-  const pin = async () => { void goatAppsStore.configure(manifest.id, { method: "pin_rail", slot: "rail", pinned: true }); return question("pin_rail"); };
-  const importAgain = async () => { void goatAppsStore.install({ path: "/canvas", bundleId: "canvas" }); return question("install_local"); };
-  const shows = (app: typeof wide) => vi.waitFor(() => expect(goatAppsStore.getSnapshot().installed.map((shown) => shown.manifest.network?.allowlist)).toEqual([app.manifest.network.allowlist]));
-  for (const ask of [pin, importAgain]) {
-    (await changed()).answer(wide);
-    await shows(wide);
-    // Asked before the last list, answered while the next one is on its way: the address is gone and stays away.
-    const late = await ask();
-    (await changed()).answer(wide);
-    await vi.waitFor(() => expect(goatAppsStore.getSnapshot().loading).toBe(false));
-    const list = await changed();
-    late.answer(wide);
-    list.answer(narrow);
-    await shows(narrow);
-    (await question("list")).answer(narrow);
-    await vi.waitFor(() => expect(goatAppsStore.getSnapshot().loading).toBe(false));
-    // The answer overtakes the list that was asked for before it. It stays until the host has said it again.
-    const overtaken = await changed();
-    (await ask()).answer(wide);
-    await shows(wide);
-    overtaken.answer(narrow);
-    const again = await question("list");
-    await shows(wide);
-    again.answer(wide);
-    await vi.waitFor(() => expect(goatAppsStore.getSnapshot().loading).toBe(false));
-    await shows(wide);
-    expect(questions).toEqual([]);
-  }
+  /** The host has done what was asked. Its answer comes when the test says so. */
+  const asked = (request: Promise<unknown>) => {
+    const answer = answers.pop()!;
+    return (json: object) => { answer(json); return request; };
+  };
+  const refresh = () => asked(goatAppsStore.refresh());
+  const pin = () => asked(goatAppsStore.configure(manifest.id, { method: "pin_rail", slot: "rail", pinned: true }));
+  const importAgain = () => asked(goatAppsStore.install({ path: "/canvas", bundleId: "canvas" }));
+  const uninstall = () => asked(goatAppsStore.uninstall(manifest.id));
+  const shown = () => goatAppsStore.getSnapshot().installed.map((installed) => installed.revision);
+  await refresh()(list(3, app(3)));
+  // Changed again before the answers to these two came.
+  const late = [pin(), importAgain()];
+  await refresh()(list(5, app(5)));
+  for (const answer of late) await answer({ app: app(4) });
+  expect(shown()).toEqual([5]);
+  // The answer overtakes a list that was read before it.
+  const overtaken = refresh();
+  await pin()({ app: app(6) });
+  await overtaken(list(5, app(5)));
+  expect(shown()).toEqual([6]);
+  // Removed here, and installed again elsewhere before the answer came. The open tab belongs to the new one.
+  const removal = uninstall();
+  await refresh()(list(8, app(8)));
+  goatAppsStore.openTab(manifest.id);
+  await removal({ revision: 7 });
+  expect([shown(), goatAppsStore.getSnapshot().openTabIds]).toEqual([[8], [manifest.id]]);
+  // Once it is gone, here or elsewhere, nothing that was said before brings it back.
+  const [pinned, listed] = [pin(), refresh()];
+  await uninstall()({ revision: 9 });
+  await pinned({ app: app(8) });
+  await listed(list(8, app(8)));
+  expect(shown()).toEqual([]);
+  const installed = importAgain();
+  await refresh()(list(11));
+  await installed({ app: app(10) });
+  expect(shown()).toEqual([]);
+  await importAgain()({ app: app(12) });
+  expect(shown()).toEqual([12]);
 });
 
 it("never reflects a sidecar refusal body in the import result or store", async () => {

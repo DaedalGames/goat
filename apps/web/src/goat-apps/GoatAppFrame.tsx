@@ -14,13 +14,13 @@ import {
 } from "../artifacts/ArtifactFrame.tsx";
 import { hostedHttp, isHostedWeb } from "../hosted/hostedHttp.ts";
 import { attachGoatAppBridge } from "./appBridge.ts";
-import { closeGoatAppRender, getGoatApp, openGoatAppRender, resolveAppsHttpTransport, submitAppToolResult } from "./appsApi.ts";
+import { closeGoatAppRender, openGoatAppRender, resolveAppsHttpTransport, submitAppToolResult } from "./appsApi.ts";
 import { attachSidebarDocument } from "./sidebarFrame.ts";
 import { sidebarDeclaration } from "./sidebarItems.ts";
 import { attachAppComposerChip } from "./composerAppChips.ts";
-import { goatAppsStore, useGoatAppSelectionChip } from "./GoatAppsStore.ts";
+import { goatAppsStore, useAgreedRevision, useGoatAppSelectionChip } from "./GoatAppsStore.ts";
 import { AppKindIcon, DockPanelIcon, FullTabIcon, RefreshGlyph, ShieldCheckIcon } from "./GoatAppsIcons.tsx";
-import { reachOf, type AppOpenRender, type ComposerAppChip, type InstalledGoatApp } from "./types.ts";
+import { hasLostReach, reachOf, type AppOpenRender, type ComposerAppChip, type InstalledGoatApp } from "./types.ts";
 
 export interface GoatAppFrameProps {
   readonly app: InstalledGoatApp;
@@ -38,18 +38,20 @@ export interface GoatAppFrameProps {
 const pageKey = (app: InstalledGoatApp) => JSON.stringify([app.manifest.id, app.bundleId, app.source.commitSha,
   app.permissions.storage, app.permissions.composerChip, reachOf(app), app.sidecarConsentAccepted]);
 
+/** Needs the id of the app as its key. */
 export function GoatAppFrame(props: GoatAppFrameProps) {
   const { slot } = props;
   const t = useWebT();
   // The app as the host had it when it opened the page on screen, and the number of that page here.
   const [page, setPage] = useState({ app: props.app, load: 0 });
+  const agreed = useAgreedRevision(props.app.manifest.id);
   const reload = () => setPage({ app: props.app, load: page.load + 1 });
   const changed = pageKey(page.app) !== pageKey(props.app);
   // Someone else's change leaves the page and what was typed there on screen. A page that lost an address goes at once.
-  const goes = changed && (!page.app.manifest.ui || goatAppsStore.isAgreed(props.app) || page.app.manifest.id !== props.app.manifest.id
-    || reachOf(page.app).some((address) => !reachOf(props.app).includes(address)));
-  if (goes) reload();
-  const app = changed && !goes ? page.app : props.app;
+  if (changed && (!page.app.manifest.ui || (page.app.revision ?? Infinity) < agreed || hasLostReach(page.app, props.app))) reload();
+  // The page is right for this revision too, so nothing that was agreed to until now can load it again later.
+  else if (!changed && page.app !== props.app) setPage({ ...page, app: props.app });
+  const { app } = page;
   const appId = app.manifest.id;
   const activeSelection = useGoatAppSelectionChip(appId);
   if (!app.manifest.ui) return props.noPage;
@@ -117,7 +119,7 @@ export function GoatAppFrame(props: GoatAppFrameProps) {
         </div>
       </header>
 
-      {app !== props.app ? (
+      {changed ? (
         <div className="goat-app-inline-error" role="alert" data-goat-app-changed="">
           <span>{t("goatApps.frame.changed", { name: app.manifest.name })}</span>{" "}
           <button type="button" className="goat-app-btn-secondary" onClick={reload}>{t("goatApps.actions.reload")}</button>
@@ -194,16 +196,20 @@ function useAppRender(props: AppPageProps) {
     setOpenError(null);
     setOpenRender(null);
     setShown(false);
-    void openGoatAppRender(appId, artifactRenderShell(), { transport, signal: controller.signal }).then(async (res) => {
+    void openGoatAppRender(appId, artifactRenderShell(), { transport, signal: controller.signal }).then((res) => {
       if (controller.signal.aborted) return;
-      if (res.ok) generation.current = res.value.frameGeneration;
-      // The page has the rights that its app has on the host by now. This window may not have heard of them yet, and
-      // without them it could not tell when the page has to go.
-      const known = await goatAppsStore.refreshApp(appId, (opened) => { if (!controller.signal.aborted) props.onOpened(opened); });
-      if (controller.signal.aborted) return;
-      if (!res.ok) setOpenError(res.message);
-      else if (!known.ok) setOpenError(known.message);
-      else setOpenRender(res.value);
+      if (!res.ok) {
+        setOpenError(res.message);
+        return;
+      }
+      generation.current = res.value.frameGeneration;
+      // This window may not have heard yet of the rights that the page was opened with. It has to know them to tell when
+      // the page has to go.
+      if (res.value.app) {
+        props.onOpened(res.value.app);
+        goatAppsStore.show(res.value.app);
+      }
+      setOpenRender(res.value);
     });
     return () => {
       controller.abort();
@@ -237,11 +243,11 @@ function useAppRender(props: AppPageProps) {
           if (again.code === "network_error" || again.code === "host_unavailable") throw new Error(again.code);
           return null;
         }
-        // Asked after the new session exists, so that a right that was taken away meanwhile counts.
-        const installed = await getGoatApp(appId, resolveAppsHttpTransport());
         const { bridgeHandle, frameGeneration, versionId, capabilities } = again.value;
+        const installed = again.value.app;
+        if (installed) goatAppsStore.show(installed);
         // The page on screen has to be the same app with the same rights. Any other opens as a new page.
-        const same = installed.ok && pageKey(installed.value) === pageKey(app) && versionId === openRender.versionId && JSON.stringify(capabilities) === JSON.stringify(openRender.capabilities);
+        const same = pageKey(installed ?? app) === pageKey(app) && versionId === openRender.versionId && JSON.stringify(capabilities) === JSON.stringify(openRender.capabilities);
         if (!same || !bridgeHandle || !iframe.isConnected) {
           void closeGoatAppRender(appId, frameGeneration, resolveAppsHttpTransport());
           void goatAppsStore.refresh();

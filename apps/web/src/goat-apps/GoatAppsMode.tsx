@@ -89,6 +89,7 @@ export function GoatAppsMode(props: GoatAppsModeProps) {
       {activeTabApp ? (
         <div className="goat-apps-fulltab-stage" data-fulltab-stage={activeTabApp.manifest.id}>
           <GoatAppFrame
+            key={activeTabApp.manifest.id}
             app={activeTabApp}
             slot="tab"
             noPage={(

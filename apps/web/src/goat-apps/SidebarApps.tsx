@@ -12,7 +12,7 @@ import { goatAppsStore, useGoatAppsState } from "./GoatAppsStore.ts";
 import { openGoatAppInRightPanel, openGoatAppsHub } from "./navigation.ts";
 import { SidebarPanel } from "./SidebarPanel.tsx";
 import { sidebarDeclaration, sidebarItems } from "./sidebarItems.ts";
-import { reachOf, type InstalledGoatApp, type SidebarItem } from "./types.ts";
+import type { InstalledGoatApp, SidebarItem } from "./types.ts";
 import "../i18n/groups/goatApps.ts";
 import "./sidebarApps.css";
 
@@ -77,7 +77,7 @@ export function SidebarApps({ threadId, dismiss, overlay }: { overlay?: boolean;
     {expanded && <div id={id} className="goat-sidebar-content">
       {groups.slice(0, all ? undefined : 5).map(({ app, spec, items }) => {
         const { id: appId, name, ui } = app.manifest;
-        if (spec.mode === "micro_frame") return <SidebarPanel key={JSON.stringify([appId, app.bundleId, app.source.commitSha, spec.entry, reachOf(app)])} app={app} spec={spec} />;
+        if (spec.mode === "micro_frame") return <SidebarPanel key={JSON.stringify([appId, app.bundleId, app.source.commitSha, spec.entry])} app={app} spec={spec} />;
         return <div key={appId} role="group" aria-label={name}>
           {items.map((item, i) => {
             const current = active === goatAppSurfaceId(appId) && selection?.appId === appId && selection.item.id === item.id;

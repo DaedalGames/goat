@@ -59,7 +59,7 @@ export function resolveAppsHttpTransport(override?: AppsHttpTransport | null): A
 
 type RequestOptions = { transport?: AppsHttpTransport | null | undefined; signal?: AbortSignal | undefined };
 type AppsRpcMethod =
-  | "list" | "get" | "update_sha" | "uninstall"
+  | "list" | "update_sha" | "uninstall"
   | "preview_github" | "install_github"
   | "preview_local" | "install_local"
   | "pin_rail" | "set_permissions" | "set_bridge"
@@ -214,14 +214,14 @@ function readApp(json: Record<string, unknown>, appId?: string) {
   return app?.manifest?.id && (!appId || appId === app.manifest.id) && app.permissions && app.source ? app : undefined;
 }
 
+const readRevision = ({ revision }: Record<string, unknown>) => typeof revision === "number" ? revision : undefined;
+
+/** The apps, and the revision of the last change of any app. */
 export function listGoatApps(transport?: AppsHttpTransport | null) {
   return callAppsRpc("list", {}, json =>
-    Array.isArray(json.apps) && json.apps.every(app => readApp({ app })) ? json.apps as InstalledGoatApp[] : undefined,
+    Array.isArray(json.apps) && json.apps.every(app => readApp({ app }))
+      ? { apps: json.apps as InstalledGoatApp[], revision: readRevision(json) } : undefined,
     { transport });
-}
-
-export function getGoatApp(appId: string, transport?: AppsHttpTransport | null) {
-  return callAppsRpc("get", { appId }, json => readApp(json, appId), { transport });
 }
 
 export async function installGitHubApp(
@@ -262,7 +262,7 @@ export async function updateAppSha(
 }
 
 export function uninstallGoatApp(appId: string, transport?: AppsHttpTransport | null) {
-  return callAppsRpc("uninstall", { appId }, () => ({ appId }), { transport });
+  return callAppsRpc("uninstall", { appId }, json => ({ appId, revision: readRevision(json) }), { transport });
 }
 
 export interface SetAppPermissionsOptions {
@@ -360,6 +360,7 @@ export async function openGoatAppRender(
         versionId: typeof candidate.versionId === "string" ? candidate.versionId : "live",
         contentSha256: typeof candidate.contentSha256 === "string" ? candidate.contentSha256 : "",
         frameGeneration: candidate.frameGeneration,
+        app: readApp(candidate, appId),
         ...(typeof candidate.bridgeHandle === "string" ? { bridgeHandle: candidate.bridgeHandle } : {}),
         capabilities: {
           storage: rawCaps.storage === true,

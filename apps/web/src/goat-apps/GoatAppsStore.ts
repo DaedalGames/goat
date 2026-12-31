@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 import {
-  callAppsRpc, getGoatApp, installLocalApp, installGitHubApp, listGoatApps, publishPrepareApp, remixLocalApp,
+  callAppsRpc, installLocalApp, installGitHubApp, listGoatApps, publishPrepareApp, remixLocalApp,
   resolveAppsHttpTransport, setAppPermissions, uninstallGoatApp, updateAppSha, type AppsApiResult, type AppsHttpTransport,
 } from "./appsApi.ts";
 import type { BridgeChange, GoatAppPermissions, SidebarItem, InstalledGoatApp, LocalRemixResult, PublishPrepareResult } from "./types.ts";
@@ -24,6 +24,8 @@ export interface GoatAppsStoreSnapshot {
   readonly openTabIds: readonly string[];
   readonly activeTabId: string | null;
   readonly lastSelectionChipByApp: Readonly<Record<string, { readonly label: string; readonly summary?: string }>>;
+  /** By app, the revision of the last change for which the person agreed that an open page loads again. */
+  readonly agreed: Readonly<Record<string, number>>;
 }
 
 const INITIAL_SNAPSHOT: GoatAppsStoreSnapshot = Object.freeze({
@@ -34,6 +36,7 @@ const INITIAL_SNAPSHOT: GoatAppsStoreSnapshot = Object.freeze({
   openTabIds: Object.freeze([]),
   activeTabId: null,
   lastSelectionChipByApp: Object.freeze({}),
+  agreed: Object.freeze({}),
 });
 
 class GoatAppsStore {
@@ -41,18 +44,13 @@ class GoatAppsStore {
   private pending: unknown[] = [];
   /** Shows the apps that agents ask for, while a workspace is there to show them in. */
   onWindowRequest: ((request: AppWindowRequest) => void) | null = null;
-  /** The apps as the person changed them in this window, where an open page was agreed to load again. */
-  private readonly agreed = new WeakSet<InstalledGoatApp>();
-  isAgreed = (app: InstalledGoatApp) => this.agreed.has(app);
+  /** The revision of the list on screen, and that of each removal from this window. */
+  private listed = 0;
+  private readonly removed = new Map<string, number>();
   get generation() { return this.owner; }
   private snapshot: GoatAppsStoreSnapshot = INITIAL_SNAPSHOT;
   private readonly listeners = new Set<() => void>();
   private loadingPromise: Promise<void> | null = null;
-  /** Counts the questions to the host and its answers, so that their order can be compared. */
-  private clock = 0;
-  /** When the list on screen came, and since then the last answer about each app. */
-  private listed = 0;
-  private readonly heard = new Map<string, number>();
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
@@ -73,10 +71,8 @@ class GoatAppsStore {
           if (next.selection?.appId === app.manifest.id) next.selection = undefined;
           return app;
         }
-        if (!prior.sidebarItems || app.sidebarItems !== undefined || !sidebarDeclaration(app)) return app;
-        const withRows = { ...app, sidebarItems: prior.sidebarItems };
-        if (this.agreed.has(app)) this.agreed.add(withRows);
-        return withRows;
+        return prior.sidebarItems && app.sidebarItems === undefined && sidebarDeclaration(app)
+          ? { ...app, sidebarItems: prior.sidebarItems } : app;
       });
       // An open tab stays when its app changes to a version without a page, so that nobody loses what they typed there.
       const visible = new Set(patch.installed.map(a => a.manifest).filter(m => m.ui || next.openTabIds.includes(m.id)).map(m => m.id));
@@ -91,24 +87,17 @@ class GoatAppsStore {
   async refresh(transport?: AppsHttpTransport | null): Promise<void> {
     if (this.loadingPromise) return this.loadingPromise;
     const generation = this.owner;
-    const asked = ++this.clock;
     this.set({ loading: true, error: null });
     this.loadingPromise = listGoatApps(transport)
       .then((res) => {
         if (generation !== this.owner) return;
         if (res.ok) {
-          const merged = new Map(res.value.map(app => [app.manifest.id, app]));
-          // What was heard about an app since the question may be newer than this list. It stays, and the host is asked again.
-          const newer = [...this.heard].filter(([, at]) => at > asked);
-          for (const [id] of newer) {
-            const app = this.find(id);
-            if (app) merged.set(id, app);
-            else merged.delete(id);
-          }
-          if (newer.length > 0) this.pending.push({ type: "goat_apps.changed" });
-          this.heard.clear();
-          this.listed = ++this.clock;
-          this.set({ loaded: true, loading: false, error: null, installed: [...merged.values()] });
+          const { apps, revision } = res.value;
+          // An answer about one app can be from a later moment than this list, although it came first.
+          const later = this.snapshot.installed.filter(app => (app.revision ?? 0) > (revision ?? Infinity));
+          const listed = apps.filter(app => !later.some(a => a.manifest.id === app.manifest.id) && !this.isOld(app.manifest.id, app.revision));
+          this.listed = revision ?? 0;
+          this.set({ loaded: true, loading: false, error: null, installed: [...later, ...listed] });
         } else {
           this.set({ loaded: true, loading: false, error: res.message });
         }
@@ -139,21 +128,18 @@ class GoatAppsStore {
     this.set({ error: null, installed: this.snapshot.installed.map(a => a.manifest.id === app.manifest.id ? app : a) });
   }
 
-  /**
-   * Shows the answer to a question about one app. If this window heard about the app after it had asked, only the host
-   * knows which of the two is newer. A new list shows it then.
-   */
-  private async show(app: InstalledGoatApp, asked: number, agreed = false): Promise<void> {
-    const id = app.manifest.id;
-    const generation = this.owner;
-    if (asked < Math.max(this.listed, this.heard.get(id) ?? 0)) {
-      await this.loadingPromise;
-      await this.refresh();
-      const listed = this.find(id);
-      if (!agreed || !listed || generation !== this.owner) return;
-      app = { ...listed };
-    } else this.heard.set(id, ++this.clock);
-    if (agreed) this.agreed.add(app);
+  /** Whether this window knows something later about the app than an answer of this revision. An older host sends none. */
+  private isOld(appId: string, revision = Infinity) {
+    return revision < (this.find(appId)?.revision ?? Math.max(this.listed, this.removed.get(appId) ?? 0));
+  }
+
+  /** Shows what the host said about one app. `agreed`: a page that was open before this change loads again. */
+  show(app: InstalledGoatApp, agreed = false): void {
+    const { manifest: { id }, revision } = app;
+    if (agreed && revision !== undefined) {
+      this.set({ agreed: { ...this.snapshot.agreed, [id]: Math.max(revision, this.snapshot.agreed[id] ?? 0) } });
+    }
+    if (this.isOld(id, revision)) return;
     if (this.find(id)) this.replace(app);
     else this.set({ error: null, installed: [app, ...this.snapshot.installed] });
   }
@@ -161,22 +147,13 @@ class GoatAppsStore {
   /** `agreed` only when the person was asked about an open page before the request. */
   private async update(appId: string, request: Promise<InstalledResult>, sensitive = false, agreed = false): Promise<InstalledResult> {
     const generation = this.owner;
-    const asked = ++this.clock;
     const res = await request;
     if (generation !== this.owner) return stale;
     if (res.ok && res.value.manifest?.id !== appId) return stale;
-    if (res.ok) await this.show(res.value, asked, agreed);
+    if (res.ok) this.show(res.value, agreed);
     else if (sensitive) return { ...res, message: webT("rail.more.sidebar.error") };
     else this.set({ error: res.message });
     return res;
-  }
-
-  /** `onAnswer` has the app before the rest of the window does. */
-  refreshApp(appId: string, onAnswer: (app: InstalledGoatApp) => void) {
-    return this.update(appId, getGoatApp(appId).then(res => {
-      if (res.ok) onAnswer(res.value);
-      return res;
-    }));
   }
 
   configure(appId: string, { method, ...params }: BridgeChange, agreed = false) {
@@ -238,7 +215,6 @@ class GoatAppsStore {
     transport = resolveAppsHttpTransport(),
   ): Promise<InstalledResult> {
     const generation = this.owner;
-    const asked = ++this.clock;
     const res = "path" in input ? await installLocalApp(input, transport) : await installGitHubApp(input, transport);
     if (generation !== this.owner) return stale;
     if (!res.ok) {
@@ -247,7 +223,7 @@ class GoatAppsStore {
     }
     const app = res.value;
     this.set({ loaded: true, error: null });
-    await this.show(app, asked);
+    this.show(app);
     if (!input.acceptSidecarConsent || !isLevel2Runtime(app.manifest.runtime)) return res;
     if (!input.bundleId || input.bundleId !== app.bundleId) {
       return { ok: false, code: "bundle_changed", message: webT("rail.more.sidebar.error") };
@@ -265,14 +241,13 @@ class GoatAppsStore {
     transport?: AppsHttpTransport | null,
   ): Promise<AppsApiResult<InstalledGoatApp>> {
     const generation = this.owner;
-    const asked = ++this.clock;
     const res = await updateAppSha({ appId, commitSha }, transport);
     if (generation !== this.owner) return stale;
     if (!res.ok) {
       this.set({ error: res.message });
       return res;
     }
-    await this.show(res.value, asked);
+    this.show(res.value);
     return res;
   }
 
@@ -280,11 +255,13 @@ class GoatAppsStore {
     const generation = this.owner;
     const res = await uninstallGoatApp(appId, transport);
     if (generation !== this.owner) return stale;
-    if (res.ok) {
-      this.heard.set(appId, ++this.clock);
+    if (!res.ok) this.set({ error: res.message });
+    // Otherwise the app was installed again meanwhile.
+    else if (!this.isOld(appId, res.value.revision)) {
+      this.removed.set(appId, res.value.revision ?? 0);
       this.closeTab(appId);
       this.set({ error: null, installed: this.snapshot.installed.filter(a => a.manifest.id !== appId) });
-    } else this.set({ error: res.message });
+    }
     return res;
   }
 
@@ -303,11 +280,10 @@ class GoatAppsStore {
     transport?: AppsHttpTransport | null,
   ): Promise<AppsApiResult<{ readonly remix: LocalRemixResult; readonly app?: InstalledGoatApp | undefined }>> {
     const generation = this.owner;
-    const asked = ++this.clock;
     const res = await remixLocalApp(appId, action, transport);
     if (generation !== this.owner) return stale;
     if (!res.ok) this.set({ error: res.message });
-    else if (res.value.app) await this.show(res.value.app, asked);
+    else if (res.value.app) this.show(res.value.app);
     else await this.refresh(transport);
     return generation === this.owner ? res : stale;
   }
@@ -351,7 +327,8 @@ class GoatAppsStore {
   reset(): void {
     this.owner++;
     this.pending.length = 0;
-    this.heard.clear();
+    this.listed = 0;
+    this.removed.clear();
     this.snapshot = INITIAL_SNAPSHOT;
     this.loadingPromise = null;
     for (const listener of this.listeners) listener();
@@ -366,6 +343,10 @@ export function useGoatAppsState(): GoatAppsStoreSnapshot {
     goatAppsStore.getSnapshot,
     goatAppsStore.getSnapshot,
   );
+}
+
+export function useAgreedRevision(appId: string): number {
+  return useSyncExternalStore(goatAppsStore.subscribe, () => goatAppsStore.getSnapshot().agreed[appId] ?? 0, () => 0);
 }
 
 export function useGoatAppSelectionChip(

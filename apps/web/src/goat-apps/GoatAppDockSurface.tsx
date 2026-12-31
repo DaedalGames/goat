@@ -60,6 +60,7 @@ export function GoatAppDockSurface(props: {
   return (
     <div className="goat-app-dock-root" data-right-panel="goat-app" data-goat-app-dock={props.appId}>
       <GoatAppFrame
+        key={installedApp.manifest.id}
         app={installedApp}
         slot="right_dock"
         noPage={noPage}
