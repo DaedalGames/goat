@@ -24,7 +24,6 @@ pub(crate) use {
     landing::HOLDS_FOCUS_FN, target::FRAMES_OF_ELEMENT_FN,
 };
 
-pub(super) use dispatch::ADMITTED;
 use dispatch::{click_at, dispatch, expired, mouse, press_combo};
 use landing::{Element, HitTest, Landing, resolve_point};
 #[cfg(test)]

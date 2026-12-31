@@ -6,6 +6,7 @@ use super::socks::EgressProxy;
 use super::stability::{CallFence, ReattachError};
 use super::transport::{CdpError, CdpTarget};
 use serde_json::{Value, json};
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::sync::Arc;
@@ -496,6 +497,12 @@ impl From<CdpError> for OpError {
     }
 }
 
+tokio::task_local! {
+    /// The document an op that acts on the page was admitted for, until its first input. That input may itself bring up
+    /// another one. Until then no call of the op reaches another document, whether it reads or acts.
+    pub(crate) static ADMITTED: Cell<Option<u64>>;
+}
+
 /// The main frame id of an external tab until the browser reported the real one.
 pub(crate) const UNRESOLVED_MAIN_FRAME: &str = "main";
 
@@ -592,6 +599,17 @@ impl TabHandle {
         }
     }
 
+    pub(crate) fn still_admitted(&self) -> Result<(), CdpError> {
+        let admitted = ADMITTED.try_with(Cell::get).ok().flatten();
+        if admitted.is_none() || self.with_tab(|t| t.doc_generation) == admitted {
+            return Ok(());
+        }
+        Err(CdpError::Protocol {
+            code: -32000,
+            message: "the tab shows another document".to_owned(),
+        })
+    }
+
     /// Raw CDP call returning [`CdpError`] so callers can inspect protocol error codes.
     ///
     /// Enforces the per-tool-call cancellation fence across both the primary call and any
@@ -607,6 +625,10 @@ impl TabHandle {
         if Instant::now() >= until {
             return Err(CdpError::Timeout);
         }
+        self.still_admitted()?;
+        // Nobody looked at the page a new session shows, so an input is never sent again there.
+        let input = method.starts_with("Input.") && method != "Input.setInterceptDrags";
+        let once = input && ADMITTED.try_with(|admitted| admitted.set(None)).is_ok();
         if let Some(scope) = &self.frame {
             // No re-attach here: that recovers the tab's own session, never a child frame's.
             super::oopif::scope_is_open(self, scope).map_err(|_| CdpError::Protocol {
@@ -632,7 +654,8 @@ impl TabHandle {
         match first_attempt {
             Ok(val) => Ok(val),
             Err(err)
-                if self.external_tab_id.is_none()
+                if !once
+                    && self.external_tab_id.is_none()
                     && super::stability::is_session_not_found_error(&err) =>
             {
                 let stale_sid = target.session_id.as_deref().unwrap_or("");
@@ -650,6 +673,7 @@ impl TabHandle {
                     })
                 })
                 .await?;
+                self.still_admitted()?;
                 Self::run_under_fence(
                     fence.as_ref(),
                     self.browser.transport.call(
@@ -690,6 +714,7 @@ impl TabHandle {
         if Instant::now() >= self.deadline {
             return Err(OpError::Expired);
         }
+        self.still_admitted()?;
         let fence = self.browser.call_fences.get(&self.request_id);
         let target = self.frame_target(frame_id).ok_or(OpError::Failed)?;
         Ok(Self::run_under_fence(

@@ -236,16 +236,26 @@ async fn a_page_that_cannot_be_looked_at_gets_no_input() {
     }
 }
 
-/// An op waits for the page more than once before its first input. Another document that takes over meanwhile gets none.
+/// An op waits for the page more than once before it acts. Another document that takes over meanwhile gets nothing at all.
 #[tokio::test]
-async fn a_document_that_takes_over_before_the_first_input_gets_none() {
+async fn a_document_that_takes_over_before_an_op_acts_gets_nothing() {
     use super::scripts::{CHALLENGE_PROBE_FN, PAGE_WITNESS_FN};
     let key = json!({"key": "Enter", "modifiers": ["shift"]});
     let point = json!({"target": {"kind": "point", "point": {"x": 5, "y": 5}}});
-    for (read, op, args) in [
-        (CHALLENGE_PROBE_FN, "press_key", &key),
-        (PAGE_WITNESS_FN, "press_key", &key),
-        (PAGE_WITNESS_FN, "click", &point),
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path().canonicalize().unwrap();
+    std::fs::write(root.join("a"), "a").unwrap();
+    let element = json!({"target": {"kind": "ref", "elementRef": {"backendNodeId": 7}}, "text": "a", "label": "a", "files": [root.join("a")]});
+    for (read, op, args, reason) in [
+        (CHALLENGE_PROBE_FN, "press_key", &key, "unpainted_tab"),
+        (CHALLENGE_PROBE_FN, "upload", &element, "unpainted_tab"),
+        (PAGE_WITNESS_FN, "press_key", &key, "unpainted_tab"),
+        (PAGE_WITNESS_FN, "click", &point, "unpainted_tab"),
+        (PAGE_WITNESS_FN, "select", &element, ""),
+        (PAGE_WITNESS_FN, "select_text", &element, ""),
+        (PAGE_WITNESS_FN, "set_value", &element, ""),
+        (PAGE_WITNESS_FN, "paste", &element, ""),
+        (PAGE_WITNESS_FN, "upload", &element, ""),
     ] {
         let browser = Arc::new(OnceLock::<Arc<Browser>>::new());
         let page = browser.clone();
@@ -260,11 +270,36 @@ async fn a_document_that_takes_over_before_the_first_input_gets_none() {
         })
         .await;
         assert!(browser.set(fixture.handle.browser.clone()).is_ok());
-        let sent = fixture.op(op, args.clone()).await;
-        let refused = refusal(super::paint_guard::UNPAINTED_TAB_CODE);
-        assert_eq!(sent, refused, "{op}");
-        assert_eq!(fixture.transport.inputs(), 0, "{op}");
+        let outcome = fixture.op_with(op, args.clone(), &[root.clone()]).await;
+        assert!(
+            outcome["reason"] == reason || reason.is_empty(),
+            "{outcome}"
+        );
+        assert_ne!(outcome["kind"], "ok", "{op}");
+        let calls = fixture.transport.calls.lock().unwrap();
+        let mut later = calls
+            .iter()
+            .skip_while(|(_, p)| p["functionDeclaration"] != read);
+        assert!(later.next().is_some(), "{op}");
+        assert_eq!(later.next(), None, "{op}");
     }
+}
+
+/// Another session may show another page, so an input whose session is gone is not sent again.
+#[tokio::test]
+async fn an_input_is_not_sent_again_to_a_new_session() {
+    let fixture = Fixture::new(&[], |method, _| match method {
+        "Input.dispatchKeyEvent" => Some(Err(CdpError::Protocol {
+            code: -32001,
+            message: String::new(),
+        })),
+        "Target.attachToTarget" => Some(Ok(json!({"sessionId": "sess-2"}))),
+        _ => None,
+    })
+    .await;
+    let pressed = fixture.op("press_key", json!({"key": "Enter"})).await;
+    assert_eq!(pressed["reason"], "lost_channel");
+    assert_eq!(fixture.transport.inputs(), 1);
 }
 
 /// A screenshot pixel without a screenshot of the current page is refused before any input is sent.
@@ -364,7 +399,7 @@ async fn uploads_without_file_access_go_in_parts() {
         ("lost", 5, 1, "lost_channel", "lost_channel"),
         ("lost", PART + 1, 1, "unavailable", "lost_channel"),
         ("changed", PART + 1, 1, "field_mismatch", "lost_channel"),
-        ("navigated", 5, 0, "field_mismatch", "lost_channel"),
+        ("navigated", 5, 0, "field_mismatch", "field_mismatch"),
         ("taken before", 5, 0, "user_in_control", "lost_channel"),
         ("taken", PART + 1, 1, "user_in_control", "lost_channel"),
         ("dialog", PART + 1, 1, "unavailable", "lost_channel"),

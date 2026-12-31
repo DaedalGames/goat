@@ -3,14 +3,8 @@ use super::super::ops_keys::{editing_command, key_def, modifier_key, modifier_ma
 use super::super::tab::{OpError, TabHandle};
 use super::landing::Element;
 use serde_json::{Value, json};
-use std::cell::Cell;
 use tokio::time::Instant;
 use unicode_normalization::UnicodeNormalization;
-
-tokio::task_local! {
-    /// The document an op was admitted for, until its first input went out. That input may itself bring up another one.
-    pub(in crate::direct_cdp) static ADMITTED: Cell<Option<u64>>;
-}
 
 pub(super) const MAX_TEXT_UNITS: usize = 65_536;
 pub(super) const MAX_KEY_CHARS: usize = 64;
@@ -47,20 +41,13 @@ pub(super) async fn dispatch(
     method: &str,
     params: Value,
 ) -> Result<(), OpError> {
-    let Some((open, changed, document)) =
-        handle.with_tab(|t| (t.dialog.is_some(), t.changed.clone(), t.doc_generation))
-    else {
+    let Some((open, changed)) = handle.with_tab(|t| (t.dialog.is_some(), t.changed.clone())) else {
         return Err(OpError::Closed);
     };
-    // Stays set when it does not fit, so no later input of the op goes out either.
-    let admitted = ADMITTED.try_with(Cell::get).ok().flatten();
-    if admitted.is_some_and(|admitted| admitted != document) {
-        return Err(OpError::Failed);
-    }
+    handle.still_admitted()?;
     if open {
         return Ok(());
     }
-    let _ = ADMITTED.try_with(|admitted| admitted.set(None));
     let call = handle.cdp(method, params);
     tokio::pin!(call);
     loop {

@@ -13,11 +13,10 @@ mod ops_screenshot;
 pub(crate) use ops_screenshot::{Screening, WATCH_START_FN, WATCH_STOP_FN, freeze};
 
 use super::dynamic_secrets::{DynamicSecrets, merge};
-use super::ops_input::ADMITTED;
 use super::outcome::{fits_value_budget, ok_value, refused};
 use super::redact;
 use super::scripts;
-use super::tab::{OpError, TabHandle, attach_dialog_location};
+use super::tab::{ADMITTED, OpError, TabHandle, attach_dialog_location};
 use crate::screen::handoff_lease::READING;
 use serde_json::{Map, Value, json};
 use std::cell::Cell;
@@ -114,6 +113,8 @@ pub(crate) async fn dispatch(
             Ok(document) => Some(document),
             Err(refusal) => return refusal,
         }
+    } else if op == "upload" {
+        handle.with_tab(|t| t.doc_generation)
     } else {
         None
     };
@@ -153,9 +154,7 @@ pub(crate) async fn dispatch(
             "field_mismatch"
         });
     }
-    if document.is_some()
-        && let Err(refusal) = super::paint_guard::verify_tab_painted(handle).await
-    {
+    if is_input && let Err(refusal) = super::paint_guard::verify_tab_painted(handle).await {
         return refusal;
     }
     if let Some(refusal) = challenge::refusal(handle, op, request).await {
@@ -169,21 +168,21 @@ pub(crate) async fn dispatch(
         Ok(script) => script,
         Err(refusal) => return refusal,
     };
-    let core_fut = super::witness::with_action_witness(
-        handle,
-        op,
-        on_heap(|| dispatch_core(handle, op, request, upload_roots)),
-    );
-    let core_fut = ADMITTED.scope(Cell::new(document), async {
-        let outcome = core_fut.await;
-        let admitted = ADMITTED.with(Cell::get);
-        let kept_back = admitted.is_some() && handle.with_tab(|t| t.doc_generation) != admitted;
-        // A paste or a set value may have changed the page before its first input.
-        if kept_back && outcome["kind"] == "unknown" && !matches!(op, "paste" | "set_value") {
+    let admitted = async {
+        let outcome = on_heap(|| dispatch_core(handle, op, request, upload_roots)).await;
+        // Without an element these only read before their input. Any other op may have scrolled or changed the page.
+        let only_read = matches!(op, "click" | "hover" | "press_key" | "type_text" | "scroll")
+            && request.get("target").is_none_or(|t| t["kind"] == "point");
+        if only_read && outcome["kind"] == "unknown" && handle.still_admitted().is_err() {
             return refused(super::paint_guard::UNPAINTED_TAB_CODE);
         }
         outcome
-    });
+    };
+    let core_fut = super::witness::with_action_witness(
+        handle,
+        op,
+        ADMITTED.scope(Cell::new(document), admitted),
+    );
     let outcome = if let Some((session, mut watcher)) = grant_context {
         let revoked_outcome = || {
             if super::outcome::is_effecting(op) {
