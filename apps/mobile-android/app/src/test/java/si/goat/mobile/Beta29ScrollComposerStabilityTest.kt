@@ -1,4 +1,5 @@
 package si.goat.mobile
+// discipline-allow: test-bloat-ratio The Android 14 capture session, real image surface and thread rendering share this activity harness across production modules.
 
 import si.goat.mobile.features.threads.detail.LocalThreadProjectionDispatcher
 import si.goat.mobile.features.threads.detail.ThreadOpenStore
@@ -77,6 +78,8 @@ import si.goat.mobile.features.threads.OutboxMessageItem
 import si.goat.mobile.features.threads.OutboxStatus
 import si.goat.mobile.features.threads.PendingApproval
 import si.goat.mobile.features.threads.ProviderRequestKind
+import si.goat.mobile.features.threads.detail.ThreadPendingApprovalCard
+import si.goat.mobile.features.threads.resolveApprovalPresentation
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadFeedActivity
@@ -229,7 +232,7 @@ class Beta29ScrollComposerStabilityTest : Beta23BranchingHarness() {
     }
 
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    @Test fun longScreenshotHandlesFoldingCommandsAndResolvedApprovals() = listOf("during", "before", "approval").forEach { scenario ->
+    @Test fun longScreenshotHandlesFoldingCommandsAndResolvedApprovals() = listOf("during", "before", "approval", "replacement").forEach { scenario ->
         val early = scenario == "before"
         val detail = "output\n".repeat(60).trimEnd()
         val command = ThreadFeedActivity("test", 1, "r1", kind = ThreadFeedItemKind.COMMAND_EXECUTION,
@@ -254,7 +257,8 @@ class Beta29ScrollComposerStabilityTest : Beta23BranchingHarness() {
                         var result: Rect? = null
                         target.callback.onScrollCaptureImageRequest(session, CancellationSignal(), tile) { result = it }
                         frames(6)
-                        val visible = !early && (scenario != "approval" || top == 0)
+                        val visible = !early && (scenario == "during" || top == 0)
+                        if (scenario == "replacement" && top != 0) assertEquals(bounds, captureTarget().scrollBounds)
                         assertEquals("$scenario tile at $top", if (visible) tile else Rect(), result)
                         assertEquals(visible, has(detail))
                     }
@@ -265,7 +269,11 @@ class Beta29ScrollComposerStabilityTest : Beta23BranchingHarness() {
                 assertTrue("Removed content stays gone after capture", !has(detail))
             }
         }
-        if (scenario == "approval") screen(client, capture)
+        if (scenario == "replacement") stage({
+            val next = PendingApproval("request-$expanded", ProviderRequestKind.COMMAND, detail = if (expanded) detail else detail.replaceFirst("output", "line"))
+            key(next.requestId) { ThreadPendingApprovalCard(next, resolveApprovalPresentation(next), true, false, false, {}) }
+        }, capture)
+        else if (scenario == "approval") screen(client, capture)
         else feed(LazyListState(), { listOf(ThreadFeedRow.WorkRow("work", command, expanded = expanded)) }, capture)
     }
 
