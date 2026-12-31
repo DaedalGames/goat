@@ -55,9 +55,6 @@
 
   // Hit tests one walk may spend on finding covered elements. Past it, elements are left unmarked.
   var hitTestsLeft = 2048;
-  function flatParent(node) {
-    return (nodeTypeOf(node) === 1 && assignedSlotOf(node)) || parentNodeOf(node) || node.host || null;
-  }
   function hasBackground(style) {
     if (style.backgroundImage && style.backgroundImage !== "none") return true;
     var color = style.backgroundColor || "";
@@ -251,7 +248,7 @@
     }
 
     function addSlottedText(node, parentId) {
-      var slottedText = (node.nodeValue || "").replace(/\s+/g, " ").trim();
+      var slottedText = shownWords(node).replace(/\s+/g, " ").trim();
       if (!slottedText) return;
       var textBounds = null;
       try {
@@ -281,7 +278,7 @@
 
       if (nodeTypeOf(node) === 3) {
         if (inField) return;
-        if (reading) addText(node, parentId, node.nodeValue);
+        if (reading) addText(node, parentId, shownWords(node));
         else if (fromSlot) addSlottedText(node, parentId);
         return;
       }

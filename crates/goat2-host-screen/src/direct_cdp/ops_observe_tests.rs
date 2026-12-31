@@ -458,6 +458,26 @@ async fn a_field_is_one_element_whatever_it_holds() {
     assert_eq!(country["selected"], json!(["Spain"]));
 }
 
+/// What a page draws as dots is dots in an observation and in a read, outside of fields too.
+#[tokio::test]
+async fn text_drawn_as_dots_is_never_read() {
+    let body = r#"<style>.d{-webkit-text-security:disc}</style><main><p>Pin <b class=d>zq71kx</b></p><p class=d>zq72kx <i>zq73kx</i></p>
+<button>Copy <s class=d>zq74kx</s></button><button aria-labelledby=l></button><u id=l class=d>zq75kx</u><div id=o>zq76kx</div><div id=c></div>
+<table><tr class=d><td>zq77kx<td>zq78kx</table><p class=d>a<span style="-webkit-text-security:none">Shown</span></p></main>
+<script>o.attachShadow({mode:"open"}).innerHTML="<p class=d style='-webkit-text-security:square'><slot></slot></p>";
+c.attachShadow({mode:"closed"}).innerHTML="<p style='-webkit-text-security:circle'>zq79kx<button>zq70kx</button></p>"</script>"#;
+    let Some(page) = page(body).await else {
+        return;
+    };
+    let seen = page.observe().await.to_string();
+    let read = page.read("text").await;
+    page.port.shutdown().await;
+    for said in [&seen, &read] {
+        assert!(!said.contains("zq7"), "{said}");
+        assert!(said.contains("Pin") && said.contains("Shown") && said.contains('•'), "{said}");
+    }
+}
+
 #[tokio::test]
 async fn names_are_made_of_the_text_a_person_sees() {
     let body = r#"<button>Save<style>.x{color:red}</style><script>var y = 1</script><template>tpl</template><span style="display:none">gone</span><span style="visibility:hidden">unseen<i style="visibility:visible"> now</i></span><span hidden>attr</span></button>

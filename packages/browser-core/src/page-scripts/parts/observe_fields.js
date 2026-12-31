@@ -8,7 +8,15 @@
   var parentElementOf = native(Node.prototype, "parentElement");
   var childNodesOf = native(Node.prototype, "childNodes");
   var shadowRootOf = native(Element.prototype, "shadowRoot");
-  var assignedSlotOf = native(Element.prototype, "assignedSlot");
+  var slotOfElement = native(Element.prototype, "assignedSlot");
+  var slotOfText = native(Text.prototype, "assignedSlot");
+  function assignedSlotOf(node) {
+    var type = nodeTypeOf(node);
+    return type === 1 ? slotOfElement(node) : type === 3 ? slotOfText(node) : null;
+  }
+  function flatParent(node) {
+    return assignedSlotOf(node) || parentNodeOf(node) || node.host || null;
+  }
   var firstChildOf = native(Node.prototype, "firstChild");
   var nextSiblingOf = native(Node.prototype, "nextSibling");
   var nodeTypeOf = native(Node.prototype, "nodeType");
@@ -118,9 +126,7 @@
     return type === "file" ? { filled: Boolean(el.files && el.files.length > 0) } : null;
   }
   function holdsSecret(el, style, type, value) {
-    var security = style ? (style.getPropertyValue("-webkit-text-security") || style.webkitTextSecurity || "") : "";
-    security = String(security).trim().toLowerCase();
-    if (type === "password" || (security !== "" && security !== "none")) return true;
+    if (type === "password" || (style && isDotted(style))) return true;
     var autocomplete = tracker && typeof tracker.readAttr === "function" ? tracker.readAttr(el, "autocomplete") : attributeOf(el, "autocomplete");
     if (SENSITIVE_AUTOCOMPLETE.test(autocomplete || "")) return true;
     var hints = ["name", "id", "aria-label", "placeholder", "title"].map(function (key) { return attributeOf(el, key) || ""; });
