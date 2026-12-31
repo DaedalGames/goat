@@ -23,21 +23,19 @@ export function GoatAppDockSurface(props: {
   const [showPermissions, setShowPermissions] = useState(false);
   const [conflictExecutor, setConflictExecutor] = useState<StorageExecutor | null | undefined>(undefined);
 
-  if (!snap.loaded && !snap.loading) {
-    goatAppsStore.ensureLoaded();
-  }
+  goatAppsStore.ensureLoaded();
 
   const installedApp = snap.installed.find((entry) => entry.manifest.id === props.appId) ?? null;
   const catalogFallback = !installedApp ? (OFFICIAL_APPS_CATALOG.find((entry) => entry.id === props.appId) ?? null) : null;
   const targetDraftKey = composerDraftKeyForThread(props.threadId);
 
-  if (!installedApp) {
+  if (!installedApp?.manifest.ui) {
     return (
       <div className="goat-app-dock-empty" data-right-panel="goat-app" data-goat-app-missing={props.appId}>
         <p className="goat-app-dock-empty-title">{props.title}</p>
-        <p className="goat-app-dock-empty-body">{t("goatApps.dock.notInstalled")}</p>
+        <p className="goat-app-dock-empty-body">{installedApp ? t("goatApps.headless") : t("goatApps.dock.notInstalled")}</p>
         <div className="goat-app-dock-empty-actions">
-          {catalogFallback && catalogFallback.manifest.level === 1 ? (
+          {catalogFallback && catalogFallback.category !== "bridge" && catalogFallback.manifest.level === 1 ? (
             <button
               type="button"
               className="goat-app-btn-primary"

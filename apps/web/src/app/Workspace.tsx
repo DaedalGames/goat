@@ -14,7 +14,7 @@ import { Rail as PaperRail } from "../paper/parts.tsx"; // By name: a compiled `
 import { useArtifactsFeed } from "../artifacts/api.ts";
 import { ARTIFACTS_PAGE_PANEL_ID, artifactPanelTab, onOpenArtifactSourceThread, onOpenArtifactsStudio, onOpenInArtifacts, onRequestArtifactRevision } from "../artifacts/navigation.ts";
 import { followSavedArtifacts } from "../artifacts/offline/deferredCopies.ts";
-import { useCardsSelector, useClient, useHostContext, useMachineInterest } from "../host/HostProvider.tsx";
+import { useCardsSelector, useHostContext, useMachineInterest } from "../host/HostProvider.tsx";
 import { useHostProjects, useRetryHostProjects } from "../host/useHostProjects.ts";
 import { botRows, type BotRowData } from "../host/store.ts";
 import { useBotChatSelection } from "../bot-home/useBotChatSelection.tsx";
@@ -88,6 +88,7 @@ import { HostedFullScreenOverlay, HostedPrimaryHubOfflineBanner, HostedTempSessi
 import { DockedSidebar, WorkspaceCardSync, WithHostCards, botRowsEqual, Disconnected, DesktopHostDownBanner } from "./workspaceParts.tsx";
 import { WorkspaceBannerRows } from "./WorkspaceBannerRows.tsx";
 import { BotChatRoute, GoatAppsRoute, SplitThreadPaneRoute, TerminalsRoute, ThreadModeRoute, WorkerPanelRoute } from "./workspaceRoutes.tsx";
+import { followInstalledApps } from "../goat-apps/appPins.tsx";
 import { onOpenGoatAppsHub } from "../goat-apps/navigation.ts";
 import { useRailAppsModel } from "../goat-apps/railApps.tsx";
 import { useModeOverlays } from "./modeOverlays.ts";
@@ -121,10 +122,10 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   const locale = useWebLocale();
   const webT = useWebT();
   const [ui, setUi] = useUi(store);
-  const client = useClient();
+  const { client, desktop, build, now, rawTransport } = useHostContext();
   // ratchet-allow react-effect-hooks -- Artifact links, the shelf and source threads navigate for the app's lifetime; saved copies are followed for as long.
   useEffect(() => {
-    const stopFollowing = followSavedArtifacts(client);
+    const stopFollowing = followSavedArtifacts(client), stopApps = followInstalledApps(rawTransport);
     const open = () => setUi({ mode: "artifacts" });
     const stopLink = onOpenInArtifacts((artifact) => {
       openArtifactInThreadPanel(ARTIFACTS_PAGE_PANEL_ID, artifactPanelTab(artifact));
@@ -134,8 +135,8 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
     const stopAppsHub = onOpenGoatAppsHub(() => setUi({ mode: "apps" }));
     // A source thread opens on the machine that owns it.
     const stopSource = onOpenArtifactSourceThread((id, machine) => setUi(sourceThreadPatch(id, machine)));
-    return () => { stopLink(); stopShelf(); stopAppsHub(); stopSource(); stopFollowing(); };
-  }, [setUi, client]);
+    return () => { stopLink(); stopShelf(); stopAppsHub(); stopSource(); stopFollowing(); stopApps(); };
+  }, [setUi, client, rawTransport]);
   // ratchet-allow react-effect-hooks -- Apply a revision request to the composer before navigating to its thread.
   useEffect(() => onRequestArtifactRevision((id, machine, prompt) => { appendArtifactRevisionDraft(id, prompt); setUi(sourceThreadPatch(id, machine)); }), [setUi]);
   // Media Studio: "Open in Studio" / Edit / Reuse from a chat card or the right panel switches to the Media page.
@@ -156,7 +157,6 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   const poolMain = usePoolMain(client);
   useMachineInterest(poolMain && poolMain !== "waiting" && !poolMain.local ? poolMain.machine : null, "visible");
   const rows = useCardsSelector((s) => poolMain === null ? botRows(s.state) : poolMainRows(s.state.cards, poolMain), botRowsEqual);
-  const { desktop, build, now } = useHostContext();
   const { projects, unavailable: projectsUnavailable, loaded: projectsLoaded } = useHostProjects();
   const retryProjects = useRetryHostProjects();
   // Publish host projects at app root so lifted CommandPalette sees them across all modes (bots, threads, fleet, inbox, settings).

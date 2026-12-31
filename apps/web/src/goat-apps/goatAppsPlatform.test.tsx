@@ -1,10 +1,4 @@
 // @vitest-environment jsdom
-// Focused unit & component tests for Track A-Web (aligned with Track A-Core HTTP wire contract):
-// - Pure HTTP RPC client: POST /api/apps/rpc/{list|install_github|update_sha|set_permissions|remix_local|publish_prepare|open|close|tool_result}
-//   with Bearer UI token, ZERO localStorage fake fallback, real host errors surfaced
-// - Offline Outbox queue & INV-07 conflict/<key>/<ts> preservation + side-by-side ConflictResolverDrawer
-// - Right Dock App Surface mounting via rightPanelStore + /api/apps/rpc/open & /api/apps/rpc/close
-// - GitHub Import Modal (INV-03 40-char SHA, Level 2 Sidecar consent), Publish (INV-02 code-only), Remix, and 4-way Permissions (INV-05)
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -59,7 +53,7 @@ afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup();
   document.body.innerHTML = "";
   setAppsHttpTransportForTest(null);
-  goatAppsStore.resetForTest();
+  goatAppsStore.reset();
   localStorage.clear();
   vi.restoreAllMocks();
 });
@@ -492,4 +486,48 @@ describe("GitHub Import Modal (INV-03), preview_github, Level 2 Sidecar consent 
     expect(remixHost.querySelector("[data-remix-of]")?.textContent).toContain("goat-si/goat-canvas@a1b2c3d");
     expect(remixHost.querySelector("[data-remix-empty-data-note]")).not.toBeNull();
   });
+});
+
+it("drops an installation completed after an owner switch before sidecar consent", async () => {
+  const sidecar = OFFICIAL_APPS_CATALOG.find((entry) => entry.id === "openpeach");
+  if (!sidecar) throw new Error("OpenPeach missing");
+  const pending = Promise.withResolvers<Response>();
+  const calls: string[] = [];
+  const request = goatAppsStore.install({
+    repoUrl: sidecar.repoUrl, commitSha: sidecar.pinnedSha, bundleId: "original", acceptSidecarConsent: true,
+  }, { base: "https://host.test", token: null, fetcher: async (url) => {
+    calls.push(String(url));
+    return pending.promise;
+  } });
+  goatAppsStore.reset();
+  pending.resolve(Response.json({ app: { manifest: sidecar.manifest, permissions: sidecar.manifest.permissions, source: {kind:"github"}, bundleId: "original" } }));
+  expect((await request).ok).toBe(false);
+  expect(calls).toEqual(["https://host.test/api/apps/rpc/install_github"]);
+  expect(goatAppsStore.getSnapshot().installed).toHaveLength(0);
+});
+
+
+it("applies agent pins and item clears only to the current app, and rejects stale bundle content", async () => {
+  const manifest = OFFICIAL_APPS_CATALOG[0].manifest;
+  const app = { manifest: { ...manifest, ui: { ...manifest.ui, sidebar: {} } }, bundleId: "first",
+    permissions: manifest.permissions, source: { kind: "local_dir" } };
+  const transport = { base: "https://host.test", token: null, fetcher: async () => Response.json({ apps: [app] }) };
+  const loading = goatAppsStore.refresh(transport);
+  goatAppsStore.hostEvent({ type: "goat_apps.pin_rail", appId: manifest.id, pinned: true });
+  await loading;
+  const installed = () => goatAppsStore.getSnapshot().installed[0];
+  const event = { type: "goat_apps.sidebar", appId: manifest.id, pinned: true };
+  const items = [{ id: "slot", title: "Open" }];
+  goatAppsStore.hostEvent({ ...event, items });
+  expect(installed()).toMatchObject({ sidebarPinned: true, railPinned: true, sidebarItems: items });
+  for (const invalid of [[...items, ...items], [{ ...items[0], badgeCount: -1 }], [{ ...items[0], openSlot: "external" }]]) {
+    goatAppsStore.hostEvent({ ...event, items: invalid });
+    expect(installed()?.sidebarItems).toEqual(items);
+  }
+  goatAppsStore.hostEvent({ ...event, items: [] });
+  expect(installed()?.sidebarItems).toEqual([]);
+  goatAppsStore.hostEvent({ ...event, items });
+  app.bundleId = "next";
+  await goatAppsStore.refresh(transport);
+  expect(installed()?.sidebarItems).toBeUndefined();
 });

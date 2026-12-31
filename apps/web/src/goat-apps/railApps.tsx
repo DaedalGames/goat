@@ -6,6 +6,7 @@ import { addAppToRail, removeAppFromRail, type UiState } from "../ui-state/uiSta
 import { appRailIcon } from "../ui-state/workspaceRailOrder.ts";
 import { goatAppsStore, useGoatAppsState } from "./GoatAppsStore.ts";
 import { AppKindIcon } from "./GoatAppsIcons.tsx";
+import { SidebarPin } from "./appPins.tsx";
 import { openGoatAppInRightPanel } from "./navigation.ts";
 import type { InstalledGoatApp } from "./types.ts";
 
@@ -38,7 +39,7 @@ function PinnedRailAppIcon({
   readonly slot: { readonly index: number; readonly name: string; readonly shortcut: string | null };
   readonly onOpen: (appId: string, targetSlot: "right_dock" | "tab") => void;
 }): ReactNode {
-  const defaultSlot = app.manifest.ui.defaultSlot === "tab" ? "tab" : "right_dock";
+  const defaultSlot = app.manifest.ui?.defaultSlot === "tab" ? "tab" : "right_dock";
   return (
     <RailDestinationTooltip label={app.manifest.name} slot={slot}>
       {(trigger) => (
@@ -65,7 +66,7 @@ function PinnedRailAppIcon({
             width: 30,
           }}
         >
-          <AppKindIcon icon={app.manifest.ui.icon} size={15} />
+          <AppKindIcon icon={app.manifest.ui?.icon ?? "apps"} size={15} />
           {active ? (
             <span
               data-rail-app-active-dot=""
@@ -92,18 +93,31 @@ export function useRailAppsModel(
   setUi: (patch: Partial<UiState> | ((state: UiState) => Partial<UiState>)) => void,
 ) {
   const appsState = useGoatAppsState();
-  const pinnedIds = ui.railApps ?? [];
+  const interactive = appsState.installed.filter(app => app.manifest.ui);
+  const pinned = new Set(ui.railApps);
+  for (const app of appsState.installed) {
+    if (!app.manifest.ui || app.railPinned === false) pinned.delete(app.manifest.id);
+    else if (app.railPinned === true) pinned.add(app.manifest.id);
+  }
+  const pinnedIds = [...pinned];
+  const setPin = (id: string, pinned: boolean) => {
+    if (interactive.find(a => a.manifest.id === id)?.railPinned !== undefined) {
+      return goatAppsStore.configure(id, { method: "pin_rail", slot: "rail", pinned });
+    }
+    setUi(s => pinned ? addAppToRail(s, id) : removeAppFromRail(s, id));
+  };
   const mountedAppIds = new Set<string>(appsState.openTabIds);
   const onOpenApp = (appId: string, slot: "right_dock" | "tab") =>
     openPinnedRailApp(appsState.installed, ui.threadId, setUi, appId, slot);
-  const apps: RailMoreAppEntry[] = appsState.installed.map((app) => ({
+  const apps: RailMoreAppEntry[] = interactive.map((app) => ({
+    sidebarPin: <SidebarPin app={app} compact />,
     appId: app.manifest.id,
     name: app.manifest.name,
     description: app.manifest.description,
     level: app.manifest.level,
-    defaultSlot: app.manifest.ui.defaultSlot === "tab" ? ("tab" as const) : ("right_dock" as const),
+    defaultSlot: app.manifest.ui?.defaultSlot === "tab" ? ("tab" as const) : ("right_dock" as const),
     active: mountedAppIds.has(app.manifest.id),
-    icon: <AppKindIcon icon={app.manifest.ui.icon} size={15} />,
+    icon: <AppKindIcon icon={app.manifest.ui?.icon ?? "apps"} size={15} />,
   }));
   const pinnedRows = pinnedIds
     .map((id) => appsState.installed.find((item) => item.manifest.id === id))
@@ -115,8 +129,8 @@ export function useRailAppsModel(
     popoverProps: {
       apps,
       railApps: pinnedIds,
-      onPinApp: (id: string) => setUi((s) => addAppToRail(s, id)),
-      onUnpinApp: (id: string) => setUi((s) => removeAppFromRail(s, id)),
+      onPinApp: (id: string) => setPin(id, true),
+      onUnpinApp: (id: string) => setPin(id, false),
       onOpenApp,
       onBrowseApps: () => {
         goatAppsStore.showHub();

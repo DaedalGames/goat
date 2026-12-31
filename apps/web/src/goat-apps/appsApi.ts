@@ -1,13 +1,10 @@
-// Pure HTTP RPC client for GOAT Apps matching the finalized Track A-Core wire contract:
-// POST /api/apps/rpc/{list|get|preview_github|install_github|update_sha|uninstall|set_permissions|remix_local|publish_prepare|open|close|tool_result}
-// Headers: Authorization: Bearer <UI token>, Content-Type: application/json
-// Zero fake localStorage fallbacks: real host errors are always surfaced cleanly.
-// Tests inject a transport via `setAppsHttpTransportForTest` or the optional `transport` argument.
 import type { ArtifactRenderShell } from "@goat2/contracts-rs";
+import { isAbsolutePath, isNetworkPath } from "@goat2/client/path";
 import { authHeaders } from "../host/authHeaders.ts";
 import { hostAuthToken, hostHttpBase } from "../host/hostHttpBase.ts";
 import { hostedHttp, isHostedWeb } from "../hosted/hostedHttp.ts";
 import {
+  isLevel2Runtime,
   isValidCommitSha,
   type AppOpenRender,
   type AppToolResultPayload,
@@ -18,6 +15,13 @@ import {
   type LocalRemixResult,
   type PublishPrepareResult,
 } from "./types.ts";
+
+export interface LocalImportPreview {
+  readonly path: string;
+  readonly manifest: GoatAppManifest;
+  readonly bundleId: string;
+  readonly bundleBytes?: number | undefined;
+}
 
 export interface AppsHttpTransport {
   readonly base: string;
@@ -53,34 +57,23 @@ export function resolveAppsHttpTransport(override?: AppsHttpTransport | null): A
   };
 }
 
+type RequestOptions = { transport?: AppsHttpTransport | null | undefined; signal?: AbortSignal | undefined };
 type AppsRpcMethod =
-  | "list"
-  | "get"
-  | "preview_github"
-  | "install_github"
-  | "update_sha"
-  | "uninstall"
-  | "set_permissions"
-  | "remix_local"
-  | "publish_prepare"
-  | "open"
-  | "close"
-  | "tool_result";
+  | "list" | "get" | "update_sha" | "uninstall"
+  | "preview_github" | "install_github"
+  | "preview_local" | "install_local"
+  | "pin_rail" | "set_permissions" | "set_bridge" | "bind_secret" | "bind_webhook"
+  | "remix_local" | "publish_prepare"
+  | "open" | "close" | "call_tool" | "tool_result";
 
-async function callAppsRpc<T>(
+export async function callAppsRpc<T>(
   method: AppsRpcMethod,
   body: Record<string, unknown>,
   pick: (json: Record<string, unknown>) => T | undefined,
-  options?: { readonly transport?: AppsHttpTransport | null | undefined; readonly signal?: AbortSignal | undefined },
+  options?: RequestOptions,
 ): Promise<AppsApiResult<T>> {
   const transport = resolveAppsHttpTransport(options?.transport);
-  if (!transport) {
-    return {
-      ok: false,
-      code: "host_unavailable",
-      message: "GOAT host HTTP endpoint is unavailable.",
-    };
-  }
+  if (!transport) return { ok: false, code: "host_unavailable", message: "GOAT host HTTP endpoint is unavailable." };
   try {
     const response = await transport.fetcher(`${transport.base}/api/apps/rpc/${method}`, {
       method: "POST",
@@ -99,16 +92,10 @@ async function callAppsRpc<T>(
           : `Host refused apps/${method} (${response.status}).`;
       return { ok: false, code, message };
     }
-    const payload = json ?? {};
-    const value = pick(payload);
-    if (value === undefined) {
-      return {
-        ok: false,
-        code: "invalid_response",
-        message: `Unexpected host response for apps/${method}.`,
-      };
-    }
-    return { ok: true, value };
+    const value = pick(json ?? {});
+    return value === undefined
+      ? { ok: false, code: "invalid_response", message: `Unexpected host response for apps/${method}.` }
+      : { ok: true, value };
   } catch (err) {
     if (err instanceof Error && err.name === "AbortError") {
       return { ok: false, code: "aborted", message: "Request aborted." };
@@ -128,136 +115,139 @@ function extractRepoSlug(repoUrl: string): { readonly owner: string; readonly re
   return { owner: match[1], repo: match[2] };
 }
 
-function validateGitHubCoordinates(
-  repoUrl: string,
-  commitSha: string,
-): AppsApiResult<{ readonly repoUrl: string; readonly commitSha: string }> {
+const invalidSha = {
+  ok: false, code: "invalid_commit_sha", message: "Pin an exact 40-character hexadecimal Git commit SHA (INV-03).",
+} as const;
+
+function validateGitHubCoordinates(repoUrl: string, commitSha: string) {
   const parsed = extractRepoSlug(repoUrl);
-  if (!parsed) {
-    return {
-      ok: false,
-      code: "invalid_github_url",
-      message: "Enter a valid https://github.com/<owner>/<repo> URL.",
-    };
-  }
-  const normalizedSha = commitSha.trim().toLowerCase();
-  if (!isValidCommitSha(normalizedSha)) {
-    return {
-      ok: false,
-      code: "invalid_commit_sha",
-      message: "Pin an exact 40-character hexadecimal Git commit SHA (INV-03).",
-    };
+  if (!parsed) return { ok: false, code: "invalid_github_url", message: "Enter a valid https://github.com/<owner>/<repo> URL." } as const;
+  if (!isValidCommitSha(commitSha)) return invalidSha;
+  return { ok: true, value: {
+    repoUrl: `https://github.com/${parsed.owner}/${parsed.repo}`, commitSha: commitSha.trim().toLowerCase(),
+  } } as const;
+}
+
+function previewDetails(json: Record<string, unknown>) {
+  const candidate = (json.preview ?? json) as Record<string, unknown>;
+  const manifest = candidate.manifest as GoatAppManifest | undefined;
+  if (!manifest || typeof manifest.id !== "string" || !manifest.id.trim() ||
+      typeof manifest.name !== "string" || typeof manifest.description !== "string" ||
+      (manifest.level !== 1 && manifest.level !== 2) || !manifest.permissions ||
+      !manifest.runtime || typeof manifest.runtime !== "object" ||
+      (manifest.ui && !Array.isArray(manifest.ui.slots)) ||
+      typeof manifest.mcp?.namespace !== "string" || !Array.isArray(manifest.mcp.tools) ||
+      !manifest.mcp.tools.every(tool => typeof tool?.name === "string") ||
+      (manifest.remixOf && typeof manifest.remixOf.commitSha !== "string")) return undefined;
+  const bundleId = candidate.bundleId ?? json.bundleId;
+  const bundleBytes = candidate.bundleBytes ?? json.bundleBytes;
+  const bundle = typeof bundleId === "string" && bundleId.trim() ? bundleId : undefined;
+  if (isLevel2Runtime(manifest.runtime)) {
+    const { sidecar } = manifest.runtime;
+    if (!bundle || manifest.level !== 2 || typeof sidecar.command !== "string" ||
+        !Array.isArray(sidecar.args) || !sidecar.args.every(arg => typeof arg === "string")) return undefined;
+  } else if (manifest.level === 2 && !manifest.runtime.remoteMcp) {
+    return undefined;
   }
   return {
-    ok: true,
-    value: {
-      repoUrl: `https://github.com/${parsed.owner}/${parsed.repo}`,
-      commitSha: normalizedSha,
-    },
+    candidate,
+    details: { manifest, bundleId: bundle, bundleBytes: typeof bundleBytes === "number" ? bundleBytes : undefined },
   };
 }
 
-/**
- * POST /api/apps/rpc/preview_github — fetches the real manifest, slots, permissions, tools,
- * Level 2 sidecar spec, and bundleId from the host before installation (never guesses client-side).
- */
 export async function previewGitHubApp(
   input: { readonly repoUrl: string; readonly commitSha: string },
-  options?: { readonly transport?: AppsHttpTransport | null | undefined; readonly signal?: AbortSignal | undefined },
+  options?: RequestOptions,
 ): Promise<AppsApiResult<GitHubImportPreview>> {
   const coords = validateGitHubCoordinates(input.repoUrl, input.commitSha);
   if (!coords.ok) return coords;
   return callAppsRpc(
     "preview_github",
-    {
-      repoUrl: coords.value.repoUrl,
-      commitSha: coords.value.commitSha,
-    },
+    coords.value,
     (json) => {
-      const candidate =
-        json.preview && typeof json.preview === "object"
-          ? (json.preview as Record<string, unknown>)
-          : json;
-      const manifest = candidate.manifest;
-      if (!manifest || typeof manifest !== "object") return undefined;
-      const bundleId =
-        typeof candidate.bundleId === "string" && candidate.bundleId.length > 0
-          ? candidate.bundleId
-          : typeof json.bundleId === "string" && json.bundleId.length > 0
-            ? json.bundleId
-            : undefined;
-      const bundleBytes =
-        typeof candidate.bundleBytes === "number"
-          ? candidate.bundleBytes
-          : typeof json.bundleBytes === "number"
-            ? json.bundleBytes
-            : undefined;
-      const resolvedUrl =
-        typeof candidate.repoUrl === "string" && candidate.repoUrl.length > 0
-          ? candidate.repoUrl
-          : coords.value.repoUrl;
-      const resolvedSha =
-        typeof candidate.commitSha === "string" && candidate.commitSha.length > 0
-          ? candidate.commitSha
-          : coords.value.commitSha;
-      const shaVerified =
-        typeof candidate.shaVerified === "boolean"
-          ? candidate.shaVerified
-          : typeof json.shaVerified === "boolean"
-            ? json.shaVerified
-            : true;
-      return {
-        repoUrl: resolvedUrl,
-        commitSha: resolvedSha,
-        manifest: manifest as GoatAppManifest,
-        ...(bundleId !== undefined ? { bundleId } : {}),
-        ...(bundleBytes !== undefined ? { bundleBytes } : {}),
-        shaVerified,
-      };
+      const preview = previewDetails(json);
+      if (!preview) return undefined;
+      const { candidate, details } = preview;
+      const repoUrl = candidate.repoUrl ?? coords.value.repoUrl;
+      const commitSha = candidate.commitSha ?? coords.value.commitSha;
+      if (typeof repoUrl !== "string" || typeof commitSha !== "string") return undefined;
+      const resolved = validateGitHubCoordinates(repoUrl, commitSha);
+      if (!resolved.ok || resolved.value.repoUrl.toLowerCase() !== coords.value.repoUrl.toLowerCase() ||
+          resolved.value.commitSha !== coords.value.commitSha) return undefined;
+      const shaVerified = candidate.shaVerified ?? json.shaVerified;
+      if (shaVerified !== undefined && shaVerified !== true) return undefined;
+      return { ...coords.value, ...details, shaVerified: shaVerified === true };
     },
     options,
   );
 }
 
-export async function listGoatApps(
-  transport?: AppsHttpTransport | null,
-): Promise<AppsApiResult<readonly InstalledGoatApp[]>> {
+function isLocalFolder(path: string): boolean {
+  return isAbsolutePath(path) && !isNetworkPath(path) && !/^[a-z]:$/i.test(path) && !path.includes("\0");
+}
+
+const invalidLocalPath = {
+  ok: false, code: "invalid_local_path", message: "Enter an absolute folder path on the GOAT host.",
+} as const;
+
+export async function previewLocalApp(
+  input: { readonly path: string },
+  options?: RequestOptions,
+): Promise<AppsApiResult<LocalImportPreview>> {
+  const path = input.path.trim();
+  if (!isLocalFolder(path)) return invalidLocalPath;
   return callAppsRpc(
-    "list",
-    {},
-    (json) => (Array.isArray(json.apps) ? (json.apps as InstalledGoatApp[]) : undefined),
-    { transport },
+    "preview_local",
+    { path },
+    (json) => {
+      const preview = previewDetails(json);
+      if (!preview?.details.bundleId) return undefined;
+      if (preview.candidate.path !== undefined && preview.candidate.path !== path) return undefined;
+      return { ...preview.details, path, bundleId: preview.details.bundleId };
+    },
+    options,
   );
 }
 
-export async function getGoatApp(
-  appId: string,
-  transport?: AppsHttpTransport | null,
-): Promise<AppsApiResult<InstalledGoatApp>> {
-  return callAppsRpc(
-    "get",
-    { appId },
-    (json) => (json.app && typeof json.app === "object" ? (json.app as InstalledGoatApp) : undefined),
-    { transport },
-  );
+function readApp(json: Record<string, unknown>, appId?: string) {
+  const app = json.app as InstalledGoatApp | undefined;
+  return app?.manifest?.id && (!appId || appId === app.manifest.id) && app.permissions && app.source ? app : undefined;
+}
+
+export function listGoatApps(transport?: AppsHttpTransport | null) {
+  return callAppsRpc("list", {}, json =>
+    Array.isArray(json.apps) && json.apps.every(app => readApp({ app })) ? json.apps as InstalledGoatApp[] : undefined,
+    { transport });
+}
+
+export function getGoatApp(appId: string, transport?: AppsHttpTransport | null) {
+  return callAppsRpc("get", { appId }, json => readApp(json, appId), { transport });
 }
 
 export async function installGitHubApp(
-  input: {
-    readonly repoUrl: string;
-    readonly commitSha: string;
-  },
-  transport?: AppsHttpTransport | null,
+  input: { readonly repoUrl: string; readonly commitSha: string }, transport?: AppsHttpTransport | null,
 ): Promise<AppsApiResult<InstalledGoatApp>> {
   const coords = validateGitHubCoordinates(input.repoUrl, input.commitSha);
   if (!coords.ok) return coords;
+  return callAppsRpc("install_github", coords.value, json => readApp(json), { transport });
+}
+
+export async function installLocalApp(
+  input: { readonly path: string; readonly bundleId?: string | undefined },
+  transport?: AppsHttpTransport | null,
+): Promise<AppsApiResult<InstalledGoatApp>> {
+  const path = input.path.trim();
+  if (!isLocalFolder(path)) return invalidLocalPath;
+  const { bundleId } = input;
+  if (!bundleId?.trim()) return { ok: false, code: "preview_required", message: "Preview the local app before installing." };
   return callAppsRpc(
-    "install_github",
-    {
-      repoUrl: coords.value.repoUrl,
-      commitSha: coords.value.commitSha,
+    "install_local",
+    { path, bundleId },
+    (json) => {
+      const app = json.app as InstalledGoatApp | undefined;
+      return app?.manifest?.id && app.permissions && app.source?.kind === "local_dir" &&
+        app.bundleId === bundleId ? app : undefined;
     },
-    (json) => (json.app && typeof json.app === "object" ? (json.app as InstalledGoatApp) : undefined),
     { transport },
   );
 }
@@ -266,32 +256,13 @@ export async function updateAppSha(
   input: { readonly appId: string; readonly commitSha: string },
   transport?: AppsHttpTransport | null,
 ): Promise<AppsApiResult<InstalledGoatApp>> {
-  const normalizedSha = input.commitSha.trim().toLowerCase();
-  if (!isValidCommitSha(normalizedSha)) {
-    return {
-      ok: false,
-      code: "invalid_commit_sha",
-      message: "Pin an exact 40-character hexadecimal Git commit SHA (INV-03).",
-    };
-  }
-  return callAppsRpc(
-    "update_sha",
-    { appId: input.appId, commitSha: normalizedSha },
-    (json) => (json.app && typeof json.app === "object" ? (json.app as InstalledGoatApp) : undefined),
-    { transport },
-  );
+  if (!isValidCommitSha(input.commitSha)) return invalidSha;
+  const body = { appId: input.appId, commitSha: input.commitSha.trim().toLowerCase() };
+  return callAppsRpc("update_sha", body, json => readApp(json, input.appId), { transport });
 }
 
-export async function uninstallGoatApp(
-  appId: string,
-  transport?: AppsHttpTransport | null,
-): Promise<AppsApiResult<{ readonly appId: string }>> {
-  return callAppsRpc(
-    "uninstall",
-    { appId },
-    () => ({ appId }),
-    { transport },
-  );
+export function uninstallGoatApp(appId: string, transport?: AppsHttpTransport | null) {
+  return callAppsRpc("uninstall", { appId }, () => ({ appId }), { transport });
 }
 
 export interface SetAppPermissionsOptions {
@@ -309,12 +280,7 @@ export async function setAppPermissions(
   if (update.permissions !== undefined) body.permissions = update.permissions;
   if (typeof update.sidecarConsent === "boolean") body.sidecarConsent = update.sidecarConsent;
   if (typeof update.bundleId === "string" && update.bundleId.length > 0) body.bundleId = update.bundleId;
-  return callAppsRpc(
-    "set_permissions",
-    body,
-    (json) => (json.app && typeof json.app === "object" ? (json.app as InstalledGoatApp) : undefined),
-    { transport },
-  );
+  return callAppsRpc("set_permissions", body, json => readApp(json, appId), { transport });
 }
 
 export async function remixLocalApp(
@@ -370,7 +336,7 @@ export async function publishPrepareApp(
 export async function openGoatAppRender(
   appId: string,
   shell: ArtifactRenderShell,
-  options?: { readonly transport?: AppsHttpTransport | null | undefined; readonly signal?: AbortSignal | undefined },
+  options?: RequestOptions,
 ): Promise<AppsApiResult<AppOpenRender>> {
   return callAppsRpc(
     "open",
@@ -384,18 +350,8 @@ export async function openGoatAppRender(
         candidate.capabilities && typeof candidate.capabilities === "object"
           ? (candidate.capabilities as Record<string, unknown>)
           : {};
-      const composerChip =
-        typeof candidate.composerChip === "boolean"
-          ? candidate.composerChip
-          : typeof rawCaps.composerChip === "boolean"
-            ? rawCaps.composerChip
-            : false;
-      const tools =
-        typeof candidate.tools === "boolean"
-          ? candidate.tools
-          : typeof rawCaps.tools === "boolean"
-            ? rawCaps.tools
-            : false;
+      const composerChip = typeof candidate.composerChip === "boolean" ? candidate.composerChip : rawCaps.composerChip === true;
+      const tools = typeof candidate.tools === "boolean" ? candidate.tools : rawCaps.tools === true;
       return {
         renderUrl: candidate.renderUrl,
         expiresAt: typeof candidate.expiresAt === "number" ? candidate.expiresAt : 0,
@@ -425,12 +381,7 @@ export async function closeGoatAppRender(
   frameGeneration: number,
   transport?: AppsHttpTransport | null,
 ): Promise<AppsApiResult<{ readonly appId: string }>> {
-  return callAppsRpc(
-    "close",
-    { appId, frameGeneration },
-    () => ({ appId }),
-    { transport },
-  );
+  return callAppsRpc("close", { appId, frameGeneration }, () => ({ appId }), { transport });
 }
 
 /** POST /api/apps/rpc/tool_result — submits a Level 1 iframe `goat.tool.result` back to the host. */

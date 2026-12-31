@@ -1,7 +1,7 @@
 // Official 1st-party GOAT Apps Marketplace Catalog (M0 Contracts).
-import { DEFAULT_GOAT_APP_PERMISSIONS, type CatalogAppEntry } from "./types.ts";
+import { DEFAULT_GOAT_APP_PERMISSIONS, type CatalogEntry } from "./types.ts";
 
-export const OFFICIAL_APPS_CATALOG: readonly CatalogAppEntry[] = Object.freeze([
+export const OFFICIAL_APPS_CATALOG = Object.freeze([
   {
     id: "goat-canvas",
     rank: 1,
@@ -157,13 +157,17 @@ export const OFFICIAL_APPS_CATALOG: readonly CatalogAppEntry[] = Object.freeze([
       },
     },
   },
-]);
+  {
+    id: "speedwagon-fedi", rank: 5, category: "bridge", badge: "official",
+    manifest: { id: "speedwagon-fedi", name: "Speedwagon Fedi", description: "Remote MCP, signed webhooks" },
+  },
+] as const satisfies readonly CatalogEntry[]);
 
 export function filterCatalogApps(
-  entries: readonly CatalogAppEntry[],
+  entries: readonly CatalogEntry[],
   query: string,
-  category: "all" | CatalogAppEntry["category"],
-): CatalogAppEntry[] {
+  category: "all" | CatalogEntry["category"],
+): CatalogEntry[] {
   const needle = query.trim().toLowerCase();
   return entries.filter((entry) => {
     if (category !== "all" && entry.category !== category) return false;
@@ -172,7 +176,7 @@ export function filterCatalogApps(
       entry.manifest.name.toLowerCase().includes(needle) ||
       entry.manifest.id.toLowerCase().includes(needle) ||
       entry.manifest.description.toLowerCase().includes(needle) ||
-      entry.manifest.mcp.namespace.toLowerCase().includes(needle)
+      (entry.category !== "bridge" && entry.manifest.mcp.namespace.toLowerCase().includes(needle))
     );
   });
 }

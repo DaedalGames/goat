@@ -1,6 +1,33 @@
-// M0 Frozen Contracts (Contracts 1-4, INV-01..INV-08) for GOAT Apps Web UI.
+export type GoatAppSlot = "rail" | "right_dock" | "tab" | "sidebar";
 
-export type GoatAppSlot = "rail" | "right_dock" | "tab";
+export interface SidebarItem {
+  readonly id: string;
+  readonly title: string;
+  readonly subtitle?: string;
+  readonly badgeCount?: number;
+  readonly active?: boolean;
+  readonly dotColor?: "neutral" | "accent" | "warn";
+  readonly openSlot?: "right_dock" | "tab";
+  readonly timestamp?: string;
+  readonly payload?: unknown;
+}
+
+export type AppSidebar =
+  | { readonly mode?: "declarative"; readonly items?: readonly SidebarItem[];
+      readonly action?: { readonly tool: string; readonly label: string; readonly icon: string } }
+  | { readonly mode: "micro_frame"; readonly entry: string; readonly height?: number };
+
+export interface RemoteMcp {
+  readonly url: string;
+  readonly auth: "bearer_secret" | "oauth2";
+  readonly secretSlot?: string | undefined;
+}
+export type WebhookTarget = { readonly botId: string } | { readonly threadId: string };
+export type BridgeChange =
+  | { method: "set_bridge"; remoteMcp?: RemoteMcp | undefined; network: { allowlist: readonly string[] } }
+  | { method: "bind_secret"; slot: string; vaultKeyRef: string | null }
+  | { method: "bind_webhook"; hookId: string; target: WebhookTarget | null }
+  | { method: "pin_rail"; slot: "rail" | "sidebar"; pinned: boolean };
 
 export interface GoatAppMcpTool {
   readonly name: string;
@@ -51,12 +78,19 @@ export interface GoatAppManifest {
   readonly description: string;
   readonly version: string;
   readonly level: 1 | 2;
-  readonly runtime: GoatAppLevel1Runtime | GoatAppLevel2Runtime;
-  readonly ui: {
+  readonly runtime: (GoatAppLevel1Runtime | GoatAppLevel2Runtime | { readonly remoteMcp: RemoteMcp }) & {
+    readonly remoteMcp?: RemoteMcp;
+  };
+  readonly network?: { readonly allowlist: readonly string[] };
+  readonly secrets?: readonly { readonly slot: string; readonly label: string;
+    readonly target: "remote_mcp_bearer" | "sidecar_env" | "webhook_hmac" }[];
+  readonly webhooks?: readonly { readonly id: string; readonly label?: string; readonly secretSlot: string }[];
+  readonly ui?: {
+    readonly sidebar?: AppSidebar;
     readonly slots: readonly GoatAppSlot[];
     readonly defaultSlot: GoatAppSlot;
     readonly icon: string;
-  };
+  } | undefined;
   readonly permissions: GoatAppPermissions;
   readonly mcp: {
     readonly namespace: string;
@@ -69,12 +103,17 @@ export interface GoatAppManifest {
 }
 
 export interface InstalledGoatApp {
+  readonly railPinned?: boolean;
+  readonly sidebarPinned?: boolean;
+  readonly sidebarItems?: readonly SidebarItem[];
+  readonly secretBindings?: Readonly<Record<string, string>>;
+  readonly webhookBindings?: Readonly<Record<string, WebhookTarget>>;
   readonly manifest: GoatAppManifest;
   readonly permissions: GoatAppPermissions;
   readonly source: {
-    readonly kind: "catalog" | "github" | "local";
+    readonly kind: "catalog" | "github" | "local" | "local_dir";
     readonly repoUrl?: string | undefined;
-    readonly commitSha: string;
+    readonly commitSha?: string | undefined;
     readonly latestSha?: string | undefined;
   };
   readonly installedAtMs: number;
@@ -103,6 +142,14 @@ export interface CatalogAppEntry {
   readonly manifest: GoatAppManifest;
   readonly category: "design" | "documents" | "presentations" | "sidecar";
 }
+
+export type CatalogEntry = CatalogAppEntry | {
+  readonly id: "speedwagon-fedi";
+  readonly rank: number;
+  readonly badge: "official";
+  readonly category: "bridge";
+  readonly manifest: Pick<GoatAppManifest, "id" | "name" | "description">;
+};
 
 export interface ComposerAppChip {
   readonly appId: string;
@@ -213,9 +260,9 @@ export function isValidCommitSha(sha: string): boolean {
 }
 
 export function isLevel2Runtime(
-  runtime: GoatAppLevel1Runtime | GoatAppLevel2Runtime,
+  runtime: GoatAppManifest["runtime"],
 ): runtime is GoatAppLevel2Runtime {
-  return "sidecar" in runtime && runtime.sidecar !== undefined;
+  return !!runtime && "sidecar" in runtime && !!runtime.sidecar;
 }
 
 export function sanitizeComposerAppChip(raw: unknown): ComposerAppChip | null {

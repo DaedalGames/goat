@@ -1,26 +1,18 @@
-// External store for GOAT Apps UI state backed strictly by Track A-Core HTTP RPCs (`appsApi.ts`).
-// Uses useSyncExternalStore so components need zero React effect hooks.
 import { useSyncExternalStore } from "react";
 import {
-  getGoatApp,
-  installGitHubApp,
-  listGoatApps,
-  publishPrepareApp,
-  remixLocalApp,
-  setAppPermissions,
-  uninstallGoatApp,
-  updateAppSha,
-  type AppsApiResult,
-  type AppsHttpTransport,
+  callAppsRpc, getGoatApp, installLocalApp, installGitHubApp, listGoatApps, publishPrepareApp, remixLocalApp,
+  resolveAppsHttpTransport, setAppPermissions, uninstallGoatApp, updateAppSha, type AppsApiResult, type AppsHttpTransport,
 } from "./appsApi.ts";
-import type {
-  GoatAppPermissions,
-  InstalledGoatApp,
-  LocalRemixResult,
-  PublishPrepareResult,
-} from "./types.ts";
+import type { BridgeChange, GoatAppPermissions, SidebarItem, InstalledGoatApp, LocalRemixResult, PublishPrepareResult } from "./types.ts";
+import { sidebarDeclaration, sidebarItems } from "./sidebarItems.ts";
+import { isLevel2Runtime } from "./types.ts";
+import { webT } from "../i18n/index.ts";
+
+type InstalledResult = AppsApiResult<InstalledGoatApp>;
+const stale = { ok: false, code: "aborted", message: "Request aborted." } as const;
 
 export interface GoatAppsStoreSnapshot {
+  readonly selection?: { readonly appId: string; readonly slot: "tab" | "right_dock"; readonly item: SidebarItem; readonly seq: number } | undefined;
   readonly loaded: boolean;
   readonly loading: boolean;
   readonly error: string | null;
@@ -41,6 +33,9 @@ const INITIAL_SNAPSHOT: GoatAppsStoreSnapshot = Object.freeze({
 });
 
 class GoatAppsStore {
+  private owner = 0;
+  private pending: unknown[] = [];
+  get generation() { return this.owner; }
   private snapshot: GoatAppsStoreSnapshot = INITIAL_SNAPSHOT;
   private readonly listeners = new Set<() => void>();
   private loadingPromise: Promise<void> | null = null;
@@ -55,129 +50,147 @@ class GoatAppsStore {
   getSnapshot = (): GoatAppsStoreSnapshot => this.snapshot;
 
   private set(patch: Partial<GoatAppsStoreSnapshot>): void {
-    this.snapshot = { ...this.snapshot, ...patch };
+    const next = { ...this.snapshot, ...patch };
+    if (patch.installed) {
+      const old = new Map(this.snapshot.installed.map(a => [a.manifest.id, a]));
+      next.installed = patch.installed.map(app => {
+        const prior = old.get(app.manifest.id);
+        if (!prior || prior === app) return app;
+        const bundle = app.bundleId ?? app.source.commitSha;
+        if (!bundle || bundle !== (prior.bundleId ?? prior.source.commitSha)) {
+          if (next.selection?.appId === app.manifest.id) next.selection = undefined;
+          return app;
+        }
+        return prior.sidebarItems && app.sidebarItems === undefined && sidebarDeclaration(app)
+          ? { ...app, sidebarItems: prior.sidebarItems } : app;
+      });
+      const visible = new Set(patch.installed.filter(a => a.manifest.ui).map(a => a.manifest.id));
+      next.openTabIds = next.openTabIds.filter(id => visible.has(id));
+      if (next.activeTabId && !visible.has(next.activeTabId)) next.activeTabId = null;
+      if (next.selection && !visible.has(next.selection.appId)) next.selection = undefined;
+    }
+    this.snapshot = next;
     for (const listener of this.listeners) listener();
   }
 
   async refresh(transport?: AppsHttpTransport | null): Promise<void> {
     if (this.loadingPromise) return this.loadingPromise;
+    const generation = this.owner;
+    const start = this.snapshot.installed;
     this.set({ loading: true, error: null });
     this.loadingPromise = listGoatApps(transport)
       .then((res) => {
+        if (generation !== this.owner) return;
         if (res.ok) {
           this.set({
             loaded: true,
             loading: false,
             error: null,
-            installed: Object.freeze([...res.value]),
+            installed: this.snapshot.installed === start ? res.value : this.snapshot.installed,
           });
         } else {
           this.set({ loaded: true, loading: false, error: res.message });
         }
       })
       .finally(() => {
+        if (generation !== this.owner) return;
         this.loadingPromise = null;
+        for (const frame of this.pending.splice(0)) this.hostEvent(frame);
       });
     return this.loadingPromise;
   }
 
   ensureLoaded(transport?: AppsHttpTransport | null): void {
     if (this.snapshot.loaded || this.snapshot.loading || this.loadingPromise) return;
+    const generation = this.owner;
     queueMicrotask(() => {
-      if (!this.snapshot.loaded && !this.snapshot.loading) {
+      if (generation === this.owner && !this.snapshot.loaded && !this.snapshot.loading) {
         void this.refresh(transport);
       }
     });
   }
 
-  async refreshApp(appId: string, transport?: AppsHttpTransport | null): Promise<AppsApiResult<InstalledGoatApp>> {
-    const res = await getGoatApp(appId, transport);
-    if (res.ok) {
-      const exists = this.snapshot.installed.some((a) => a.manifest.id === appId);
-      const next = exists
-        ? this.snapshot.installed.map((a) => (a.manifest.id === appId ? res.value : a))
-        : [res.value, ...this.snapshot.installed];
-      this.set({ error: null, installed: Object.freeze(next) });
-    }
+  private replace(app: InstalledGoatApp) {
+    this.set({ error: null, installed: this.snapshot.installed.map(a => a.manifest.id === app.manifest.id ? app : a) });
+  }
+
+  private async update(appId: string, request: Promise<InstalledResult>, sensitive = false): Promise<InstalledResult> {
+    const generation = this.owner;
+    const res = await request;
+    if (generation !== this.owner) return stale;
+    if (res.ok && res.value.manifest?.id !== appId) return stale;
+    if (res.ok) this.replace(res.value);
+    else if (!sensitive) this.set({ error: res.message });
     return res;
   }
 
+  refreshApp(appId: string, transport?: AppsHttpTransport | null) {
+    return this.update(appId, getGoatApp(appId, transport));
+  }
+
+  configure(appId: string, { method, ...params }: BridgeChange) {
+    return this.update(appId, callAppsRpc(method, { appId, ...params }, json => {
+      const app = json.app as InstalledGoatApp | undefined;
+      return app?.manifest?.id === appId && app.permissions && app.source ? app : undefined;
+    }), true);
+  }
+
+  hostEvent(input: unknown) {
+    if (!input || typeof input !== "object") return;
+    const event = input as Record<string, unknown>;
+    const pin = event.type === "goat_apps.pin_rail";
+    if (!pin && event.type !== "goat_apps.sidebar" && event.type !== "goat_apps.changed") return;
+    if (this.loadingPromise) {
+      this.pending.push(input);
+      return;
+    }
+    const app = this.snapshot.installed.find(a => a.manifest.id === event.appId);
+    if (!app || event.type === "goat_apps.changed") return void this.refresh();
+    const sidebar = event.slot === "sidebar" || event.type === "goat_apps.sidebar";
+    if (typeof event.pinned === "boolean" && (sidebar || event.slot === "rail" || !event.slot)) {
+      this.replace({ ...app, [sidebar ? "sidebarPinned" : "railPinned"]: event.pinned });
+    }
+    if (sidebar && event.items !== undefined) this.publish(app.manifest.id, event.items);
+  }
+
+  publish(appId: string, input: unknown) {
+    const app = this.snapshot.installed.find(a => a.manifest.id === appId);
+    const spec = app && sidebarDeclaration(app);
+    const items = sidebarItems(input);
+    if (!app || !spec || spec.mode === "micro_frame" || !items) return false;
+    this.replace({ ...app, sidebarItems: items });
+    return true;
+  }
+
+  selectItem(appId: string, slot: "tab" | "right_dock", item: SidebarItem) {
+    this.set({ selection: { appId, slot, item, seq: (this.snapshot.selection?.seq ?? 0) + 1 } });
+  }
+
   async install(
-    input: {
-      readonly repoUrl: string;
-      readonly commitSha: string;
-      readonly acceptSidecarConsent?: boolean | undefined;
-      readonly bundleId?: string | undefined;
+    input: ({ repoUrl: string; commitSha: string } | { path: string }) & {
+      acceptSidecarConsent?: boolean | undefined;
+      bundleId?: string | undefined;
     },
-    transport?: AppsHttpTransport | null,
-  ): Promise<AppsApiResult<InstalledGoatApp>> {
-    const res = await installGitHubApp(
-      { repoUrl: input.repoUrl, commitSha: input.commitSha },
-      transport,
-    );
+    transport = resolveAppsHttpTransport(),
+  ): Promise<InstalledResult> {
+    const generation = this.owner;
+    const res = "path" in input ? await installLocalApp(input, transport) : await installGitHubApp(input, transport);
+    if (generation !== this.owner) return stale;
     if (!res.ok) {
       this.set({ error: res.message });
       return res;
     }
-
-    let installedApp = res.value;
-    const upsertInstalled = (app: InstalledGoatApp) => {
-      const rest = this.snapshot.installed.filter((a) => a.manifest.id !== app.manifest.id);
-      this.set({
-        loaded: true,
-        error: null,
-        installed: Object.freeze([app, ...rest]),
-      });
-    };
-    upsertInstalled(installedApp);
-
-    // Track A-Core contract: install_github ignores acceptSidecarConsent; Level 2 consent is granted
-    // explicitly via POST /api/apps/rpc/set_permissions { appId, sidecarConsent: true, bundleId }.
-    if (input.acceptSidecarConsent === true && installedApp.manifest.level === 2) {
-      const consentBundleId = input.bundleId ?? installedApp.bundleId;
-      const consentRes = await setAppPermissions(
-        installedApp.manifest.id,
-        {
-          sidecarConsent: true,
-          ...(consentBundleId ? { bundleId: consentBundleId } : {}),
-        },
-        transport,
-      );
-      if (!consentRes.ok) {
-        this.set({ error: consentRes.message });
-        return consentRes;
-      }
-      installedApp = consentRes.value;
-      upsertInstalled(installedApp);
+    const app = res.value;
+    this.set({ loaded: true, error: null, installed: [app, ...this.snapshot.installed.filter(a => a.manifest.id !== app.manifest.id)] });
+    if (!input.acceptSidecarConsent || !isLevel2Runtime(app.manifest.runtime)) return res;
+    if (!input.bundleId || input.bundleId !== app.bundleId) {
+      return { ok: false, code: "bundle_changed", message: webT("goatApps.import.previewRequired") };
     }
-
-    return { ok: true, value: installedApp };
+    return this.approveSidecarConsent(app.manifest.id, input.bundleId, transport);
   }
 
-  async approveSidecarConsent(
-    appId: string,
-    bundleId?: string | undefined,
-    transport?: AppsHttpTransport | null,
-  ): Promise<AppsApiResult<InstalledGoatApp>> {
-    const res = await setAppPermissions(
-      appId,
-      {
-        sidecarConsent: true,
-        ...(bundleId ? { bundleId } : {}),
-      },
-      transport,
-    );
-    if (res.ok) {
-      this.set({
-        error: null,
-        installed: Object.freeze(
-          this.snapshot.installed.map((a) => (a.manifest.id === appId ? res.value : a)),
-        ),
-      });
-    } else {
-      this.set({ error: res.message });
-    }
-    return res;
+  approveSidecarConsent(appId: string, bundleId?: string, transport?: AppsHttpTransport | null) {
+    return this.update(appId, setAppPermissions(appId, { sidecarConsent: true, bundleId }, transport), true);
   }
 
   async updateSha(
@@ -186,56 +199,38 @@ class GoatAppsStore {
     transport?: AppsHttpTransport | null,
   ): Promise<AppsApiResult<InstalledGoatApp>> {
     const previous = this.snapshot.installed.find((a) => a.manifest.id === appId) ?? null;
+    const generation = this.owner;
     const res = await updateAppSha({ appId, commitSha }, transport);
-    if (res.ok) {
-      let nextApp = res.value;
-      if (previous) {
-        const widened: string[] = [...(nextApp.widenedPermissionsReconsent ?? [])];
-        if (!previous.manifest.permissions.network && nextApp.manifest.permissions.network && !widened.includes("network")) {
-          widened.push("network");
-        }
-        if (!previous.manifest.permissions.bots && nextApp.manifest.permissions.bots && !widened.includes("bots")) {
-          widened.push("bots");
-        }
-        if (!previous.manifest.permissions.externalAcp && nextApp.manifest.permissions.externalAcp && !widened.includes("externalAcp")) {
-          widened.push("externalAcp");
-        }
-        if (previous.manifest.level === 1 && nextApp.manifest.level === 2 && !widened.includes("sidecar")) {
-          widened.push("sidecar");
-        }
-        if (widened.length > 0) {
-          // Reset newly widened permissions to OFF pending explicit user re-approval.
-          nextApp = {
-            ...nextApp,
-            permissions: {
-              ...nextApp.permissions,
-              ...(widened.includes("network") ? { network: false } : {}),
-              ...(widened.includes("bots") ? { bots: false } : {}),
-              ...(widened.includes("externalAcp") ? { externalAcp: false } : {}),
-            },
-            ...(widened.includes("sidecar") ? { sidecarConsentAccepted: false } : {}),
-            widenedPermissionsReconsent: Object.freeze(widened),
-          };
-        }
-      }
-      this.set({
-        error: null,
-        installed: Object.freeze(
-          this.snapshot.installed.map((a) => (a.manifest.id === appId ? nextApp : a)),
-        ),
-      });
-      return { ok: true, value: nextApp };
-    } else {
+    if (generation !== this.owner) return stale;
+    if (!res.ok) {
       this.set({ error: res.message });
+      return res;
     }
-    return res;
+    const next = res.value;
+    const widened = new Set(next.widenedPermissionsReconsent);
+    const permissions = { ...next.permissions };
+    if (previous) {
+      for (const key of ["network", "bots", "externalAcp", "localAgent"] as const) {
+        if (!previous.manifest.permissions[key] && next.manifest.permissions[key]) widened.add(key);
+        if (widened.has(key)) permissions[key] = false;
+      }
+      if (!isLevel2Runtime(previous.manifest.runtime) && isLevel2Runtime(next.manifest.runtime)) widened.add("sidecar");
+    }
+    const value = widened.size ? {
+      ...next, permissions, widenedPermissionsReconsent: [...widened],
+      ...(widened.has("sidecar") ? { sidecarConsentAccepted: false } : {}),
+    } : next;
+    this.replace(value);
+    return { ok: true, value };
   }
 
   async uninstall(
     appId: string,
     transport?: AppsHttpTransport | null,
   ): Promise<AppsApiResult<{ readonly appId: string }>> {
+    const generation = this.owner;
     const res = await uninstallGoatApp(appId, transport);
+    if (generation !== this.owner) return stale;
     if (res.ok) {
       const openTabIds = this.snapshot.openTabIds.filter((id) => id !== appId);
       const activeTabId =
@@ -257,18 +252,7 @@ class GoatAppsStore {
     permissions: Partial<Pick<GoatAppPermissions, "localAgent" | "bots" | "externalAcp" | "network">>,
     transport?: AppsHttpTransport | null,
   ): Promise<AppsApiResult<InstalledGoatApp>> {
-    const res = await setAppPermissions(appId, { permissions }, transport);
-    if (res.ok) {
-      this.set({
-        error: null,
-        installed: Object.freeze(
-          this.snapshot.installed.map((a) => (a.manifest.id === appId ? res.value : a)),
-        ),
-      });
-    } else {
-      this.set({ error: res.message });
-    }
-    return res;
+    return this.update(appId, setAppPermissions(appId, { permissions }, transport), true);
   }
 
   async toggleRemix(
@@ -276,16 +260,12 @@ class GoatAppsStore {
     action: "enable" | "reset",
     transport?: AppsHttpTransport | null,
   ): Promise<AppsApiResult<{ readonly remix: LocalRemixResult; readonly app?: InstalledGoatApp | undefined }>> {
+    const generation = this.owner;
     const res = await remixLocalApp(appId, action, transport);
+    if (generation !== this.owner) return stale;
     if (res.ok) {
       if (res.value.app) {
-        const updatedApp = res.value.app;
-        this.set({
-          error: null,
-          installed: Object.freeze(
-            this.snapshot.installed.map((a) => (a.manifest.id === appId ? updatedApp : a)),
-          ),
-        });
+        this.replace(res.value.app);
       } else {
         await this.refresh(transport);
       }
@@ -304,10 +284,13 @@ class GoatAppsStore {
     },
     transport?: AppsHttpTransport | null,
   ): Promise<AppsApiResult<PublishPrepareResult>> {
-    return publishPrepareApp(input, transport);
+    const generation = this.owner;
+    const res = await publishPrepareApp(input, transport);
+    return generation === this.owner ? res : stale;
   }
 
   openTab(appId: string): void {
+    if (!this.snapshot.installed.some(a => a.manifest.id === appId && a.manifest.ui)) return;
     const openTabIds = this.snapshot.openTabIds.includes(appId)
       ? this.snapshot.openTabIds
       : Object.freeze([...this.snapshot.openTabIds, appId]);
@@ -334,7 +317,9 @@ class GoatAppsStore {
     });
   }
 
-  resetForTest(): void {
+  reset(): void {
+    this.owner++;
+    this.pending.length = 0;
     this.snapshot = INITIAL_SNAPSHOT;
     this.loadingPromise = null;
     for (const listener of this.listeners) listener();

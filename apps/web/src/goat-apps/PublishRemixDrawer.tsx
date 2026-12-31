@@ -178,65 +178,74 @@ export function PublishRemixDrawer(props: {
             ) : null}
           </div>
         ) : (
-          <div className="goat-app-drawer-body" data-remix-pane="">
-            <p className="goat-app-panel-subtitle">{t("goatApps.remix.subtitle")}</p>
-            <p className="goat-app-meta-quiet" data-remix-empty-data-note="">
-              {t("goatApps.remix.emptyDataNote")}
-            </p>
-            {props.app.manifest.remixOf ? (
-              <p className="goat-app-meta-quiet goat-app-mono" data-remix-of="">
-                {t("goatApps.remix.basedOn", {
-                  repo: props.app.manifest.remixOf.repo,
-                  sha: props.app.manifest.remixOf.commitSha.slice(0, 7),
-                })}
-              </p>
-            ) : null}
-            <div className="goat-app-preview-box">
-              <div className="goat-app-preview-head">
-                <span className="goat-app-preview-name">
-                  {props.app.remix?.active ? t("goatApps.remix.activeStatus") : t("goatApps.remix.pinnedStatus")}
-                </span>
-                <span className="goat-app-meta-quiet goat-app-mono">
-                  {props.app.source.commitSha.slice(0, 12)}
-                </span>
-              </div>
-              {props.app.remix?.active ? (
-                <>
-                  <ul className="goat-app-file-list">
-                    {props.app.remix.modifiedFiles.map((file) => (
-                      <li key={file} className="goat-app-mono">
-                        {file}
-                      </li>
-                    ))}
-                  </ul>
-                  <pre className="goat-app-diff-well" data-remix-diff="">
-                    {props.app.remix.diffSummary}
-                  </pre>
-                  <button
-                    type="button"
-                    className="goat-app-btn-secondary"
-                    data-reset-remix=""
-                    disabled={busy}
-                    onClick={() => void handleRemixAction("reset")}
-                  >
-                    {t("goatApps.remix.resetAction")}
-                  </button>
-                </>
-              ) : (
-                <button
-                  type="button"
-                  className="goat-app-btn-primary"
-                  data-enable-remix=""
-                  disabled={busy}
-                  onClick={() => void handleRemixAction("enable")}
-                >
-                  {t("goatApps.remix.enableAction")}
-                </button>
-              )}
-            </div>
-          </div>
+          <RemixPane app={props.app} busy={busy} handleRemixAction={handleRemixAction} />
         )}
       </aside>
+    </div>
+  );
+}
+
+function RemixPane({ app, busy, handleRemixAction }: {
+  app: InstalledGoatApp; busy: boolean; handleRemixAction: (action: "enable" | "reset") => Promise<void>;
+}) {
+  const t = useWebT();
+  return (
+    <div className="goat-app-drawer-body" data-remix-pane="">
+      <p className="goat-app-panel-subtitle">{t("goatApps.remix.subtitle")}</p>
+      <p className="goat-app-meta-quiet" data-remix-empty-data-note="">
+        {t("goatApps.remix.emptyDataNote")}
+      </p>
+      {app.manifest.remixOf ? (
+        <p className="goat-app-meta-quiet goat-app-mono" data-remix-of="">
+          {t("goatApps.remix.basedOn", {
+            repo: app.manifest.remixOf.repo,
+            sha: app.manifest.remixOf.commitSha.slice(0, 7),
+          })}
+        </p>
+      ) : null}
+      <div className="goat-app-preview-box">
+        <div className="goat-app-preview-head">
+          <span className="goat-app-preview-name">
+            {app.remix?.active ? t("goatApps.remix.activeStatus") : app.source.commitSha ? t("goatApps.remix.pinnedStatus") : app.manifest.name}
+          </span>
+          <span className="goat-app-meta-quiet goat-app-mono">
+            {app.source.commitSha?.slice(0, 12) ?? t("goatApps.import.local")}
+          </span>
+        </div>
+        {app.remix?.active ? (
+          <>
+            <ul className="goat-app-file-list">
+              {app.remix.modifiedFiles.map((file) => (
+                <li key={file} className="goat-app-mono">
+                  {file}
+                </li>
+              ))}
+            </ul>
+            <pre className="goat-app-diff-well" data-remix-diff="">
+              {app.remix.diffSummary}
+            </pre>
+            <button
+              type="button"
+              className="goat-app-btn-secondary"
+              data-reset-remix=""
+              disabled={busy}
+              onClick={() => void handleRemixAction("reset")}
+            >
+              {t("goatApps.remix.resetAction")}
+            </button>
+          </>
+        ) : (
+          <button
+            type="button"
+            className="goat-app-btn-primary"
+            data-enable-remix=""
+            disabled={busy}
+            onClick={() => void handleRemixAction("enable")}
+          >
+            {t("goatApps.remix.enableAction")}
+          </button>
+        )}
+      </div>
     </div>
   );
 }

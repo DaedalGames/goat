@@ -350,7 +350,7 @@ export interface RailMoreAppEntry {
   readonly level: 1 | 2;
   readonly defaultSlot: "right_dock" | "tab";
   readonly active: boolean;
-  readonly icon: ReactNode;
+  readonly icon: ReactNode; readonly sidebarPin?: ReactNode;
 }
 export interface RailMoreDestinationEntry {
   readonly id: Goat2RailDestinationId;

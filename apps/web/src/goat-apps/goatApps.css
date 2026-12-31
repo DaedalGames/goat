@@ -255,7 +255,7 @@
 .goat-apps-metrics {
   display: grid;
   gap: 10px;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
 }
 .goat-apps-metric-card {
   background: var(--surface-bevel-outer);
@@ -395,6 +395,7 @@
   justify-content: space-between;
 }
 .goat-apps-toolbar-controls {
+  min-width: 0;
   align-items: center;
   display: flex;
   flex-wrap: wrap;
@@ -423,7 +424,7 @@
 .goat-apps-catalog-grid {
   display: grid;
   gap: 12px;
-  grid-template-columns: repeat(auto-fill, minmax(270px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(270px, 100%), 1fr));
 }
 .goat-apps-catalog-card {
   background: var(--surface-card);
@@ -449,57 +450,7 @@
 }
 
 /* Monochrome controls (INV-01, PHIL-03, PHIL-05) */
-.goat-app-btn-primary {
-  align-items: center;
-  background: var(--fg-primary);
-  border: 0;
-  border-radius: var(--radius-control);
-  color: var(--fg-on-primary);
-  cursor: pointer;
-  display: inline-flex;
-  font-size: 12px;
-  font-weight: 600;
-  gap: 6px;
-  line-height: 16px;
-  min-height: 30px;
-  padding: 6px 12px;
-  transition: opacity 90ms ease-out;
-}
-.goat-app-btn-primary:hover:not(:disabled) {
-  opacity: 0.9;
-  transition-duration: 0ms;
-}
-.goat-app-btn-primary:disabled {
-  cursor: not-allowed;
-  opacity: 0.45;
-}
-
-.goat-app-btn-secondary {
-  align-items: center;
-  background: var(--surface-bevel-outer);
-  border: var(--hairline-width, 1px) solid var(--border-subtle);
-  border-radius: var(--radius-control);
-  color: var(--fg-primary);
-  cursor: pointer;
-  display: inline-flex;
-  font-size: 12px;
-  font-weight: 600;
-  gap: 6px;
-  line-height: 16px;
-  min-height: 30px;
-  padding: 6px 12px;
-  transition: background-color 90ms ease-out;
-}
-.goat-app-btn-secondary:hover:not(:disabled) {
-  background: var(--surface-row-hover);
-  transition-duration: 0ms;
-}
-.goat-app-btn-secondary:disabled {
-  cursor: not-allowed;
-  opacity: 0.45;
-}
-
-.goat-app-btn-quiet {
+.goat-app-btn-primary, .goat-app-btn-secondary, .goat-app-btn-quiet, .goat-app-icon-btn {
   align-items: center;
   background: transparent;
   border: 0;
@@ -515,38 +466,35 @@
   padding: 4px 8px;
   transition: background-color 90ms ease-out, color 90ms ease-out;
 }
-.goat-app-btn-quiet:hover:not(:disabled) {
+.goat-app-btn-primary, .goat-app-btn-secondary {
+  color: var(--fg-primary);
+  gap: 6px;
+  min-height: 30px;
+  padding: 6px 12px;
+  font-weight: 600;
+}
+.goat-app-btn-primary {
+  background: var(--fg-primary);
+  color: var(--fg-on-primary);
+  transition: opacity 90ms ease-out;
+}
+.goat-app-btn-secondary {
+  background: var(--surface-bevel-outer);
+  border: var(--hairline-width) solid var(--border-subtle);
+}
+.goat-app-btn-primary:hover:not(:disabled) { opacity: 0.9; transition-duration: 0ms; }
+.goat-app-btn-primary:disabled, .goat-app-btn-secondary:disabled { cursor: not-allowed; opacity: 0.45; }
+.goat-app-btn-secondary:hover:not(:disabled), .goat-app-btn-quiet:hover:not(:disabled), .goat-app-icon-btn:hover {
   background: var(--surface-row-hover);
   color: var(--fg-primary);
   transition-duration: 0ms;
 }
-.goat-app-btn-danger {
-  color: var(--signal-danger);
-}
-.goat-app-btn-warn {
-  color: var(--signal-warning);
-}
+.goat-app-btn-danger { color: var(--signal-danger); }
+.goat-app-btn-warn { color: var(--signal-warning); }
+.goat-app-icon-btn { height: 28px; justify-content: center; padding: 0; width: 28px; }
 
-.goat-app-icon-btn {
-  align-items: center;
-  background: transparent;
-  border: 0;
-  border-radius: var(--radius-control);
-  color: var(--fg-muted);
-  cursor: pointer;
-  display: inline-flex;
-  height: 28px;
-  justify-content: center;
-  padding: 0;
-  transition: background-color 90ms ease-out, color 90ms ease-out;
-  width: 28px;
-}
-.goat-app-icon-btn:hover {
-  background: var(--surface-row-hover);
-  color: var(--fg-primary);
-  transition-duration: 0ms;
-}
-
+.goat-app-modal .goat-app-segment { align-self: flex-start; }
+.goat-apps-toolbar-controls .goat-app-segment { flex-wrap: wrap; }
 .goat-app-segment {
   background: var(--segment-track, var(--surface-bevel-outer));
   border-radius: var(--radius-control);
@@ -705,7 +653,7 @@
   opacity: 1;
 }
 
-/* Permissions 4-way switch list (INV-05, PHIL-05) */
+
 .goat-app-panel {
   display: flex;
   flex-direction: column;

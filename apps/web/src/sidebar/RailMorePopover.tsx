@@ -1,8 +1,6 @@
 // Vertical stacked left-rail `•••` popover (G23 Item D + Track A-Web unrestricted rail pins):
 // 1. Hidden destinations (quick-jump without forcing un-hide; shown only when >= 1 destination is hidden)
 // 2. Bots on rail (filter + pin/unpin toggle; main bot marked locked "Always on rail")
-// 3. Apps on rail (filter + launch + unrestricted pin/unpin toggle onto `rail:app:<appId>` + Browse / Install Apps)
-// 4. Customize rail (all built-in destinations including Apps with show/hide switch, Up/Down reorder, Reset)
 import { useRef, useState, type ReactNode } from "react";
 import { useDocumentListener, useWindowListener } from "../hooks/useGlobalListener.ts";
 import { useRenderPhase } from "../lib/renderPhase.ts";
@@ -24,6 +22,7 @@ export interface RailMoreBotEntry {
 }
 
 export interface RailMoreAppEntry {
+  readonly sidebarPin?: ReactNode;
   readonly appId: string;
   readonly name: string;
   readonly description: string;
@@ -589,16 +588,14 @@ export function RailMorePopover({
                     </span>
                   </span>
                 </button>
+                {app.sidebarPin}
                 <button
                   type="button"
                   data-rail-app-pin={app.appId}
                   data-rail-more-item=""
                   aria-pressed={pinned}
                   aria-label={pinned ? t("rail.more.unpinAppAria", { name: app.name }) : t("rail.more.pinAppAria", { name: app.name })}
-                  onClick={() => {
-                    if (pinned) onUnpinApp?.(app.appId);
-                    else onPinApp?.(app.appId);
-                  }}
+                  onClick={() => (pinned ? onUnpinApp : onPinApp)?.(app.appId)}
                   style={{
                     appearance: "none",
                     background: "transparent",

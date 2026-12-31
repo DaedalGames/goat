@@ -1,9 +1,24 @@
-// Real Chromium browser test for GOAT Apps Shell Bridge v2 (Track A-Core HTTP wire + M0 Contracts 2 & 2.3):
-// - /api/artifacts/storage/{get,getWithRev,set,delete,keys} with HTTP 409 expectedRev conflict
-// - /api/artifacts/storage/events abortable long-poll delivering kv_changed -> onChange AND app_tool_call -> goat.tool.call -> POST /api/apps/rpc/tool_result
-// - window.goat.composer.attachChip -> active composer chips store + formatted payload
-// - app_not_open immediate fallback when no frame is mounted
-import { afterEach, describe, expect, it } from "vitest";
+// discipline-allow: test-bloat-ratio Browser assertions cross the app shell, native sidebar, Vault and host RPC modules in one existing Chromium suite.
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createElement, Fragment } from "react";
+import { createRoot } from "react-dom/client";
+import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore.ts";
+import { rightPanelThreadRef } from "../rightPanel/rightPanelControls.ts";
+import { OFFICIAL_APPS_CATALOG } from "./catalog.ts";
+import { GoatAppFrame } from "./GoatAppFrame.tsx";
+import { goatAppsStore } from "./GoatAppsStore.ts";
+import { onOpenGoatAppsHub } from "./navigation.ts";
+import { SidebarPin } from "./appPins.tsx";
+import { SidebarApps } from "./SidebarApps.tsx";
+import "../app.css";
+import { userEvent } from "vitest/browser";
+import { HostProvider } from "../host/HostProvider.tsx";
+import { HostClient } from "../host/client.ts";
+import { demoWorld } from "../host/demoWorld.ts";
+import { FakeHost } from "../host/fakeHost.ts";
+import { memoryStorage } from "../host/outbox.ts";
+import { GoatAppsMode } from "./GoatAppsMode.tsx";
+import type { InstalledGoatApp } from "./types.ts";
 import { attachGoatAppBridge } from "./appBridge.ts";
 
 function buildTestAppBootstrap(): string {
@@ -72,6 +87,7 @@ describe("GOAT Apps Shell Bridge v2 + /api/artifacts/storage/events long-poll (C
 
     const kv = new Map<string, { value: string; rev: number }>();
     const setRequests: Array<Record<string, unknown>> = [];
+    const delivered = Promise.withResolvers<void>();
     const toolResultsPosted: Array<{ url: string; auth: string | null; body: AppToolResultPayload }> = [];
     const queuedPollEvents: Array<Record<string, unknown>> = [];
     let pollWaiter: (() => void) | null = null;
@@ -91,6 +107,7 @@ describe("GOAT Apps Shell Bridge v2 + /api/artifacts/storage/events long-poll (C
 
       if (url.endsWith("/api/apps/rpc/tool_result")) {
         toolResultsPosted.push({ url, auth, body: body as unknown as AppToolResultPayload });
+        delivered.resolve();
         return new Response(JSON.stringify({ ok: true }), { status: 200 });
       }
 
@@ -286,12 +303,7 @@ describe("GOAT Apps Shell Bridge v2 + /api/artifacts/storage/events long-poll (C
       source: "agent",
     });
 
-    // Wait for the iframe's goat.tool.result to be submitted to POST /api/apps/rpc/tool_result.
-    const deadline = Date.now() + 3000;
-    while (toolResultsPosted.length === 0 && Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 20));
-    }
-
+    await delivered.promise;
     expect(toolResultsPosted).toHaveLength(1);
     expect(toolResultsPosted[0]).toEqual({
       url: "http://127.0.0.1:4242/api/apps/rpc/tool_result",
@@ -306,4 +318,254 @@ describe("GOAT Apps Shell Bridge v2 + /api/artifacts/storage/events long-poll (C
     detach();
     expect(relay.hasMountedFrame("goat-canvas")).toBe(false);
   });
+});
+
+const canvas = OFFICIAL_APPS_CATALOG[0].manifest;
+const row = { id: "inbox", title: "Unread".repeat(25), subtitle: "View updates", badgeCount: 17, dotColor: "accent", payload: { page: 4 } };
+const base = { permissions: canvas.permissions, source: { kind: "local_dir" }, installedAtMs: 0, updatedAtMs: 0 } as const;
+const app = { ...base, bundleId: "canvas-A", manifest: { ...canvas, ui: { ...canvas.ui, sidebar: {
+  action: { tool: canvas.mcp.tools[0].name, icon: "refresh", label: "Refresh" },
+} } } };
+const panel = { ...base, manifest: { ...canvas, id: "preview", ui: { ...canvas.ui,
+  sidebar: { mode: "micro_frame", entry: "panel.html", height: 450 },
+} }, sidebarPinned: true };
+const render = { renderUrl: "/api/artifacts/render/preview/index.html", frameGeneration: 1,
+  capabilities: { storage: false, tools: false, composerChip: false } };
+
+function mount() {
+  const host = document.createElement("div");
+  host.style.cssText = "width:168px;height:800px;display:flex;flex-direction:column";
+  document.body.append(host);
+  const root = createRoot(host);
+  const button = (selector: string) => {
+    const element = host.querySelector<HTMLButtonElement>(selector);
+    if (!element) throw new Error(selector);
+    return element;
+  };
+  return { host, root, button, close() {
+    root.unmount();
+    host.remove();
+    goatAppsStore.reset();
+    setAppsHttpTransportForTest(null);
+  } };
+}
+
+it("publishes bounded rows from a real opaque app and opens the selected payload in the dock or tab", async () => {
+  const { root, host, button, close } = mount();
+  const ref = rightPanelThreadRef("side");
+  let tab: string | undefined;
+  const off = onOpenGoatAppsHub(id => { tab = id; });
+  const calls: unknown[] = [];
+  const payloads: unknown[] = [];
+  const onMessage = (e: MessageEvent) => { if (e.data?.opened) payloads.push(e.data.opened); };
+  window.addEventListener("message", onMessage);
+  try {
+    setAppsHttpTransportForTest({ base: location.origin, token: null, fetcher: async (url, init) => {
+      if (String(url).endsWith("/list")) return Response.json({ apps: [app] });
+      if (String(url).endsWith("/pin_rail")) {
+        calls.push(JSON.parse(String(init?.body)));
+        return Response.json({ app: { ...app, sidebarPinned: true } });
+      }
+      if (String(url).endsWith("/call_tool")) { calls.push(JSON.parse(String(init?.body))); return Response.json({ ok: true }); }
+      if (String(url).endsWith("index.html")) return new Response(`<!doctype html><script>
+        window.goat.sidebar.setItems([${JSON.stringify(row)},{id:'next',title:'Details',openSlot:'tab',badgeCount:0}]);
+        window.goat.sidebar.onOpen(event=>parent.postMessage({opened:event},'*'));
+      </script>`, { headers: { "Content-Type": "text/html" } });
+      return Response.json(render);
+    } });
+    await goatAppsStore.refresh();
+    root.render(createElement(Fragment, null,
+      createElement(SidebarApps, { threadId: "side" }), createElement(SidebarPin, { app }),
+      createElement(GoatAppFrame, { app, slot: "right_dock" })));
+    await vi.waitFor(() => expect(goatAppsStore.getSnapshot().installed[0]?.sidebarItems).toHaveLength(2));
+    expect(host.querySelector("[data-sidebar-apps]")).toBeNull();
+    button("[data-sidebar-pin]").click();
+    expect(calls.shift()).toEqual({ appId: canvas.id, slot: "sidebar", pinned: true });
+    await vi.waitFor(() => expect(goatAppsStore.getSnapshot().installed[0]?.sidebarPinned).toBe(true));
+    expect(goatAppsStore.getSnapshot().installed[0]?.sidebarItems).toHaveLength(2);
+    const toggle = await vi.waitFor(() => button("[data-sidebar-apps] button"));
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    const width = toggle.parentElement?.offsetWidth;
+    toggle.click();
+    const first = await vi.waitFor(() => button("[data-sidebar-item=inbox]"));
+    expect(first.textContent).toContain("17");
+    expect(button("[data-sidebar-item=next]").textContent).toBe("Details");
+    expect(toggle.parentElement?.offsetWidth).toBe(width);
+    expect(first.scrollWidth).toBe(first.clientWidth);
+    expect(host.querySelectorAll(".goat-sidebar-action")).toHaveLength(1);
+    button(".goat-sidebar-action").click();
+    expect(calls).toEqual([{ appId: canvas.id, tool: canvas.mcp.tools[0].name, args: {} }]);
+    first.click();
+    expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref).activeSurfaceId).toBe("goat-app:goat-canvas");
+    await vi.waitFor(() => expect(payloads).toEqual([{ id: "inbox", payload: { page: 4 } }]));
+    button("[data-sidebar-item=next]").click();
+    expect(tab).toBe(canvas.id);
+    expect(goatAppsStore.getSnapshot().activeTabId).toBe(canvas.id);
+    toggle.click();
+    await vi.waitFor(() => expect(host.querySelector("[data-sidebar-item]")).toBeNull());
+    goatAppsStore.hostEvent({ type: "goat_apps.sidebar", appId: canvas.id, pinned: false });
+    await vi.waitFor(() => expect(host.querySelector("[data-sidebar-apps]")).toBeNull());
+  } finally {
+    off();
+    window.removeEventListener("message", onMessage);
+    useRightPanelStore.getState().removeThread(ref);
+    close();
+  }
+});
+
+it("refuses generic and over-granted panels then recovers from an app error within the same 240px slot", async () => {
+  const { root, host, button, close } = mount();
+  const answers = [render, { ...render, slot: "sidebar", capabilities: {} },
+    { ...render, slot: "sidebar", capabilities: { ...render.capabilities, tools: true } }];
+  let documents = 0;
+  const themes: unknown[] = [];
+  const onMessage = (e: MessageEvent) => { if (e.data?.themeSeen) themes.push(e.data.themeSeen); };
+  window.addEventListener("message", onMessage);
+  try {
+    setAppsHttpTransportForTest({ base: location.origin, token: null, fetcher: async (url) => {
+      if (String(url).endsWith("/list")) return Response.json({ apps: [panel, { ...app, sidebarPinned: true, sidebarItems: [row] }] });
+      if (String(url).endsWith("/open")) return Response.json(answers.shift() ?? { ...render, slot: "sidebar" });
+      if (String(url).endsWith("index.html")) return new Response(++documents === 1
+        ? "<script>throw new Error('isolated panel failure')</script>"
+        : "<script>new MutationObserver(()=>{parent.postMessage({themeSeen:document.documentElement.style.getPropertyValue('--fg-primary')},'*')}).observe(document.documentElement,{attributes:true})</script>",
+        { headers: { "Content-Type": "text/html" } });
+      return Response.json({});
+    } });
+    await goatAppsStore.refresh();
+    root.render(createElement(SidebarApps, { threadId: "side" }));
+    (await vi.waitFor(() => button("[data-sidebar-apps] button"))).click();
+    for (const count of [0, 0, 0, 1]) {
+      const reload = await vi.waitFor(() => button("[role=alert] button"));
+      expect(documents).toBe(count);
+      expect(reload.closest(".goat-sidebar-panel")?.clientHeight).toBe(240);
+      expect(button("[data-sidebar-item=inbox]").isConnected).toBe(true);
+      reload.click();
+      await vi.waitFor(() => expect(reload.isConnected).toBe(false));
+    }
+    await vi.waitFor(() => expect(themes.length).toBeGreaterThan(0));
+    const frame = host.querySelector("iframe");
+    expect(frame?.getAttribute("sandbox")).toBe("allow-scripts");
+    expect(frame?.clientHeight).toBe(240);
+  } finally {
+    window.removeEventListener("message", onMessage);
+    close();
+  }
+});
+
+it("imports the headless template, configures exact origins, binds only a Vault id and targets a live bot", async () => {
+  const fake = new FakeHost(demoWorld());
+  const sentinel = "must-stay-out-of-dom";
+  const key = { id: "vault-ref", name: "Webhook", value: sentinel, createdAt: "2026-01-01", scope: "webhook", source: "local_vault" } as const;
+  fake.enableSecretsScene([key]);
+  const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
+  const host = document.createElement("div");
+  host.style.cssText = "width:100%;height:720px";
+  document.body.append(host);
+  const root = createRoot(host);
+  const appId = "speedwagon-fedi";
+  const manifest = { ...OFFICIAL_APPS_CATALOG[0].manifest, id: appId, name: "Fedi", ui: undefined,
+    runtime: { remoteMcp: { url: "https://relay.test/mcp", auth: "oauth2" } },
+    network: { allowlist: ["https://relay.test"] },
+    secrets: [{ slot: "signature", label: "Signature", target: "webhook_hmac", value: sentinel }],
+    webhooks: [{ id: "inbox", secretSlot: "signature" }] } as const;
+  let app: InstalledGoatApp = { manifest, bundleId: "v2", permissions: { ...manifest.permissions, network: true },
+    installedAtMs: 0, updatedAtMs: 0, source: { kind: "local_dir" } };
+  const body = new Map<string, unknown>();
+  const find = (selector: string) => vi.waitFor(() => {
+    const el = host.querySelector<HTMLButtonElement>(selector);
+    if (!el || el.matches(":disabled")) throw new Error(selector);
+    return el;
+  });
+  const click = async (selector: string) => (await find(selector)).click();
+  const select = async (selector: string, value: string) => {
+    const el = await find(selector);
+    el.value = value;
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+  };
+  let supported = false;
+  try {
+    setAppsHttpTransportForTest({ base: "https://host.test", token: null, fetcher: async (url, options) => {
+      const method = String(url).split("/").at(-1) ?? "";
+      const input = JSON.parse(String(options?.body));
+      body.set(method, input);
+      if (method === "list") return Response.json({ apps: [] });
+      if (method === "preview_local") return supported ? Response.json({ manifest, bundleId: app.bundleId })
+        : Response.json({ code: "unsupported", message: "Local import unavailable" }, { status: 404 });
+      if (method === "set_permissions") app = { ...app, permissions: { ...app.permissions, ...input.permissions } };
+      if (method === "bind_secret") app = { ...app, secretBindings: { signature: input.vaultKeyRef } };
+      if (method === "bind_webhook") app = { ...app, webhookBindings: { inbox: input.target } };
+      return Response.json({ app });
+    } });
+    root.render(createElement(HostProvider, { value: { client, now: () => new Date(), desktop: false, build: null },
+      children: createElement(GoatAppsMode, { top: null, rail: null, activeThreadId: null, setUi: () => {}, wrapSidebar: node => node }) }));
+    await click("[data-catalog-install=speedwagon-fedi]");
+    await click("[data-import-mode=local_dir]");
+    await userEvent.fill(await find("[data-import-folder]"), "/demo/relay");
+    await click("[data-preview-import]");
+    await vi.waitFor(() => expect(host.querySelector("[data-import-error]")?.textContent).toContain("Local import unavailable"));
+    expect(host.querySelector("[data-confirm-import]:disabled")).toBeTruthy();
+    supported = true;
+    await click("[data-preview-import]");
+    await click("[data-confirm-import]");
+    await click("[data-toggle-permissions]");
+    expect(body.get("install_local")).toEqual({ path: "/demo/relay", bundleId: "v2" });
+    expect(host.querySelector("[data-installed-app]")?.textContent).toContain("Headless");
+    expect(host.querySelector("[data-sidebar-app],[data-open-fulltab],[data-open-dock]")).toBeNull();
+    expect((await find("[data-permission-toggle=owner]")).getAttribute("aria-checked")).toBe("mixed");
+    await click("[data-permission-toggle=owner]");
+    await vi.waitFor(() => expect(body.get("set_permissions")).toEqual({ appId, permissions: { localAgent: false, bots: false } }));
+    await click("[data-permission-toggle=owner]");
+    await vi.waitFor(() => expect(body.get("set_permissions")).toEqual({ appId, permissions: { localAgent: true, bots: true } }));
+    expect((await find("[data-permission-toggle=externalAcp]")).getAttribute("aria-checked")).toBe("false");
+    expect((await find("[data-bridge-url]")).value).toBe("https://relay.test/mcp");
+    expect(host.querySelector("[data-bridge-network]")?.textContent).toContain("allowlist (1 domain)");
+    await userEvent.fill(await find("[data-bridge-origins]"), "https://*.test/w");
+    expect(host.querySelector("[data-bridge-save]:disabled")).toBeTruthy();
+    await userEvent.fill(await find("[data-bridge-origins]"), "https://relay.test\nhttps://other.test");
+    await click("[data-bridge-save]");
+    expect(body.get("set_bridge")).toEqual({ appId, network: { allowlist: ["https://relay.test", "https://other.test"] }, remoteMcp: manifest.runtime.remoteMcp });
+    await click("[data-vault-load]");
+    await find("[data-secret-slot] option[value=vault-ref]");
+    await select("[data-secret-slot]", key.id);
+    await click("[data-bind-secret]");
+    expect(body.get("bind_secret")).toEqual({ appId, slot: "signature", vaultKeyRef: key.id });
+    await vi.waitFor(() => expect(host.querySelector("[data-hmac-slot]")?.textContent).toContain(key.id));
+    expect(host.textContent).not.toContain(sentinel);
+    for (const field of host.querySelectorAll<HTMLInputElement>("input,textarea,select,option")) expect(field.value).not.toContain(sentinel);
+    expect(host.textContent).toContain("https://host.test/api/apps/webhooks/speedwagon-fedi/inbox");
+    await find('[data-webhook-target] option[value="bot:reviewer"]');
+    await select("[data-webhook-target]", "bot:reviewer");
+    await click("[data-bind-webhook]");
+    expect(body.get("bind_webhook")).toEqual({ appId, hookId: "inbox", target: { botId: "reviewer" } });
+    await click("[data-permission-toggle=network]");
+    await vi.waitFor(() => expect(host.querySelector("[data-bridge-network]")?.textContent).toContain("Network: blocked"));
+    expect(JSON.stringify([...body])).not.toContain(sentinel);
+  } finally {
+    root.unmount();
+    client.close();
+    host.remove();
+    goatAppsStore.reset();
+    setAppsHttpTransportForTest(null);
+  }
+});
+
+
+it("shows five publishing apps before expanding and never exposes undeclared tools or stale rows", async () => {
+  const { root, host, button, close } = mount();
+  const apps = Array.from({ length: 6 }, (_, index) => ({
+    ...app, sidebarPinned: true, sidebarItems: [row], manifest: { ...app.manifest, id: "feed" + index,
+      mcp: { namespace: "feed", tools: [] } },
+  }));
+  try {
+    await goatAppsStore.refresh({ base: location.origin, token: null, fetcher: async () => Response.json({ apps }) });
+    root.render(createElement(SidebarApps, { threadId: null }));
+    (await vi.waitFor(() => button("[data-sidebar-apps] button"))).click();
+    const more = await vi.waitFor(() => button("[data-sidebar-apps] div button[aria-expanded]"));
+    expect(host.querySelectorAll("[data-sidebar-item]")).toHaveLength(5);
+    expect(host.querySelectorAll("button[aria-label*=Refresh]")).toHaveLength(0);
+    more.click();
+    await vi.waitFor(() => expect(host.querySelectorAll("[data-sidebar-item]")).toHaveLength(6));
+    for (const feed of apps) goatAppsStore.hostEvent({ type: "goat_apps.sidebar", appId: feed.manifest.id, items: [] });
+    await vi.waitFor(() => expect(host.querySelector("[data-sidebar-apps]")).toBeNull());
+  } finally { close(); }
 });
