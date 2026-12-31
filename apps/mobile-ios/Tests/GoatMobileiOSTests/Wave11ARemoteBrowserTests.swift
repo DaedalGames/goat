@@ -8,14 +8,8 @@ import XCTest
 /// Wave11AParityAddressGestureTests (written independently from the RN source on origin/goat2).
 @MainActor
 final class Wave11ARemoteBrowserTests: XCTestCase {
-    private func makeViewModel(
-        service: PreviewRemoteBrowserService = PreviewRemoteBrowserService()
-    ) -> (RemoteBrowserViewModel, PreviewRemoteBrowserService) {
-        let viewModel = RemoteBrowserViewModel(
-            service: service,
-            threadId: "thr-remote-browser",
-            sleep: { _ in await Task.yield() }
-        )
+    private func makeViewModel(service: PreviewRemoteBrowserService = PreviewRemoteBrowserService()) -> (RemoteBrowserViewModel, PreviewRemoteBrowserService) {
+        let viewModel = RemoteBrowserViewModel(service: service, threadId: "thr-remote-browser", sleep: { _ in await Task.yield() })
         return (viewModel, service)
     }
 
@@ -259,10 +253,13 @@ final class Wave11ARemoteBrowserTests: XCTestCase {
         try await loadLive(viewModel)
         _ = await viewModel.takeControl()
         await service.setReleaseFailures(1)
-        let released = await viewModel.releaseControl()
-        XCTAssertFalse(released)
+        let handoff = RemoteBrowserHandoff(tabID: nil) { RemoteBrowserStep(isOpen: true, canFinish: true) } complete: { _ in true }
+        await handoff.finish(in: viewModel)
+        XCTAssertFalse(handoff.isDone, "The agent cannot go on while this phone holds the tab")
         XCTAssertEqual(viewModel.errorMessage, "Could not release control.")
         try await waitUntil("background reconcile") { viewModel.pendingReleaseCount == 0 }
+        await handoff.finish(in: viewModel)
+        XCTAssertTrue(handoff.isDone)
         let retaken = await viewModel.takeControl()
         XCTAssertTrue(retaken)
     }

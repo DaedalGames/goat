@@ -89,9 +89,12 @@ struct LiveBrowserPreviewRoute: View {
             surface = chosen
         }
         let scopedService = (service as? any EnvironmentScopingRemoteBrowserService)?.scoped(to: ref.environmentId) ?? service
-        _model = State(initialValue: RemoteBrowserViewModel(
+        let model = RemoteBrowserViewModel(
             service: scopedService, threadId: ref.threadId, surface: surface, initialTabId: tabId, initialPage: page
-        ))
+        )
+        // The list of tabs can be older than the step. Its tab stays until the list names it.
+        if case .step? = focus { model.openedTabId = tabId }
+        _model = State(initialValue: model)
         self.onClose = onClose
     }
 
