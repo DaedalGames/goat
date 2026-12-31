@@ -177,7 +177,7 @@ impl SavedItems {
             }
             .ok_or(())?;
             // The person decided. The value is written down as used before the request gets it.
-            let used = vault.record_use(&id, Some(&thread), &origin);
+            let used = vault.record_use(&id, Some(&thread), &origin, false);
             used.map(|()| answer).map_err(|_| ())
         })
         .await

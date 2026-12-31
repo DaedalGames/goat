@@ -511,9 +511,7 @@ pub(crate) async fn handle_secret_fetch_when(
         timeout: std::time::Duration::from_millis(args.timeout_ms()),
         max_bytes: usize::try_from(args.max_bytes()).unwrap_or(usize::MAX),
     };
-    let adapter = ManagedSecretsVaultAdapter::new(&vault)
-        .for_thread(caller.thread_id.clone())
-        .without_card(alone);
+    let adapter = ManagedSecretsVaultAdapter::new(&vault, caller.thread_id.clone(), alone);
     let fetched = tokio::select! {
         biased;
         () = run_ended(host, caller, &mut run_events) => {

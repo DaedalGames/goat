@@ -169,7 +169,7 @@ fn edited_files_neither_loosen_nor_move_a_secret() {
         .vault
         .create(secret("RAW", Some("api.example")))
         .unwrap();
-    let adapter = ManagedSecretsVaultAdapter::new(&place.vault);
+    let adapter = ManagedSecretsVaultAdapter::new(&place.vault, "thr_1".into(), false);
     let read = |name: &str| {
         let read = adapter.read_secret_value(name)?;
         Ok(read.map(|(binding, _)| binding.domain))
@@ -254,9 +254,12 @@ fn edited_files_neither_loosen_nor_move_a_secret() {
         (AskEveryTime, AskEveryTime)
     );
     // Without a card the read itself needs the rule, from the record it opens.
-    let alone = ManagedSecretsVaultAdapter::new(&place.vault).without_card(true);
+    let alone = ManagedSecretsVaultAdapter::new(&place.vault, "thr_1".into(), true);
     let given = |name: &str| alone.read_secret_value(name).unwrap().is_some();
     assert!(given("AUTO") && !given("ASKED") && !given("NEVER"));
+    let mut newer = place.vault.read_named("AUTO").unwrap().unwrap();
+    newer.access = Some(VaultAgentAccessPolicy::Unknown("later".into()));
+    assert_eq!(newer.rule(), AskEveryTime);
 
     // One key does not pass for another.
     place.edit_list(|list| {
@@ -541,7 +544,8 @@ fn an_allowed_host_is_one_exact_name() {
         let resolved = place.vault.resolve_for_origin(&key.id, origin);
         assert_eq!(resolved.is_ok(), allowed, "{origin}");
     }
-    let adapter = crate::secret_fetch::ManagedSecretsVaultAdapter::new(&place.vault);
+    let thread = goat2_contracts::ThreadId::new("thr_1");
+    let adapter = crate::secret_fetch::ManagedSecretsVaultAdapter::new(&place.vault, thread, false);
     assert_eq!(
         adapter.find_binding("API").unwrap().unwrap().allowed_hosts,
         stored
@@ -597,7 +601,9 @@ fn an_allowed_host_is_one_exact_name() {
 
 #[test]
 fn no_value_leaves_before_its_use_is_written_down() {
-    use crate::secret_fetch::{ManagedSecretsVaultAdapter, SecretFetchVault as _};
+    use crate::secret_fetch::{
+        ManagedSecretsVaultAdapter, SecretFetchError, SecretFetchVault as _,
+    };
     const SITE: &str = "https://api.example";
     let place = Place::new();
     let key = place.save(api_key("API", "api.example")).unwrap();
@@ -615,8 +621,8 @@ fn no_value_leaves_before_its_use_is_written_down() {
             .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap()["entry"].take())
             .collect()
     };
-    let thread = goat2_contracts::ThreadId::new("thr_1");
-    let adapter = ManagedSecretsVaultAdapter::new(&place.vault).for_thread(thread.clone());
+    let adapter = |alone| ManagedSecretsVaultAdapter::new(&place.vault, "thr_1".into(), alone);
+    let (adapter, alone) = (adapter(false), adapter(true));
     let url = url::Url::parse("https://api.example/private?q=1").unwrap();
 
     // A refused use is not one.
@@ -675,6 +681,24 @@ fn no_value_leaves_before_its_use_is_written_down() {
     ] {
         no_file_holds(place.dir.path(), value);
     }
+
+    // The owner deleted it, or a person has to be asked after all, since the value was read.
+    let gone = place.save(api_key("GONE", "api.example")).unwrap();
+    let (read, _) = adapter.read_secret_value("GONE").unwrap().unwrap();
+    place.vault.revoke(&gone.id).unwrap();
+    let mut never = api_key("NEVER", "api.example");
+    never.access = VaultAgentAccessPolicy::NeverShare;
+    let never = place.save(never).unwrap();
+    let before = history().len();
+    let refused = place.vault.record_use(&never.id, None, SITE, false);
+    assert_eq!(refused, Err(VaultError::Refused));
+    for refused in [
+        adapter.record_use(&read, &url),
+        alone.record_use(&api, &url),
+    ] {
+        assert_eq!(refused, Err(SecretFetchError::SecretUnavailable));
+    }
+    assert_eq!(history().len(), before);
 
     fs::remove_file(&path).unwrap();
     fs::create_dir(&path).unwrap();

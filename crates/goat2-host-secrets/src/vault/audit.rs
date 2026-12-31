@@ -6,11 +6,11 @@
 use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::Path;
 
-use goat2_contracts::{ThreadId, VaultAuditAction, VaultAuditEntry};
+use goat2_contracts::{ThreadId, VaultAgentAccessPolicy, VaultAuditAction, VaultAuditEntry};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
-use super::{ManagedSecretsVault, VaultError, blocking};
+use super::{ManagedSecretsVault, VaultError, blocking, managed_record};
 
 pub(super) const AUDIT_FILE: &str = "vault-audit.jsonl";
 /// The file before this one. The chain goes on from it.
@@ -51,7 +51,30 @@ impl Line {
     fn read(text: &[u8]) -> Option<Self> {
         let line: Self = serde_json::from_slice(text).ok()?;
         let hash = Self::digest(line.seq, &line.prev, &line.entry).ok()?;
-        (hash == line.hash).then_some(line)
+        (hash == line.hash && line.seq < u64::MAX).then_some(line)
+    }
+}
+
+/// The size of a history file and its last bytes, or None when there is no file.
+fn read_tail(path: &Path) -> std::io::Result<Option<(u64, Vec<u8>)>> {
+    let len = match std::fs::symlink_metadata(path) {
+        Ok(found) if found.is_file() => found.len(),
+        Ok(_) => return Err(std::io::Error::other("the history is not a file")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let mut tail = Vec::new();
+    let mut file = std::fs::File::open(path)?;
+    file.seek(SeekFrom::Start(len.saturating_sub(TAIL_BYTES)))?;
+    file.take(TAIL_BYTES).read_to_end(&mut tail)?;
+    Ok(Some((len, tail)))
+}
+
+/// Makes the history private again, for example after a restored backup. A link is left alone.
+pub(super) fn tighten(dir: &Path) {
+    let path = dir.join(AUDIT_FILE);
+    if std::fs::symlink_metadata(&path).is_ok_and(|found| found.is_file()) {
+        super::tighten_if_present(&path);
     }
 }
 
@@ -59,19 +82,16 @@ impl Line {
 /// cut off stays, on a line of its own, and the chain goes on from the last whole one.
 fn append(dir: &Path, entry: VaultAuditEntry) -> std::io::Result<()> {
     let path = dir.join(AUDIT_FILE);
-    let mut tail = Vec::new();
-    let mut full = false;
-    match std::fs::symlink_metadata(&path) {
-        Ok(found) if found.is_file() => {
-            let mut file = std::fs::File::open(&path)?;
-            file.seek(SeekFrom::Start(found.len().saturating_sub(TAIL_BYTES)))?;
-            file.take(TAIL_BYTES).read_to_end(&mut tail)?;
-            full = found.len() >= MAX_FILE_BYTES;
-        }
-        Ok(_) => return Err(std::io::Error::other("the history is not a file")),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
-    }
+    let current = read_tail(&path)?;
+    let full = current
+        .as_ref()
+        .is_some_and(|(len, _)| *len >= MAX_FILE_BYTES);
+    let starts_file = full || current.is_none();
+    // A crash can come right after a full file moved aside.
+    let tail = match current {
+        Some((_, tail)) => tail,
+        None => read_tail(&dir.join(EARLIER_FILE))?.map_or_else(Vec::new, |(_, tail)| tail),
+    };
     let last = tail.rsplit(|byte| *byte == b'\n').find_map(Line::read);
     if last.is_none() && !tail.is_empty() {
         tracing::warn!("the Vault's history is damaged, so its chain starts again");
@@ -80,24 +100,31 @@ fn append(dir: &Path, entry: VaultAuditEntry) -> std::io::Result<()> {
     let mut text = Vec::new();
     if full {
         std::fs::rename(&path, dir.join(EARLIER_FILE))?;
-    } else if tail.last().is_some_and(|byte| *byte != b'\n') {
+    } else if !starts_file && tail.last().is_some_and(|byte| *byte != b'\n') {
         text.push(b'\n');
     }
     serde_json::to_writer(&mut text, &line)?;
     text.push(b'\n');
     let mut file = goat2_engine_api::private_fs::open_private_append(&path)?;
     file.write_all(&text)?;
-    file.sync_all()
+    file.sync_all()?;
+    #[cfg(unix)]
+    if starts_file {
+        std::fs::File::open(dir)?.sync_all()?;
+    }
+    Ok(())
 }
 
 impl ManagedSecretsVault {
     /// Call when nothing else can refuse the use, right before the value of entry `id` leaves the Vault for a page or a
-    /// site. After an error it must not leave.
+    /// site. After an error it must not leave. The owner may have deleted the entry or changed its rule since the value was
+    /// read, so both are checked again. `without_card` says that no person was asked.
     pub(crate) fn record_use(
         &self,
         id: &str,
         thread: Option<&ThreadId>,
         origin: &str,
+        without_card: bool,
     ) -> Result<(), VaultError> {
         let at = goat2_engine_api::rfc3339_ms((self.clock)());
         let entry = VaultAuditEntry {
@@ -108,18 +135,30 @@ impl ManagedSecretsVault {
             origin: Some(origin.to_owned()),
         };
         let _dir_guard = self.dir_lock.lock().unwrap_or_else(|p| p.into_inner());
+        let listed = self.read_index()?.entries.into_iter().find(|e| e.id == id);
+        let listed = listed.ok_or(VaultError::NotFound)?;
+        let access = if self.core.is_item(&managed_record(&listed))? {
+            self.read_item(&listed)?.access
+        } else {
+            VaultAgentAccessPolicy::AskEveryTime
+        };
+        if access == VaultAgentAccessPolicy::NeverShare
+            || (without_card && access != VaultAgentAccessPolicy::AutoUse)
+        {
+            return Err(VaultError::Refused);
+        }
         blocking(|| {
             let _held = self.core.hold()?;
+            let mut index = self.read_index()?;
+            // Another process may have deleted it meanwhile.
+            let used = index.entries.iter_mut().find(|entry| entry.id == id);
+            used.ok_or(VaultError::NotFound)?.last_used_at = Some(at);
             append(&self.dir, entry).map_err(|error| {
                 tracing::warn!(kind = ?error.kind(), "a use of the Vault could not be written down");
                 VaultError::Storage
             })?;
             // Only for display, so a list that cannot be written holds up nothing.
-            let mut index = self.read_index()?;
-            if let Some(entry) = index.entries.iter_mut().find(|entry| entry.id == id) {
-                entry.last_used_at = Some(at);
-                let _ = self.write_index(&index);
-            }
+            let _ = self.write_index(&index);
             Ok(())
         })
     }
@@ -141,6 +180,8 @@ impl ManagedSecretsVault {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     fn entry(id: &str) -> VaultAuditEntry {
@@ -207,8 +248,6 @@ mod tests {
         (&grown)
             .write_all(&[b"\n", &whole[..], &whole[..]].concat())
             .unwrap();
-        append(dir.path(), entry("e")).unwrap();
-        let next = Line::read(std::fs::read(&path).unwrap().trim_ascii_end()).unwrap();
         let before = Line::read(
             whole
                 .trim_ascii_end()
@@ -217,22 +256,41 @@ mod tests {
                 .unwrap(),
         )
         .unwrap();
-        assert_eq!((next.seq, &next.prev), (before.seq + 1, &before.hash));
-        assert!(dir.path().join(EARLIER_FILE).exists());
-        // Nothing left to go on from: uses are still written down.
-        std::fs::write(&path, "damaged\n").unwrap();
-        append(dir.path(), entry("d")).unwrap();
-        assert_eq!(chain(&path), (vec!["d".into()], true));
+        // The second time as after a crash right behind the move.
+        for id in ["e", "f"] {
+            append(dir.path(), entry(id)).unwrap();
+            let next = Line::read(std::fs::read(&path).unwrap().trim_ascii_end()).unwrap();
+            assert_eq!((next.seq, &next.prev), (before.seq + 1, &before.hash));
+            std::fs::remove_file(&path).unwrap();
+        }
+        // Nothing to go on from: uses are still written down.
+        append(dir.path(), entry("g")).unwrap();
+        let hash = Line::digest(u64::MAX, "", &entry("z")).unwrap();
+        let last = json!({"seq": u64::MAX, "prev": "", "hash": hash, "entry": entry("z")});
+        for text in ["damaged\n".to_owned(), format!("{last}\n")] {
+            std::fs::write(&path, text).unwrap();
+            append(dir.path(), entry("d")).unwrap();
+            assert_eq!(chain(&path), (vec!["d".into()], true));
+        }
     }
 
     #[cfg(unix)]
     #[test]
     fn a_history_that_is_a_link_is_not_followed() {
+        use std::os::unix::fs::PermissionsExt as _;
         let dir = tempfile::tempdir().unwrap();
         let elsewhere = dir.path().join("elsewhere");
         std::fs::write(&elsewhere, "").unwrap();
         std::os::unix::fs::symlink(&elsewhere, dir.path().join(AUDIT_FILE)).unwrap();
+        let mode = |mode| std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(&elsewhere, mode(0o644)).unwrap();
         append(dir.path(), entry("a")).unwrap_err();
+        tighten(dir.path());
         assert_eq!(std::fs::read(&elsewhere).unwrap(), b"");
+        assert!(!goat2_engine_api::private_fs::is_private(&elsewhere).unwrap());
+        // A history of its own is made private again.
+        std::fs::rename(&elsewhere, dir.path().join(AUDIT_FILE)).unwrap();
+        tighten(dir.path());
+        append(dir.path(), entry("a")).unwrap();
     }
 }

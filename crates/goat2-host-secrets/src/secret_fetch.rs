@@ -128,29 +128,19 @@ impl HostResolver for SystemHostResolver {
 
 pub struct ManagedSecretsVaultAdapter<'a> {
     vault: &'a ManagedSecretsVault,
-    thread: Option<ThreadId>,
+    thread: ThreadId,
     without_card: bool,
 }
 
 impl<'a> ManagedSecretsVaultAdapter<'a> {
-    pub fn new(vault: &'a ManagedSecretsVault) -> Self {
+    /// `thread` is where the agent asks, for the Vault's history. With `without_card` no person was asked, so each read
+    /// gives the value only while its own record says "use without asking".
+    pub fn new(vault: &'a ManagedSecretsVault, thread: ThreadId, without_card: bool) -> Self {
         Self {
             vault,
-            thread: None,
-            without_card: false,
+            thread,
+            without_card,
         }
-    }
-
-    /// The thread whose agent asks, for the Vault's history.
-    pub fn for_thread(mut self, thread: ThreadId) -> Self {
-        self.thread = Some(thread);
-        self
-    }
-
-    /// No person was asked, so each read gives the value only while its own record says "use without asking".
-    pub fn without_card(mut self, without_card: bool) -> Self {
-        self.without_card = without_card;
-        self
     }
 }
 
@@ -197,8 +187,14 @@ impl SecretFetchVault for ManagedSecretsVaultAdapter<'_> {
 
     fn record_use(&self, saved: &SecretBinding, url: &Url) -> Result<(), SecretFetchError> {
         let origin = url.origin().ascii_serialization();
-        let written = (self.vault).record_use(&saved.entry_id, self.thread.as_ref(), &origin);
-        written.map_err(|_| SecretFetchError::VaultUnavailable)
+        let (id, thread) = (&saved.entry_id, Some(&self.thread));
+        let written = (self.vault).record_use(id, thread, &origin, self.without_card);
+        written.map_err(|error| match error {
+            crate::vault::VaultError::NotFound | crate::vault::VaultError::Refused => {
+                SecretFetchError::SecretUnavailable
+            }
+            _ => SecretFetchError::VaultUnavailable,
+        })
     }
 }
 

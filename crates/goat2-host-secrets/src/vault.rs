@@ -263,7 +263,7 @@ impl ManagedSecretsVault {
         })?;
         let index_path = dir.join(INDEX_FILENAME);
         tighten_if_present(&index_path);
-        tighten_if_present(&dir.join(audit::AUDIT_FILE));
+        audit::tighten(&dir);
         let dir_lock = vault_dir_lock(&dir);
         let core = VaultCore::new(&dir, keys);
         if core.has_unfinished_work()? {
@@ -369,7 +369,7 @@ impl ManagedSecretsVault {
                 _ => return Err(VaultError::Refused.into()),
             },
         };
-        self.record_use(id, None, canonical_origin)?;
+        self.record_use(id, None, canonical_origin, false)?;
         Ok(value)
     }
 
