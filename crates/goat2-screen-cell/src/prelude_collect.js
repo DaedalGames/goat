@@ -39,18 +39,19 @@ const __extractRows = async (tab, call, given) => {
     read.every((row) => Array.isArray(row) && Array.isArray(row[0]) && Array.isArray(row[1]) && typeof row[2] === 'string');
   if (!whole)
     throw new ScreenError('unknown_outcome', 'extract got no whole answer from the page. It only reads, so try again with fewer rows.', false);
-  const flat = (text) => text.replace(/\s+/g, ' ').trim();
   let withheld = 0;
-  const rows = read.map(([pieces, values, marks]) => Object.fromEntries(fields.map(({ name, get }, index) => {
-    const value = typeof values[index] === 'string' ? flat(values[index]) : values[index];
-    if (value === null || value === '' || (get !== 'text' && value !== false)) return [name, value];
-    const mark = marks.charCodeAt(2 * index);
-    const cut = mark < 97;
-    // Every piece that had the text must still have it after masking: one alone may lack the word that shows a secret.
-    const had = mark - (cut ? 65 : 97);
-    if (value !== false && had > 0 && pieces.filter((piece) => flat(piece).includes(value)).length >= had) return [name, cut ? value + '…' : value];
-    withheld += 1;
-    return [name, null];
-  })));
+  const rows = read.map(([pieces, values, marks]) => {
+    const lines = pieces.map(__normNfc);
+    // Masked marks count nothing.
+    const counts = /^[a-z]( [a-z])*$/.test(marks) ? marks.split(' ').map((mark) => mark.charCodeAt(0) - 97) : [];
+    return Object.fromEntries(fields.map(({ name, get }, index) => {
+      const value = typeof values[index] === 'string' ? __normNfc(values[index]) : values[index];
+      if (value === null || value === '' || (get !== 'text' && value !== false)) return [name, value];
+      // Every piece that had the text must still have it after masking: one alone may lack the word that shows a secret.
+      if (value !== false && counts[index] > 0 && lines.filter((line) => line.includes(value)).length >= counts[index]) return [name, value];
+      withheld += 1;
+      return [name, null];
+    }));
+  });
   return { rows, total: typeof total === 'number' ? total : null, truncated: more !== false, ...(withheld > 0 ? { withheld } : {}) };
 };

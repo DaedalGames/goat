@@ -36,7 +36,7 @@ async fn evaluate_runs_in_the_page_and_redacts_secrets() {
         (
             "text/html".to_owned(),
             vec![("Set-Cookie".to_owned(), "session=Zq81vXw2Lk9pRt5s; Path=/; HttpOnly".to_owned())],
-            "<html><body><script>window.answer = 42; window.leak = 'token Zq81vXw2Lk9pRt5s here';</script><li style='display:contents'><b>Bearer</b> <b>opaqueTokenValue12345678</b></li><li><script>document.write('word '.repeat(1100) + '<br>Cookie: a=b<br>Bearer opaqueTokenValue12345678 ' + 'word '.repeat(500))</script></li></body></html>".to_owned(),
+            "<html><body><script>window.answer = 42; window.leak = 'token Zq81vXw2Lk9pRt5s here';</script><li style='display:contents'><b>Bearer</b> <b>opaqueTokenValue12345678</b></li><li><script>document.write('word '.repeat(1100) + '<br>Cookie: a=b<br>Bearer <b></b><b>opaqueTokenValue12345678</b> ' + 'word '.repeat(500))</script></li></body></html>".to_owned(),
         )
     }))
     .await;
