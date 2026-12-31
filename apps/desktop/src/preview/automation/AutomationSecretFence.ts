@@ -699,12 +699,8 @@ export function createSecretFillActions(
       if (!fillFn) return { receipt: refusal("unavailable", "fill_card is not wired on this desktop build.") };
       const secrets = [card.number, card.cvc].filter((v): v is string => typeof v === "string" && v.length > 0);
       return withFillGates(ctx.fence, ctx.threadKey, pageOrigin, target.origin, async () => {
-        if (await ctx.fence.isOriginTainted(ref.tabId, ctx.threadKey, target.origin, readDoc, historyWired)) {
-          return { receipt: refusal("redaction_refused", TAINT_REFUSAL_MSG) };
-        }
-        if (secrets.length > 0 && !ctx.sessions.remember(ctx.threadKey, secrets, [])) {
-          return { receipt: refusal("redaction_history_lost", "The masking memory for this thread exceeded its bounds.") };
-        }
+        if (await ctx.fence.isOriginTainted(ref.tabId, ctx.threadKey, target.origin, readDoc, historyWired)) return { receipt: refusal("redaction_refused", TAINT_REFUSAL_MSG) };
+        if (secrets.length > 0 && !ctx.sessions.remember(ctx.threadKey, secrets, [])) return { receipt: refusal("redaction_history_lost", "The masking memory for this thread exceeded its bounds.") };
         const fingerprint = `fill_card|${ref.tabId}|${target.origin}|${fillTargetKey(target)}|${hashSecret([card.number ?? "", card.expMonth ?? "", card.expYear ?? "", card.cvc ?? "", card.name ?? ""])}`;
         const reservation = ctx.ledger().reserve(requestId, fingerprint);
         if (reservation.kind !== "new") return { receipt: reservation.receipt };
