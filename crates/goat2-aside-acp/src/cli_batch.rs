@@ -54,45 +54,36 @@ impl Call {
     /// has no place in a diff: the row then shows the arguments and the result as they are.
     fn change(&self, output: &str) -> Option<Value> {
         let done = output.trim().strip_prefix("Successfully ")?;
-        let own: &[&str] = match self.name.as_str() {
-            "write_file" => &["file_path", "content"],
-            _ => &["path", "edits", "appendText"],
-        };
-        if !self.fields.keys().all(|key| own.contains(&key.as_str())) {
-            return None;
-        }
+        let has_only = |own: &[&str]| self.fields.keys().all(|key| own.contains(&key.as_str()));
         let edits = self.fields.get("edits").and_then(Value::as_array);
         let texts = |key: &str| {
             let edits = edits.into_iter().flatten();
             let texts = edits.map(|edit| edit.get(key)?.as_str().filter(|text| !is_cut(text)));
             Some(texts.collect::<Option<Vec<_>>>()?.join("\n"))
         };
-        if is_cut(self.text("content")) || is_cut(self.text("appendText")) {
-            return None;
-        }
-        let (path, is_done, old, new) = match self.name.as_str() {
-            "write_file" => {
-                let path = self.text("file_path");
-                let new = self.text("content").to_owned();
-                (path, done == format!("wrote '{path}'"), None, new)
+        let (path, expected, old, new) = match self.name.as_str() {
+            "write_file" if has_only(&["file_path", "content"]) => {
+                let (path, new) = (self.text("file_path"), self.text("content"));
+                (path, format!("wrote '{path}'"), None, new.to_owned())
             }
-            "edit_file" => {
-                let path = self.text("path");
-                let is_done = done.strip_suffix('.')?.strip_suffix(path)?;
-                let is_done = is_done == "appended to " || is_done.starts_with("replaced ");
-                let replaced = texts("newText")?;
-                let new = [replaced.as_str(), self.text("appendText")];
-                let new = new.into_iter().filter(|text| !text.is_empty());
-                (
-                    path,
-                    is_done,
-                    Some(texts("oldText")?),
-                    new.collect::<Vec<_>>().join("\n"),
-                )
+            "edit_file" if has_only(&["path", "edits", "appendText"]) => {
+                let (path, added) = (self.text("path"), self.text("appendText"));
+                let (count, old) = (edits.map_or(0, Vec::len), Some(texts("oldText")?));
+                match added {
+                    "" => {
+                        let expected = format!("replaced {count} block(s) in {path}.");
+                        (path, expected, old, texts("newText")?)
+                    }
+                    _ if count == 0 => {
+                        (path, format!("appended to {path}."), old, added.to_owned())
+                    }
+                    // The CLI was not seen to say that it did both.
+                    _ => return None,
+                }
             }
             _ => return None,
         };
-        (is_done && !path.is_empty())
+        (done == expected && !path.is_empty() && !is_cut(&new))
             .then(|| json!({ "type": "diff", "path": path, "oldText": old, "newText": new }))
     }
 }

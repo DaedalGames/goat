@@ -174,11 +174,12 @@ pub(crate) fn row_title(name: &str, fields: Option<&Map<String, Value>>) -> Stri
         (!text.is_empty()).then(|| text.chars().take(120).collect::<String>())
     };
     match name {
-        "repl" => text("title").unwrap_or_else(|| name.to_owned()),
-        "search_tools" => match text("query") {
-            Some(query) => format!("Searched tools: {query}"),
-            None => "Searched tools".to_owned(),
-        },
+        // The name of the tool first: the words after it are the agent's.
+        "repl" => text("title").map_or_else(|| name.to_owned(), |title| format!("Repl: {title}")),
+        "search_tools" => text("query").map_or_else(
+            || "Searched tools".to_owned(),
+            |query| format!("Searched tools: {query}"),
+        ),
         _ => name.to_owned(),
     }
 }

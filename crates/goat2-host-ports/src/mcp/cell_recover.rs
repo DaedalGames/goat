@@ -550,24 +550,24 @@ mod tests {
             (name, body["input"].clone())
         };
         recovery.note_aside_answer(answer("goat_run", "code.run", text));
-        let foreign = ("aside.goat2.goat_run".to_owned(), json!({}));
+        let foreign = ("aside(goat2.goat_run)".to_owned(), json!({}));
         let other_run = RunId::new("run-2");
-        assert_eq!(shown(&run, "aside.goat2.goat_run", "{}"), foreign);
-        assert_eq!(shown(&other_run, "aside.goat2.goat_run", text), foreign);
+        assert_eq!(shown(&run, "aside(goat2.goat_run)", "{}"), foreign);
+        assert_eq!(shown(&other_run, "aside(goat2.goat_run)", text), foreign);
         assert_eq!(
-            shown(&run, "aside.goat2.goat_call", text).0,
-            "aside.goat2.goat_call"
+            shown(&run, "aside(goat2.goat_call)", text).0,
+            "aside(goat2.goat_call)"
         );
         let known = ("goat_run".to_owned(), json!({ "path": "code.run" }));
-        assert_eq!(shown(&run, "aside.goat2.goat_run", text), known);
+        assert_eq!(shown(&run, "aside(goat2.goat_run)", text), known);
         // One answer is one row.
-        assert_eq!(shown(&run, "aside.goat2.goat_run", text), foreign);
+        assert_eq!(shown(&run, "aside(goat2.goat_run)", text), foreign);
 
         // Another end, or an answer another server could give by chance, proves nothing.
         recovery.note_aside_answer(answer("goat_call", "docs.read", "{}"));
         assert_eq!(
-            shown(&run, "aside.goat2.goat_call", "{}").0,
-            "aside.goat2.goat_call"
+            shown(&run, "aside(goat2.goat_call)", "{}").0,
+            "aside(goat2.goat_call)"
         );
         // The bridge cuts a long output, and says how much.
         let long = "x".repeat(20_000);
@@ -575,17 +575,17 @@ mod tests {
         recovery.note_aside_answer(answer("goat_call", "docs.read", text));
         let cut = |missing| format!("{}… [{missing} bytes not shown]", &long[..9_000]);
         for (printed, name) in [
-            (long.replace("xx", "xy"), "aside.mine.goat_call"),
-            (cut(10_999), "aside.mine.goat_call"),
+            (long.replace("xx", "xy"), "aside(mine.goat_call)"),
+            (cut(10_999), "aside(mine.goat_call)"),
             (cut(11_000), "goat.goat_call"),
         ] {
-            assert_eq!(shown(&run, "aside.mine.goat_call", &printed).0, name);
+            assert_eq!(shown(&run, "aside(mine.goat_call)", &printed).0, name);
         }
         // Equal answers to different calls name neither, and the end of a run takes all away.
         recovery.note_aside_answer(answer("goat_call", "thread.delete", text));
         for _ in 0..2 {
-            let row = shown(&run, "aside.mine.goat_call", text).0;
-            assert_eq!(row, "aside.mine.goat_call");
+            let row = shown(&run, "aside(mine.goat_call)", text).0;
+            assert_eq!(row, "aside(mine.goat_call)");
             recovery.end_run(&thread, &run);
         }
     }

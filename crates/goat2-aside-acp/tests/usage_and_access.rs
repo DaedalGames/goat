@@ -8,6 +8,7 @@ use std::sync::Arc;
 use axum::extract::{Path as AxumPath, State};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+#[cfg(unix)]
 use goat2_aside_acp::config::AsideAcpConfig;
 use goat2_aside_acp::remote::RemoteControlClient;
 #[cfg(unix)]

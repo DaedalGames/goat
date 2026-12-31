@@ -541,10 +541,6 @@ async fn remote_control_cancel_during_suspension_and_premature_close_error() {
     let cancel_id = client
         .send_request("session/cancel", json!({ "sessionId": sid }))
         .await;
-    let cancelled = json!({ "outcome": { "outcome": "cancelled" } });
-    client
-        .send_raw(json!({ "jsonrpc": "2.0", "id": asked["id"], "result": cancelled }))
-        .await;
 
     let (mut got_dup_cancelled, mut got_mode_ok, mut got_cancel_ok, mut got_p1_cancelled) =
         (false, false, false, false);
@@ -565,6 +561,10 @@ async fn remote_control_cancel_during_suspension_and_premature_close_error() {
         }
     }
     assert!(*interrupted.lock().await >= 1);
+    let cancelled = json!({ "outcome": { "outcome": "cancelled" } });
+    client
+        .send_raw(json!({ "jsonrpc": "2.0", "id": asked["id"], "result": cancelled }))
+        .await;
 
     // Confirm concurrent `guard` mode was NOT overwritten by turn completion.
     let (reloaded, _) = client
