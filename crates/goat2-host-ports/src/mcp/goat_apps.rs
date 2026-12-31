@@ -17,7 +17,7 @@ pub struct DiscoverArgs {
 }
 
 pub fn handles(path: &str) -> bool {
-    matches!(path, DISCOVER | APP_TOOL)
+    matches!(path, DISCOVER | APP_TOOL) || split_app_tool(path).is_some()
 }
 
 /// `app.<slug>.<tool>` as [APP_TOOL], with the tool's path and arguments in its own. Every app tool is one

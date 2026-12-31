@@ -9,19 +9,19 @@
 use std::sync::Arc;
 
 use axum::Router;
-use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, Path, State};
+use axum::body::Body;
+use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use goat2_contracts::goat_app::goat_app_mime;
 use goat2_host_ports::apps::AppsHub;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::api::{ErrorCode, SurfaceError};
 use crate::http_common::{
     ErrorEnvelope, HttpAnswer, HttpSurfaceGuard, check_bearer_auth, error_json, finish_no_store,
-    ok_json, preflight,
+    ok_json, preflight, read_bounded_json,
 };
 use crate::http_guard::HttpGuard;
 
@@ -54,7 +54,6 @@ pub fn router(apps: Option<Arc<AppsHub>>, ui_token: String, http_guard: HttpGuar
         .route("/api/apps/rpc/{op}", post(rpc).options(allow))
         .route("/api/apps/files/{app_id}/{*path}", get(file).options(allow))
         .route("/api/apps/export/{app_id}", get(export).options(allow))
-        .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .with_state(Routes {
             apps,
             ui_token,
@@ -106,23 +105,14 @@ async fn rpc(
     State(routes): State<Routes>,
     Path(op): Path<String>,
     headers: HeaderMap,
-    body: Bytes,
+    body: Body,
 ) -> HttpAnswer {
     check_bearer_auth(&routes, &headers)?;
-    let body = match body.is_empty() {
-        true => Ok(json!({})),
-        false => serde_json::from_slice::<Value>(&body),
-    };
-    let Ok(body) = body else {
+    let not_json = |_| {
         let (status, message) = (StatusCode::BAD_REQUEST, "The body is not JSON.");
-        return Ok(error_json(
-            &routes,
-            &headers,
-            status,
-            "invalid_request",
-            message,
-        ));
+        error_json(&routes, &headers, status, "invalid_request", message)
     };
+    let body: Value = read_bounded_json(&routes, &headers, body, MAX_BODY_BYTES, not_json).await?;
     // In a task of its own: a window that closes does not stop an install between two steps.
     let apps = routes.apps.clone();
     let done = tokio::spawn(async move { apps.rpc(&op, body).await }).await;

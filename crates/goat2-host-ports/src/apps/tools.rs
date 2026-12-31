@@ -283,3 +283,7 @@ fn app_refusal(code: &str, message: &str) -> SurfaceError {
     error.details = Some(json!({ "code": code, "message": message, "notice": NOTICE }));
     error
 }
+
+#[cfg(test)]
+#[path = "tools_tests.rs"]
+mod tests;

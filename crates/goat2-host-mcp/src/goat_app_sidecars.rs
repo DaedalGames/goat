@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -25,6 +26,7 @@ struct Program {
     pool: SharedMcpStdioPool,
     unpack: Unpack,
     start: Mutex<Start>,
+    stopped: AtomicBool,
 }
 
 /// One start at a time: a handshake belongs to the run of the program that made it.
@@ -86,6 +88,9 @@ impl Program {
     /// The running program after its handshake, and which run of it that is. One that ended starts again.
     async fn lease(&self) -> Result<(PooledStdioLease, u64), SidecarError> {
         let mut start = self.start.lock().await;
+        if self.stopped.load(Ordering::Acquire) {
+            return Err(SidecarError::Unavailable("it was stopped".into()));
+        }
         let launch = match &start.launch {
             Some(launch) => launch.clone(),
             None => start.launch.insert(self.launch().await?).clone(),
@@ -105,6 +110,14 @@ impl Program {
         }
         Ok((lease, run))
     }
+
+    /// Ends the program, and returns once no start of it writes a file any more: the next program of the app
+    /// uses the same folder. A handshake that hangs fails with the pool, so the wait is short.
+    async fn stop(&self) {
+        self.stopped.store(true, Ordering::Release);
+        self.pool.shutdown().await;
+        drop(self.start.lock().await);
+    }
 }
 
 #[async_trait]
@@ -117,9 +130,10 @@ impl Sidecar for Program {
             json!({ "name": tool, "arguments": args }),
         )
         .await;
-        // The pool sent the call to a new run when this one ended first, and that run had no handshake.
+        // The pool sends a call to a new run when this one ended first, and that run had no handshake.
         if lease.generation() != run {
-            return Err(SidecarError::Unavailable("it ended before the call".into()));
+            let why = "it started again while the call was on its way, and may have run it";
+            return Err(SidecarError::Unavailable(why.into()));
         }
         answer
     }
@@ -138,7 +152,7 @@ impl SidecarRunner for GoatAppSidecars {
             return Ok(same.clone());
         }
         if let Some(old) = old {
-            old.pool.shutdown().await;
+            old.stop().await;
         }
         let config = StdioPoolConfig {
             idle_ttl: spec.idle_timeout,
@@ -150,6 +164,7 @@ impl SidecarRunner for GoatAppSidecars {
             pool: SharedMcpStdioPool::new(config).map_err(failed)?,
             unpack,
             start: Mutex::default(),
+            stopped: AtomicBool::new(false),
             spec: spec.clone(),
         });
         programs.insert(spec.app_id, program.clone());
@@ -159,13 +174,13 @@ impl SidecarRunner for GoatAppSidecars {
     async fn stop(&self, app_id: &str) {
         let program = self.programs.lock().await.remove(app_id);
         if let Some(program) = program {
-            program.pool.shutdown().await;
+            program.stop().await;
         }
     }
 
     async fn stop_all(&self) {
         let programs = std::mem::take(&mut *self.programs.lock().await);
-        let stopping = programs.values().map(|program| program.pool.shutdown());
+        let stopping = programs.values().map(|program| program.stop());
         futures_util::future::join_all(stopping).await;
     }
 }

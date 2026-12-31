@@ -185,7 +185,10 @@ fn catalog_index() -> &'static CatalogIndex {
 
 pub fn entry(name: &str) -> Option<&'static Value> {
     let listed = catalog_index().by_name.get(name).copied();
-    let of_app = || name == APP_TOOL || goat2_contracts::goat_app::split_app_tool(name).is_some();
+    let of_app = || {
+        matches!(name, APP_TOOL | "goat_apps_call")
+            || goat2_contracts::goat_app::split_app_tool(name).is_some()
+    };
     listed.or_else(|| of_app().then(app_tool_entry))
 }
 

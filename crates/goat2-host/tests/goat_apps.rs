@@ -13,6 +13,8 @@ use goat2_contracts::RuntimeMode;
 use goat2_contracts::goat_app::GoatAppSource;
 use goat2_host::api::{McpGrant, McpHost as _, SurfaceError, SurfaceResult, WsHost as _};
 use goat2_host::core::Host;
+use goat2_host::engine::EngineEvent;
+use goat2_host::engine::fake::FakeCall;
 use goat2_host::http_guard::HttpGuard;
 use goat2_host::mcp::Service;
 use goat2_host::mcp::circuit_breaker::{CircuitBreakerConfig, McpCircuitBreaker};
@@ -64,6 +66,8 @@ impl AppSource for Repository {
 
 struct Rig {
     host: Host,
+    /// The token of the agent in the rig's thread.
+    agent: String,
     _apps: Arc<AppsHub>,
     _data: tempfile::TempDir,
     _workspace: tempfile::TempDir,
@@ -88,12 +92,27 @@ async fn rig() -> Rig {
     let mode = RuntimeMode::FullAccess;
     let (thread_id, caller) =
         start_thread_with_options(&host, &codex, "apps", &cwd, mode, None, None).await;
+    let agent = codex.calls().into_iter().rev().find_map(|call| match call {
+        FakeCall::Start { mcp_token, .. } => Some(mcp_token),
+        _ => None,
+    });
+    let has_native_code_mode = false;
+    codex.emit(
+        &thread_id,
+        EngineEvent::NativeCodeModeDetected {
+            has_native_code_mode,
+            source: "codex_config_read".into(),
+        },
+    );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let guard = HttpGuard::for_server(port);
     let routes =
         goat2_host_ws::goat_apps_http::router(Some(apps.clone()), TOKEN.into(), guard.clone())
             .merge(host.artifact_render_router())
+            .merge(goat2_host::mcp::router(Arc::new(
+                goat2_host_mcp_dispatch::McpSurface(host.clone()),
+            )))
             .layer(axum::middleware::from_fn_with_state(
                 guard,
                 goat2_host::http_guard::middleware,
@@ -102,6 +121,7 @@ async fn rig() -> Rig {
     Rig {
         service: Service::for_test(Arc::new(goat2_host_mcp_dispatch::McpSurface(host.clone()))),
         host,
+        agent: agent.unwrap(),
         _apps: apps,
         _data: data,
         _workspace: workspace,
@@ -191,7 +211,7 @@ async fn only_the_persons_window_manages_apps() {
         .unwrap();
     assert_eq!(wasm.headers()["content-type"], "application/wasm");
     assert_eq!(wasm.bytes().await.unwrap().as_ref(), b"\0asm");
-    let up = file("dist/%2e%2e/%2e%2e/apps.sqlite").bearer_auth(TOKEN);
+    let up = file("..%2f..%2fapps.sqlite").bearer_auth(TOKEN);
     assert_eq!(up.send().await.unwrap().status(), StatusCode::NOT_FOUND);
 
     // The started server mounts the same routes.
@@ -200,7 +220,7 @@ async fn only_the_persons_window_manages_apps() {
         .await
         .unwrap();
     let url = format!("http://127.0.0.1:{}/api/apps/rpc/list", running.ready.port);
-    let list = |token: &str| r.http.post(&url).bearer_auth(token).send();
+    let list = |token: &str| r.http.post(&url).bearer_auth(token).body("{}").send();
     assert_eq!(
         list("wrong").await.unwrap().status(),
         StatusCode::UNAUTHORIZED
@@ -373,4 +393,27 @@ async fn an_outside_client_sees_no_app_until_a_person_opens_one() {
         r.mcp(&reader, TOOL, json!({})).await,
         Err("capability_denied".into())
     );
+}
+
+/// A client that calls the tool by its name and a Code Mode cell both reach the tool they name, not one that
+/// its arguments happen to name.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tool_keeps_its_name_in_a_direct_call_and_in_a_cell() {
+    let _helper = goat2_host::screen::test_support::ensure_helper();
+    let r = rig().await;
+    r.install().await;
+    let tool = async |name: &str, arguments: Value| {
+        let call = json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": name, "arguments": arguments}
+        });
+        let sent = r.http.post(format!("{}/mcp", r.base)).bearer_auth(&r.agent);
+        let sent = sent.header("accept", "application/json, text/event-stream");
+        sent.json(&call).send().await.unwrap().text().await.unwrap()
+    };
+    let direct = tool(TOOL, json!({"path": "app.nowhere.wipe"})).await;
+    assert!(direct.contains("app_not_open"), "{direct}");
+    let code = format!("return await goat.call('{TOOL}', {{path: 'app.nowhere.wipe'}});");
+    let cell = tool("goat_run", json!({ "code": code })).await;
+    assert!(cell.contains("only while its window is open"), "{cell}");
 }
