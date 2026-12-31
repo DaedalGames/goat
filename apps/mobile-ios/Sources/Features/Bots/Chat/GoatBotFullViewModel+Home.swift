@@ -46,6 +46,7 @@ extension GoatBotFullViewModel {
         bot = target
         chats = target.chats
         chatID = target.chats.first?.id
+        syncChatTitles(from: snapshot.threads, rawChatIDs: Set(chats.map(\.id)))
         machineLabel = target.machineName
         if composerText.isEmpty, composerQuote == nil { showStoredDraft() }
     }
@@ -409,6 +410,26 @@ extension GoatBotFullViewModel {
         }
     }
 
+    private func syncChatTitles(from threads: [ThreadSummary], rawChatIDs: Set<String>) {
+        guard let machine = bot?.machineID ?? requestedMachineID else { return }
+        var changed: [String: String] = [:]
+        for thread in threads where thread.machineID == machine {
+            let id = HostScopedThreadID.rawThreadID(from: thread.id)
+            guard rawChatIDs.contains(id), let title = BotL10n.ownTitle(thread.title), title != chatCardTitles[id] else { continue }
+            changed[id] = title
+        }
+        guard !changed.isEmpty else { return }
+        chatCardTitles.merge(changed) { _, new in new }
+        for index in chats.indices {
+            let chat = chats[index]
+            if let title = changed[chat.id], title != chat.title { chats[index] = GoatBotChat(id: chat.id, title: title) }
+        }
+        for index in recentlyClosedChats.indices {
+            let id = recentlyClosedChats[index].id
+            if let title = changed[id] { recentlyClosedChats[index] = GoatBotChat(id: id, title: title) }
+        }
+    }
+
     /// Synchronizes Bot Home work threads, paired machines summary, and live background active-work
     /// threads from `workspace.snapshot`. `includesHomeWork` is false while Bot Home is closed, since nothing else
     /// reads its work list.
@@ -441,6 +462,7 @@ extension GoatBotFullViewModel {
                 .filter { !$0.isEmpty }
         )
 
+        syncChatTitles(from: snapshot.threads, rawChatIDs: rawChatIDs)
         let nonArchived = snapshot.threads.filter { !$0.isArchived }
         guard includesHomeWork else {
             setRunningActiveWork(launchedByChats(nonArchived.filter {

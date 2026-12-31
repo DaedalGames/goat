@@ -21,45 +21,43 @@ pub fn trivial_seed(card: &ThreadCard) -> bool {
     card.title_source == Some(TitleSource::Auto) && card.last_title_regeneration.is_none()
 }
 
-/// v1 `thread.message.send` (Orchestrator.ts:5277-5310): a person's first message records a
-/// pending title request in the same commit as the message, unless the title was set on purpose
-/// ([title_set_before_first_message]) or a request is already pending. Bot threads keep their
-/// bot's name. The caller writes the returned change in the message's own append, so a crash
-/// keeps both or neither (a pending request found at restart is settled by the store).
-/// Part 4 P4-D: a trivial first message ([goat2_host_kit::title_prompt::trivial_first_message])
-/// starts no model call: the change sets the message itself as an automatic title, which a later
-/// message with a task still replaces ([trivial_seed]).
+/// Committed with the first message under the thread's write lock. A greeting
+/// needs no model call and leaves a [trivial_seed] for the first task.
 pub fn initial_title_request(
     card: &ThreadCard,
     accepted: &goat2_contracts::InputAccepted,
     request_id: &RequestId,
     now: &str,
 ) -> Option<ThreadChanged> {
-    let summary = goat2_host_kit::media_turn::input_summary(accepted);
-    let first_message = summary.as_str();
+    let first_message = goat2_host_kit::media_turn::input_summary(accepted);
+    if card.title_regeneration.is_some() || first_message.trim().is_empty() {
+        return None;
+    }
     let trivial = accepted.attachments.is_empty()
-        && goat2_host_kit::title_prompt::trivial_first_message(first_message);
+        && goat2_host_kit::title_prompt::trivial_first_message(&first_message);
     let by_person = card.title_source == Some(TitleSource::Person);
-    // A media-only message's seed names its files, which its summary does not repeat word for word.
-    let media_seed = !by_person
-        && goat2_host_kit::media_turn::is_media_title_seed(
-            &card.title,
-            &accepted.text,
-            &accepted.attachments,
-        );
-    let wanted = card.kind != ThreadKind::Bot
-        && card.title_regeneration.is_none()
-        && !first_message.trim().is_empty()
-        && ((trivial_seed(card) && !trivial)
-            || (never_used(card)
-                && (media_seed
-                    || !title_set_before_first_message(
-                        &card.title,
-                        first_message,
-                        card.side_chat_of.is_some(),
-                        by_person,
-                    ))));
-    if wanted && trivial {
+    // A bot name is a seed. Even an identical explicit tab name has a source.
+    let seed = if card.kind == ThreadKind::Bot {
+        card.title_source.is_none()
+    } else {
+        (!by_person
+            && goat2_host_kit::media_turn::is_media_title_seed(
+                &card.title,
+                &accepted.text,
+                &accepted.attachments,
+            ))
+            || !title_set_before_first_message(
+                &card.title,
+                &first_message,
+                card.side_chat_of.is_some(),
+                by_person,
+            )
+    };
+    let wanted = (never_used(card) && seed) || (trivial_seed(card) && !trivial);
+    if !wanted {
+        return None;
+    }
+    if trivial {
         return Some(ThreadChanged {
             title: Some(
                 first_message
@@ -71,7 +69,7 @@ pub fn initial_title_request(
             ..Default::default()
         });
     }
-    wanted.then(|| ThreadChanged {
+    Some(ThreadChanged {
         title_regeneration: Some(TitleRegeneration {
             request_id: request_id.clone(),
             started_at: now.to_owned(),

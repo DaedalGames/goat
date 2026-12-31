@@ -8,6 +8,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.core.models.BotRunStatus
 import si.goat.mobile.core.models.BotSummary
+import si.goat.mobile.core.models.HostScopedThreadId
+import si.goat.mobile.features.bots.chat.GoatBotChatTab
 import si.goat.mobile.core.ffi.DirectCoreUtilityUniFfi
 import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.core.rpc.HostStatusRecord
@@ -21,6 +23,16 @@ internal data class LiveBotChatTabRecord(
     val threadId: String,
     val closedAt: String? = null,
 )
+
+internal fun WorkspaceSnapshot.tabTitles(tabs: List<GoatBotChatTab>, environmentId: String?): Map<String, String> {
+    val ids = tabs.associateBy { HostScopedThreadId.format(environmentId, it.threadId) }
+    return buildMap {
+        for (thread in threads) {
+            val tab = ids[thread.id] ?: continue
+            put(tab.threadId, thread.title.trim())
+        }
+    }
+}
 
 internal typealias LiveBotChatTab = LiveBotChatTabRecord
 

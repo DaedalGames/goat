@@ -941,13 +941,12 @@ class Beta25BotsConnectorsInboxTest {
     fun bo16_aChatIsRenamedFromItsTab() = runTest {
         val live = attachLive()
         live.emitBot { put("chatTabs", JSONArray().put(JSONObject().put("threadId", "thr-two"))) }
-        live.emitCards(
-            JSONObject().put("id", "thr-main").put("title", "GOAT").put("kind", "bot").put("botId", "goat").put("status", "idle"),
-            JSONObject().put("id", "thr-two").put("title", "Release plan").put("kind", "bot").put("botId", "goat").put("status", "idle"),
-        )
+        fun chat(id: String, title: String) = JSONObject().put("id", id).put("title", title).put("kind", "bot").put("botId", "goat").put("status", "idle")
+        live.emitCards(chat("thr-main", "GOAT"), chat("thr-two", "GOAT"))
         val ui = renderChat(live)
-        ui.await("the tabs") { ui.has("Chat 1") }
-        assertTrue("A tab has its thread's title: ${ui.texts()}", ui.has("Release plan"))
+        ui.await("the tabs") { ui.has("Chat 1") && ui.has("Chat 2") }
+        live.emitCards(chat("thr-two", "Release plan").put("titleSource", "auto"))
+        ui.await("the idle tab gets its title") { ui.has("Release plan") && !ui.has("Chat 2") }
         ui.longClick("Release plan")
         ui.type("Chat name", " Launch plan ")
         ui.click("Save")

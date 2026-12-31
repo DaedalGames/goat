@@ -479,6 +479,8 @@ extension GoatBotFullViewModel {
             try await renamer.renameChatTab(botID: bot.id, chatID: chatID, title: cleanTitle)
             guard captured == generation else { return false }
             guard let index = chats.firstIndex(where: { $0.id == chatID }) else { return true }
+            // Until the rename reaches the card stream, an unchanged card still carries the old title.
+            chatCardTitles[chatID] = chats[index].title
             chats[index] = GoatBotChat(id: chatID, title: cleanTitle)
             return true
         } catch {
@@ -491,7 +493,10 @@ extension GoatBotFullViewModel {
     /// The chats a person can bring back, the most recently closed first.
     public var closedChats: [GoatBotChat] {
         var seen = Set(chats.map(\.id))
-        return (recentlyClosedChats + (bot?.closedChats ?? [])).filter { seen.insert($0.id).inserted }
+        return recentlyClosedChats.filter { seen.insert($0.id).inserted } + (bot?.closedChats ?? []).compactMap { chat in
+            guard seen.insert(chat.id).inserted else { return nil }
+            return GoatBotChat(id: chat.id, title: chatCardTitles[chat.id] ?? chat.title)
+        }
     }
 
     /// Brings a closed chat back as the open one (Web BotChatTabBar onReopen).

@@ -536,12 +536,16 @@ impl Actor {
                     "merge input requires a checked target boundary",
                 );
             }
-            // Only a person's first message triggers an automatic title; merge-back is System.
+            // Bot channel threads also receive human input but keep their channel names.
             let title_candidate = accepted.from.is_human()
                 && !automatic
                 && !accepted.client_request_id.starts_with(CONTINUATION_PREFIX)
                 && (crate::thread_actions::title::never_used(&card)
-                    || crate::thread_actions::title::trivial_seed(&card));
+                    || crate::thread_actions::title::trivial_seed(&card))
+                && (card.kind != ThreadKind::Bot
+                    || (person
+                        && accepted.from == InputSource::User
+                        && crate::bot::registry::is_bot_thread(&self.host, &self.id)));
             // An agent run's send to its own thread (MCP thread.send_attachments): this actor ends
             // that run, so checking it here, before the write, is exact.
             if input

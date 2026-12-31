@@ -193,6 +193,7 @@ public final class GoatBotFullViewModel {
     var homeNestedThreads: [ThreadSummary] = []
     /// Chats closed on this phone since the roster was read, the last one first.
     var recentlyClosedChats: [GoatBotChat] = []
+    var chatCardTitles: [String: String] = [:]
     public internal(set) var isReopeningChat = false
     /// Paired machines summary shown in Bot Home Computers section.
     public internal(set) var homeMachines: [MachineSummary] = []
@@ -473,6 +474,7 @@ public final class GoatBotFullViewModel {
         botFilesSearchQuery = ""
         presentedBotFilePreview = nil
         recentlyClosedChats = []
+        chatCardTitles = [:]
         switchChat(to: target.chats.first?.id, clearRows: true)
         if !deferHomeLoad {
             reloadHome()
