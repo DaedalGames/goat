@@ -127,13 +127,8 @@ async fn assert_fenced(port: &DirectCdpTabPort, tab: &Value) {
 }
 
 async fn go(port: &DirectCdpTabPort, tab: &Value, address: &str) {
-    ok_parts(
-        send(
-            port,
-            json!({"op": "navigate", "tabRef": tab, "url": address}),
-        )
-        .await,
-    );
+    let request = json!({"op": "navigate", "tabRef": tab, "url": address});
+    ok_parts(send(port, request).await);
 }
 
 /// Observes until an element with this name shows up, and answers its ref target and its frame.
