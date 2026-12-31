@@ -23,9 +23,7 @@ use crate::chrome_bridge::framing::{read_frame_async, write_frame_async};
 use crate::chrome_bridge::tests::{connect_fake_extension, short_temp_dir};
 use crate::chrome_bridge::{MAX_CLIENT_FRAME_BYTES, MAX_HOST_FRAME_BYTES, PROTOCOL_VERSION};
 use crate::direct_cdp::transport::TransportEvent;
-use crate::screen::engines::chrome_authorizer::{
-    ChromeAction, ChromeAuthContext, ChromeExecutionAuthorizer, TestChromeAuthorizer,
-};
+use crate::screen::engines::chrome_authorizer::{NoConsent, TestChromeAuthorizer};
 use crate::screen::engines::port::{ExternalTabEngine, RoutingTabPort};
 use crate::screen::engines::routing::EngineSelection;
 use crate::screen::relay::{TabPort, TabSend};
@@ -96,7 +94,7 @@ async fn diagnose_reports_not_running_unconnected_ready_and_multiprofile_selecti
         EngineDiagnosisState::ExtensionNotConnected
     );
 
-    // A missing manifest is the same refusal: only the next step differs.
+    // A manifest that is missing is the same state as an extension that is not running.
     let unregistered =
         ChromeExtensionEngine::new("mac", Some(broker.handle()), Some(tmp.path().to_owned()));
     assert_eq!(
@@ -217,6 +215,8 @@ async fn aside_calls_and_minted_tab_ids_stay_on_their_own_profile() {
     let (router, builtin) = chrome_router(&broker);
     let (_chrome, _, chrome_key) =
         connect_fake_extension(tmp.path(), "chrome", INSTANCE_WORK, "Work", None).await;
+    let stale = pinned_profile(&[], false, Some("chrome:chrome0a1b2c3d:7"), None);
+    assert_eq!(stale, Err(ScreenTabRefusalReason::ExtensionNotConnected));
     let connected = || broker.handle().connected_profiles();
     let work = Some("work");
     assert_eq!(pinned_profile(&connected(), true, None, None), Ok(None));
@@ -232,7 +232,14 @@ async fn aside_calls_and_minted_tab_ids_stay_on_their_own_profile() {
         (false, Some(&chrome_tab), None, Ok(&chrome_key)),
         (false, Some(&aside_tab), None, Ok(&aside_key)),
         (false, Some(&aside_tab), work, Err(StaleTabMention)),
-        (false, None, None, Err(ProfileSelectionRequired)),
+        (false, None, None, Ok(&chrome_key)),
+        (false, None, Some("personal"), Ok(&aside_key)),
+        (
+            false,
+            Some(&"7".to_owned()),
+            None,
+            Err(ProfileSelectionRequired),
+        ),
     ] {
         assert_eq!(
             pinned_profile(&connected(), only_aside, tab.map(String::as_str), wanted),
@@ -256,15 +263,12 @@ async fn aside_calls_and_minted_tab_ids_stay_on_their_own_profile() {
         }
     }
 
-    struct NoConsent;
-    impl ChromeExecutionAuthorizer for NoConsent {
-        fn context(
-            &self,
-            _: &ThreadId,
-            _: Option<&str>,
-            _: ChromeAction,
-        ) -> Option<ChromeAuthContext> {
-            None
+    // The router pins a claim to the profile in the id, though the same tab number exists in Chrome.
+    tokio::select! {
+        sent = router.send(&thread, claim(&aside_tab, None), deadline) => panic!("answered without Aside: {sent:?}"),
+        frame = read_frame_async(&mut aside, MAX_HOST_FRAME_BYTES) => {
+            let frame: Value = serde_json::from_slice(&frame.expect("frame")).expect("json");
+            assert_eq!(frame["op"], "claim_user_tab");
         }
     }
     router.set_chrome_authorizer(Arc::new(NoConsent));

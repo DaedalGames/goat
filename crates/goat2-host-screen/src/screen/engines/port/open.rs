@@ -1,3 +1,4 @@
+use super::super::chrome::family::format_profile_labels;
 use super::super::chrome_authorizer::ChromeAction;
 use super::super::routing::{self, EngineSelection};
 use super::RoutingTabPort;
@@ -185,7 +186,7 @@ impl RoutingTabPort {
         else {
             return TabSend::Unavailable;
         };
-        let chrome_auth = if engine == BrowserEngine::Chrome {
+        let chrome_auth = if matches!(engine, BrowserEngine::Chrome | BrowserEngine::Aside) {
             match self.chrome_context(
                 thread,
                 profile.as_ref().map(|p| p.as_str()),
@@ -302,6 +303,35 @@ impl RoutingTabPort {
         let sent = self.settle(thread, &plan, &engine, previous, attempts, sent);
         self.bind_chrome(&sent, chrome_auth);
         sent
+    }
+
+    /// Refuses a call no single profile fits, and names the connected ones in the attempt.
+    pub(super) fn refuse_pin(
+        &self,
+        thread: &ThreadId,
+        thread_key: &ScreenRelayThreadKey,
+        engine: &BrowserEngine,
+        reason: ScreenTabRefusalReason,
+    ) -> TabSend {
+        let sent = refused(reason.clone());
+        let broker = self
+            .external(&BrowserEngine::Chrome)
+            .and_then(|chrome| chrome.chrome_bridge_broker());
+        let (Some(broker), ScreenTabRefusalReason::ProfileSelectionRequired) = (broker, reason)
+        else {
+            return sent;
+        };
+        let attempts = vec![EngineAttempt {
+            engine: engine.clone(),
+            ok: false,
+            reason: Some(format!(
+                "profile selection required: connected profiles are {}",
+                format_profile_labels(&broker.connected_profiles())
+            )),
+        }];
+        let plan = requested_plan(engine, false);
+        let previous = self.previous_engine(thread_key);
+        self.settle(thread, &plan, engine, previous, attempts, sent)
     }
 
     fn settle(

@@ -103,7 +103,9 @@ impl ChromeExtensionEngine {
     }
 }
 
-fn format_profile_labels(profiles: &[ConnectedProfileInfo]) -> String {
+pub(in crate::screen::engines) fn format_profile_labels(
+    profiles: &[ConnectedProfileInfo],
+) -> String {
     profiles
         .iter()
         .map(|p| p.profile_label.as_str())
@@ -112,7 +114,8 @@ fn format_profile_labels(profiles: &[ConnectedProfileInfo]) -> String {
 }
 
 /// The key of the one connected profile a call means. `aside` accepts only Aside, `wanted` is a profile key or label,
-/// and a `chrome:<profile>:<tab>` id accepts only the profile it was minted for. None when no Aside is connected.
+/// and a `chrome:<profile>:<tab>` id accepts only the profile it was minted for. A Chrome call that names neither
+/// leaves Aside out. None when the call goes on without a pin: no Aside for `aside`, or nothing connected to open in.
 pub(in crate::screen::engines) fn pinned_profile(
     connected: &[ConnectedProfileInfo],
     aside: bool,
@@ -121,10 +124,17 @@ pub(in crate::screen::engines) fn pinned_profile(
 ) -> Result<Option<String>, ScreenTabRefusalReason> {
     let mut fit: Vec<&ConnectedProfileInfo> = connected
         .iter()
-        .filter(|p| !aside || p.browser_family == ASIDE_FAMILY)
+        .filter(|p| match p.browser_family == ASIDE_FAMILY {
+            true => aside || wanted.is_some() || tab_id.is_some(),
+            false => !aside,
+        })
         .collect();
     if fit.is_empty() {
-        return Ok(None);
+        return if aside || (connected.is_empty() && tab_id.is_none()) {
+            Ok(None)
+        } else {
+            Err(ScreenTabRefusalReason::ExtensionNotConnected)
+        };
     }
     if let Some(wanted) = wanted.map(str::trim).filter(|w| !w.is_empty()) {
         if fit.iter().any(|p| p.profile_key == wanted) {
@@ -138,7 +148,7 @@ pub(in crate::screen::engines) fn pinned_profile(
     }
     if let Some(raw) = tab_id
         .map(str::trim)
-        .filter(|id| id.matches(':').count() == 2)
+        .filter(|id| id.matches(':').count() > 1)
         && let Some(number) = parse_external_tab_id(raw)
     {
         fit.retain(|p| format_tab_id(&p.profile_key, number) == raw);

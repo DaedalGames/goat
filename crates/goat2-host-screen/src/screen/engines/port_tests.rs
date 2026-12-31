@@ -2,7 +2,7 @@
 //! rule, lazy readiness checks, recorded fallbacks and per-tab affinity.
 
 use super::*;
-use crate::screen::engines::chrome_authorizer::TestChromeAuthorizer;
+use crate::screen::engines::chrome_authorizer::{NoConsent, TestChromeAuthorizer};
 use goat2_contracts::screen_relay::{
     ScreenRelayTabId, ScreenRelayUrl, ScreenRelayValue, ScreenTabRef,
 };
@@ -142,6 +142,9 @@ impl ExternalTabEngine for FakeExternal {
             state,
             checked_at: "2026-12-09T00:00:00Z".into(),
         }
+    }
+    fn tab_profile(&self, tab_id: &str) -> Option<String> {
+        Some(tab_id.split_once('@')?.1.to_owned())
     }
     async fn send(
         &self,
@@ -714,6 +717,10 @@ async fn only_an_engine_that_could_not_serve_falls_through() {
         (refused(ScreenTabRefusalReason::Disconnected), true),
         (refused(ScreenTabRefusalReason::TabLimit), true),
         (refused(ScreenTabRefusalReason::ExtensionNotConnected), true),
+        (
+            refused(ScreenTabRefusalReason::ProfileSelectionRequired),
+            true,
+        ),
         (TabSend::NotSent, true),
         (TabSend::Unavailable, true),
     ];
@@ -802,6 +809,41 @@ async fn a_merged_listing_leaves_out_the_persons_other_tabs() {
     );
 }
 
+/// Each connected profile is asked for its own tabs, so a second profile does not empty the listing.
+#[tokio::test]
+async fn a_merged_listing_asks_every_profile_the_thread_has_tabs_in() {
+    let next = AtomicUsize::new(0);
+    let ego = FakeExternal::new(
+        BrowserEngine::Ego,
+        EngineDiagnosisState::Ready,
+        Box::new(move |request| match request {
+            ScreenTabRequest::Open { .. } => {
+                let id = ["1@work", "2@home"][next.fetch_add(1, Ordering::SeqCst)];
+                opened(&key(THREAD), id)
+            }
+            ScreenTabRequest::ListEngineTabs {
+                profile: Some(p), ..
+            } => listing(
+                json!([{"tabId": if p.as_str() == "work" { "1@work" } else { "2@home" }, "title": p.as_str()}]),
+            ),
+            _ => refused(ScreenTabRefusalReason::ProfileSelectionRequired),
+        }),
+    );
+    let (port, _) = routing_port(EngineSelection::Auto, vec![ego]);
+    for _ in 0..2 {
+        port.send(&thread(), open("https://example.com/"), soon())
+            .await;
+    }
+    let listed = port
+        .send(&thread(), ScreenTabRequest::ListTabs {}, soon())
+        .await;
+    let titles: Vec<_> = listed_tabs(&listed)
+        .iter()
+        .map(|t| t["title"].clone())
+        .collect();
+    assert_eq!(titles, ["home", "work"]);
+}
+
 /// GOAT browser serves its own claims; it is not reached through an extension. The choice names the backend.
 #[tokio::test]
 async fn a_builtin_claim_goes_to_goat_browser_and_reports_its_backend() {
@@ -851,6 +893,22 @@ async fn a_named_aside_open_falls_back_to_its_cli() {
         &port.send(&thread(), named(Some("Work")), soon()).await
     ));
     assert!(aside.ops().is_empty() && builtin.ops().is_empty());
-    assert!(is_ok(&port.send(&thread(), named(None), soon()).await));
-    assert_eq!(aside.ops(), ["open"]);
+    let sent = port.send(&thread(), named(None), soon()).await;
+    let TabSend::Answered(ScreenTabOutcome::Ok {
+        tab_ref: Some(tab_ref),
+        ..
+    }) = sent
+    else {
+        panic!("not opened: {sent:?}");
+    };
+    let status = ScreenTabRequest::Status { tab_ref };
+    assert!(is_ok(&port.send(&thread(), status.clone(), soon()).await));
+    // A later run of the thread without consent cannot use the tab it finds open.
+    port.set_chrome_authorizer(Arc::new(NoConsent));
+    let refused = port.send(&thread(), status, soon()).await;
+    assert!(
+        format!("{refused:?}").contains("chrome_access_refused"),
+        "{refused:?}"
+    );
+    assert_eq!(aside.ops(), ["open", "status"]);
 }

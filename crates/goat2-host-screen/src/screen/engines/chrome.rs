@@ -675,7 +675,7 @@ fn format_tab_id(profile_key: &str, external_tab_id: i64) -> String {
     let short: String = profile_key
         .chars()
         .filter(|c| c.is_ascii_alphanumeric())
-        .take(12)
+        .take(14)
         .collect();
     if short.is_empty() {
         format!("chrome:{external_tab_id}")
