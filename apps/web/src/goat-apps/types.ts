@@ -194,8 +194,8 @@ export interface AppOpenRender {
   readonly versionId: string;
   readonly contentSha256: string;
   readonly frameGeneration: number;
-  /** The app as the host had it when it opened the page. */
-  readonly app: InstalledGoatApp;
+  /** The app as the host had it when it opened the page. A host whose apps have no revision does not say it. */
+  readonly app?: InstalledGoatApp | undefined;
   readonly bridgeHandle?: string | undefined;
   readonly capabilities: {
     readonly storage?: boolean | undefined;
@@ -220,8 +220,10 @@ export interface AppStorageEventsBatch {
 /** What a page of the app may reach for as long as it is loaded: the network at all, and the addresses there. */
 export const reachOf = ({ manifest, permissions: { network } }: InstalledGoatApp) => network ? ["network", ...(manifest.network?.allowlist ?? []).toSorted()] : [];
 
-/** Whether an app lost something since `loaded` that its page may reach. Only loading the page again takes it away there. */
-export const hasLostReach = (loaded: InstalledGoatApp, now: InstalledGoatApp) => reachOf(loaded).some((address) => !reachOf(now).includes(address));
+/** Whether an app lost something since `loaded` that its page may reach. Only loading the page again takes it away there. An older
+ * host does not say what it opened the page with. The page can reach more than this window knows, so any difference counts. */
+export const hasLostReach = (loaded: InstalledGoatApp, now: InstalledGoatApp) =>
+  now.revision === undefined ? String(reachOf(loaded)) !== String(reachOf(now)) : reachOf(loaded).some((address) => !reachOf(now).includes(address));
 
 export const PINNED_SHA_PATTERN = /^[0-9a-f]{40}$/i;
 

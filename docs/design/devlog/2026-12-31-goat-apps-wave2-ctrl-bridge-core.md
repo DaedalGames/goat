@@ -140,8 +140,8 @@ Since 2027-01-01 it also has `revision`. Every change of any app takes the next 
 carries the one of its last change. The answers of `list` and `uninstall` carry the newest one, and `open` answers with
 `app` as it was when the page was opened. A window shows an answer about an app only when it knows of no later change, so
 the order in which answers arrive does not matter. An older host sends no number, and its answers count as they come.
-It does not name the rights of an opened page either, so the window then asks for them with `get`. The policy of a page
-holds the addresses its window was told by `open`, also when the app changes before the page is fetched.
+It does not name the rights of an opened page either, so there any change of the addresses loads the page again. The policy
+of a page holds the addresses its window was told by `open`, also when the app changes before the page is fetched.
 
 ## For authors of a bridge
 

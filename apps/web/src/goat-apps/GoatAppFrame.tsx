@@ -205,8 +205,10 @@ function useAppRender(props: AppPageProps) {
       generation.current = res.value.frameGeneration;
       // This window may not have heard yet of the rights that the page was opened with. It has to know them to tell when
       // the page has to go.
-      props.onOpened(res.value.app);
-      goatAppsStore.show(res.value.app);
+      if (res.value.app) {
+        props.onOpened(res.value.app);
+        goatAppsStore.show(res.value.app);
+      }
       setOpenRender(res.value);
     });
     return () => {
@@ -246,9 +248,9 @@ function useAppRender(props: AppPageProps) {
         const { bridgeHandle, frameGeneration, versionId, capabilities, app: installed } = again.value;
         // Meanwhile the page can have gone, and the window can show the apps of another host.
         const isOpen = iframe.isConnected && owner === goatAppsStore.generation;
-        if (isOpen) goatAppsStore.show(installed);
+        if (isOpen) void (installed ? goatAppsStore.show(installed) : goatAppsStore.refresh());
         // The page on screen has to be the same app with the same rights. Any other opens as a new page.
-        const same = pageKey(installed) === pageKey(app) && versionId === openRender.versionId && JSON.stringify(capabilities) === JSON.stringify(openRender.capabilities);
+        const same = pageKey(installed ?? app) === pageKey(app) && versionId === openRender.versionId && JSON.stringify(capabilities) === JSON.stringify(openRender.capabilities);
         if (!isOpen || !same || !bridgeHandle) {
           void closeGoatAppRender(appId, frameGeneration, transport);
           return null;

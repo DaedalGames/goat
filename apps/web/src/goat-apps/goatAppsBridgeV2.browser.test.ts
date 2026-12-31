@@ -426,20 +426,19 @@ it("refuses generic and over-granted panels then recovers from an app error with
   const answers = [render, { ...render, slot: "sidebar", capabilities: {} },
     { ...render, slot: "sidebar", capabilities: { ...render.capabilities, tools: true } }];
   let documents = 0;
-  let changes: Partial<InstalledGoatApp> = { permissions: { ...panel.permissions, network: true } };
+  let changes: Partial<InstalledGoatApp> = { revision: 1, permissions: { ...panel.permissions, network: true } };
   const themes: unknown[] = [];
   const onMessage = (e: MessageEvent) => { if (e.data?.themeSeen) themes.push(e.data.themeSeen); };
   window.addEventListener("message", onMessage);
   try {
     setAppsHttpTransportForTest({ base: location.origin, token: null, fetcher: async (url) => {
       if (String(url).endsWith("/list")) return Response.json({ apps: [{ ...panel, ...changes }, { ...app, sidebarPinned: true, sidebarItems: [row] }] });
-      if (String(url).endsWith("/open")) return Response.json(answers.shift() ?? { ...render, slot: "sidebar" });
+      if (String(url).endsWith("/open")) return Response.json({ app: { ...panel, ...changes }, ...(answers.shift() ?? { ...render, slot: "sidebar" }) });
       if (String(url).endsWith("index.html")) return new Response(++documents === 1
         ? "<script>throw new Error('isolated panel failure')</script>"
         : "<script>new MutationObserver(()=>{parent.postMessage({themeSeen:document.documentElement.style.getPropertyValue('--fg-primary')},'*')}).observe(document.documentElement,{attributes:true})</script>",
         { headers: { "Content-Type": "text/html" } });
-      // An older host says only here with which rights it opened the panel.
-      return Response.json({ app: { ...panel, ...changes } });
+      return Response.json({});
     } });
     await goatAppsStore.refresh();
     root.render(createElement(SidebarApps, { threadId: "side" }));
@@ -457,10 +456,10 @@ it("refuses generic and over-granted panels then recovers from an app error with
     expect(frame?.getAttribute("sandbox")).toBe("allow-scripts");
     expect(frame?.clientHeight).toBe(240);
     // What a loaded page may reach stays with it, so a panel that lost the network goes at once. A new address can wait.
-    changes = { ...changes, manifest: { ...panel.manifest, network: { allowlist: ["https://a.test"] } } };
+    changes = { ...changes, revision: 2, manifest: { ...panel.manifest, network: { allowlist: ["https://a.test"] } } };
     await goatAppsStore.refresh();
     expect(frame?.isConnected).toBe(true);
-    changes = {};
+    changes = { revision: 3 };
     await goatAppsStore.refresh();
     await vi.waitFor(() => expect([frame?.isConnected, documents]).toEqual([false, 3]));
   } finally {
@@ -581,11 +580,11 @@ it("keeps an open page when someone else changes its app, until the person loads
   let isOlderHost = false;
   let installed: InstalledGoatApp = { ...app, revision };
   /** What the host has after the next change of the app. */
-  const becomes = (next: InstalledGoatApp) => { installed = { ...next, revision: ++revision }; };
+  const becomes = (next: InstalledGoatApp) => { installed = { ...next, revision: ++revision, ...(isOlderHost && { revision: undefined }) }; };
   let held: Promise<void> | undefined;
   try {
     setAppsHttpTransportForTest({ base: location.origin, token: null, fetcher: async (url, init) => {
-      if (String(url).endsWith("/list")) return Response.json({ apps: isListed ? [installed] : [], revision });
+      if (String(url).endsWith("/list")) return Response.json({ apps: isListed ? [installed] : [], ...(!isOlderHost && { revision }) });
       if (/\/(pin_rail|set_permissions|install_local|update_sha|remix_local)$/.test(String(url))) {
         const answer = Response.json({ app: installed, remix: { active: false } });
         await held;
@@ -595,8 +594,7 @@ it("keeps an open page when someone else changes its app, until the person loads
       if (String(url).endsWith("index.html")) return new Response(
         `<textarea></textarea><script>goat.sidebar.setItems([{id:'row',title:'${installed.bundleId}'}]);
         onmessage=()=>parent.postMessage({marker:'typed',data:document.querySelector('textarea').value},'*');</script>`, { headers: { "Content-Type": "text/html" } });
-      if (String(url).endsWith("/get")) return Response.json({ app: installed });
-      return Response.json({ ...render, frameGeneration: ++generation, app: isOlderHost ? undefined : installed });
+      return Response.json({ ...render, frameGeneration: ++generation, ...(!isOlderHost && { app: installed }) });
     } });
     await goatAppsStore.refresh();
     root.render(createElement(Fragment, null, createElement(SidebarPin, { app }),
@@ -676,27 +674,35 @@ it("keeps an open page when someone else changes its app, until the person loads
     expect([await typed(), button(notice).isConnected]).toEqual(["nor this", true]);
     ask.mockRestore();
     // An address that someone else added waits for the person, whichever button loads the page again, and also when this
-    // window has not heard of it. One that was taken away counts at once, and so does the network. An older host does not
-    // say with the page what it may reach.
+    // window has not heard of it. One that was taken away counts at once, and so does the network.
     const reach = (network: boolean, ...allowlist: string[]) => ({ ...installed, manifest: { ...app.manifest, network: { allowlist } }, permissions: { ...app.permissions, network } });
     await change(reach(true));
     (await vi.waitFor(() => button(notice))).click();
     await next();
-    for (const [again, isKnown, isOlder] of [[notice, true, false], [reload, true, false], [reload, false, false], [reload, false, true]] as const) {
-      isOlderHost = isOlder;
+    for (const [again, isKnown] of [[notice, true], [reload, true], [reload, false]] as const) {
       becomes(reach(true, "https://a.test"));
       if (isKnown) await goatAppsStore.refresh().then(() => vi.waitFor(() => button(notice)));
       expect(open.isConnected).toBe(true);
       button(again).click();
       await next();
       expect(goatAppsStore.getSnapshot().installed[0]?.revision).toBe(revision);
-      if (isKnown || isOlder) await change(reach(true));
+      if (isKnown) await change(reach(true));
       else {
         becomes(reach(true));
         button(again).click();
       }
       await next();
     }
+    // An older host does not say what it opened a page with. There any other address loads the page again.
+    isOlderHost = true;
+    becomes(reach(true, "https://a.test"));
+    button(reload).click();
+    await next();
+    for (const addresses of [["https://a.test"], []]) {
+      await change(reach(true, ...addresses));
+      await next();
+    }
+    isOlderHost = false;
     await change(reach(false));
     await next();
     // The host ends the page of an app that gets a server for its tools. The window has to say so, or nothing typed is saved.
