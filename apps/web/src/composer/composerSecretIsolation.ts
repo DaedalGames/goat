@@ -276,8 +276,8 @@ function privateKeyEnds(text: string): (start: number, matchEnd: number) => numb
     const own = closings[closing];
     if (own && own.index < (privateKeys[next] ?? text.length)) {
       const between = text.slice(headerEnd, own.index);
-      // The rule for a whole key matched: then every piece has to be a word, because a key can be written in short groups.
-      const mentioned = isProse(between) && (matchEnd <= own.index || !/[A-Za-z][A-Z]|[0-9+/=]/.test(between));
+      // Every piece has to be a word, because a key can be written in short groups.
+      const mentioned = isProse(between) && !/[A-Za-z][A-Z]|[0-9+/=]/.test(between);
       return mentioned ? headerEnd : own.index + own[0].length;
     }
     const limit = any[nextAny] ?? text.length;

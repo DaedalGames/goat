@@ -119,6 +119,11 @@ it("leaves no line of a private key behind, whatever stands around its lines", (
   ]) expect(body.filter((line) => replaceComposerSecrets(table, findComposerSecrets(table), () => "#").includes(line.slice(0, 12))), table).toEqual([]);
   const grouped = [begin, ...body.slice(0, 2).map((line) => line.match(/.{1,8}/g)!.join(" ")), "abcdefgh ijklmnop qrstuvwx", end].join("\n");
   expect(replaceComposerSecrets(grouped, findComposerSecrets(grouped), () => "#")).toBe("#");
+  // Quoted, in a diff or with a note, only the BEGIN line matches the rule for a whole key.
+  for (const [mark, size, note] of [["> ", 4, ""], ["+", 8, ""], ["> ", 12, " | note"]] as const) {
+    const quoted = [begin, ...body.map((line) => line.match(new RegExp(".{1," + size + "}", "g"))!.join(" ") + note), "abcd efgh ijkl mnop", end].map((line) => mark + line).join("\n");
+    expect(replaceComposerSecrets(quoted, findComposerSecrets(quoted), () => "#"), mark + size).toBe(mark + "#");
+  }
   const remark = [begin, ...body.slice(0, 2), "# this is the last part", "bGFzdA", end].join("\n");
   expect(replaceComposerSecrets(remark, findComposerSecrets(remark), () => "#")).toBe("#");
   for (const between of ["Please fix the bug and add ten tests", "\uD14C\uC2A4\uD2B8\uB97C \uC5F4 \uAC1C\uB9CC \uB354 \uCD94\uAC00\uD574 \uC8FC\uC138\uC694", "\u8BF7\u4FEE\u590D\u767B\u5F55\u95EE\u9898\u5E76\u6DFB\u52A0\u6D4B\u8BD5"].flatMap((words) => [words + ".", words])) {
