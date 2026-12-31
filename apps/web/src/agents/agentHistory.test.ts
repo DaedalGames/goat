@@ -183,6 +183,23 @@ describe('detached native agent recovery', () => {
     } finally { f.dispose() }
   })
 
+  it.each([false, true])('matches approvals by the run of the item even across pages (split: %s)', async split => {
+    const f = fixture()
+    try {
+      const call = (seq: number, runId: string, id: string, subagentId = 'shared') => line(seq, at, { type: 'item.completed', runId, engineLocator: null,
+        item: item('p', runId, id, at, { type: 'subagent', origin: 'provider_native', driver: 'codex', subagentId, providerInstanceId: 'codex', childThreadId: null, prompt: 'test', result: null }) })
+      const ask = line(302, at, { type: 'request.opened', requestId: 'q', runId: 'r2', itemId: 'i2', kind: 'approval', summary: 'Review' })
+      f.transport.emit({ type: 'thread_event', subId: f.sub.subId, threadId: 'p', line: ask })
+      f.recovery.start()
+      const first = call(1, 'r0', 'i1')
+      const latest = [call(2, 'r1', 'i2'), call(3, 'r2', 'i3'), call(4, 'r2', 'i2', 'other')]
+      f.answer(f.transport.pages()[0]!, split ? latest : [first, ...latest], split)
+      await flush()
+      if (split) { f.answer(f.transport.pages()[1]!, [first], false); await flush() }
+      expect(f.store.getSnapshot().entries.filter(e => e.needsYou).map(e => e.subagentId)).toEqual(['other'])
+    } finally { f.dispose() }
+  })
+
   it.each(['before', 'after'])('ignores pages settled %s the last close even on immediate remount', async (timing) => {
     const f = fixture(); f.recovery.start()
     const request = f.transport.pages()[0]!

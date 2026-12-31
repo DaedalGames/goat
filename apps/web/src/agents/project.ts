@@ -60,9 +60,8 @@ function mergeNativeRecord(old: NativeAgentRecord | undefined, record: NativeAge
     { lastSeq: old.lastSeq, updatedAtMs: old.lastAt, isTerminal: terminal(old.status) },
     { lastSeq: record.lastSeq, updatedAtMs: record.lastAt, isTerminal: terminal(record.status) },
   )
-  if (newer) return { ...record, firstItemId: old.firstItemId || record.firstItemId }
-  if (!old.firstItemId && record.firstItemId) return { ...old, firstItemId: record.firstItemId }
-  return old
+  // Request matching and item aliases already saw both original records in their own runs.
+  return newer ? record : old
 }
 
 // A completion may carry only the ACP slug. Use the last projection for the same call within this epoch.
@@ -254,7 +253,8 @@ export function projectAgents({ state, parentThreadId, recoveredNative, snapshot
       && !!record.itemId && record.itemId === old.itemId && record.runId === old.runId && record.lastAt > old.lastAt
     if (old && !advancesCurrentRun && !reopensSameItem && (terminal(old.status) || newItem || (old.runId && record.runId && old.runId !== record.runId) || old.lastAt > record.lastAt)) continue
     aliases.add(record)
-    candidates.set(record.nativeKey, old ? { ...record, firstItemId: old.firstItemId || old.itemId, firstSeq: old.firstSeq, lastSeq: old.lastSeq, firstAt: old.firstAt } : record)
+    candidates.set(record.nativeKey, old && old.runId === record.runId
+      ? { ...record, firstSeq: old.firstSeq, lastSeq: old.lastSeq, firstAt: old.firstAt } : record)
   }
   // The host lists what runs now, also after its run ended, where the log and the running items know nothing of it.
   const current = valid && view ? currentWork(view) : []
@@ -268,7 +268,7 @@ export function projectAgents({ state, parentThreadId, recoveredNative, snapshot
       isItemOfWork(work, { id: known.itemId, runId: known.runId ?? null, driver }) ? known : undefined
     if (ending && known && !old && known.lastAt >= at) continue
     if (old && terminal(old.status) && old.lastAt >= at) continue
-    candidates.set(nativeKey, { epoch: epoch ?? '', nativeKey, itemId: work.itemId ?? old?.itemId ?? '', firstItemId: known?.firstItemId || known?.itemId, ordinal: old?.ordinal ?? null,
+    candidates.set(nativeKey, { epoch: epoch ?? '', nativeKey, itemId: work.itemId ?? old?.itemId ?? '', ordinal: old?.ordinal ?? null,
       workflow: work.workflow ?? old?.workflow, workflowParent, live: work, ending,
       ...(work.parentTaskId ? { parentTaskId: work.parentTaskId } : {}), parentItemId: old?.parentItemId ?? null,
       runId: work.runId ?? null, driver, subagentId: work.taskId, childThreadId: old?.childThreadId ?? null, status: work.status,
