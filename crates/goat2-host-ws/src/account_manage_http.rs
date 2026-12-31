@@ -385,20 +385,24 @@ pub(super) async fn handle_unbind_core(
     }
 }
 
-/// Pen took back the access of every phone and browser. This host would list its browsers there again.
-async fn remove_paired_browsers(state: &AccountHttpState) {
-    let Some(dir) = state.data_dir.clone() else {
-        return;
-    };
+/// Pen took back the access of every phone and browser. This host would list its browsers there again. A warning when
+/// that could not be saved.
+async fn remove_paired_browsers(state: &AccountHttpState) -> Option<DeleteAccountStepPayload> {
+    let dir = state.data_dir.clone()?;
     let removed = tokio::task::spawn_blocking(move || {
         crate::chrome_bridge_ws::shared_bridge(&dir)?.remove_all()
     });
-    if let Err(err) = removed
-        .await
-        .unwrap_or_else(|err| Err(std::io::Error::other(err)))
-    {
-        tracing::warn!(kind = ?err.kind(), "the paired browsers were not removed with the account");
-    }
+    let err = match removed.await {
+        Ok(Ok(())) => return None,
+        Ok(Err(err)) => err,
+        Err(err) => std::io::Error::other(err),
+    };
+    tracing::warn!(kind = ?err.kind(), "the paired browsers were not removed with the account");
+    Some(DeleteAccountStepPayload {
+        step: "remove_paired_browsers".to_owned(),
+        status: "failed".to_owned(),
+        detail: Some("Remove the paired browsers in Settings.".to_owned()),
+    })
 }
 
 /// Shared account-deletion handler (`POST /api/account/delete`).
@@ -541,7 +545,7 @@ pub(super) async fn handle_delete_core(
         .get("completed")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let partial_warnings: Vec<DeleteAccountStepPayload> = steps
+    let mut partial_warnings: Vec<DeleteAccountStepPayload> = steps
         .iter()
         .filter(|s| s.status == "failed")
         .cloned()
@@ -592,7 +596,7 @@ pub(super) async fn handle_delete_core(
 
     if !post_status.authenticated && remote_ok {
         clear_host_account_caches(state);
-        remove_paired_browsers(state).await;
+        partial_warnings.extend(remove_paired_browsers(state).await);
         return json_response(
             StatusCode::OK,
             AccountDeleteResponsePayload {

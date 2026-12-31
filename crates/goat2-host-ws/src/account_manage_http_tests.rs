@@ -160,7 +160,9 @@ async fn delete_partial_remote_failure_returns_502_pending_then_retry_succeeds_a
         "enabled": true, "hostKey": key,
         "browsers": [{ "id": "b", "extensionId": "e", "noisePub": key, "instanceId": "i", "pairedAtMs": 1 }],
     });
-    let settings = tmp.path().join("chrome-bridge").join("ws.json");
+    let folder = tmp.path().join("chrome-bridge");
+    goat2_host_screen::chrome_bridge::ipc::ensure_secure_run_dir(&folder).unwrap();
+    let settings = folder.join("ws.json");
     goat2_host_kit::durable_fs::write_json_atomic_private(&settings, &paired, false).unwrap();
     let bridge = crate::chrome_bridge_ws::shared_bridge(tmp.path()).unwrap();
 
