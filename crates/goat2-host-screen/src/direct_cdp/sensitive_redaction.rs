@@ -231,6 +231,8 @@ pub(crate) fn redact_cross_frame_fragments(
         Text,
         Name,
         FieldValue,
+        Selected(usize),
+        Option(usize),
     }
 
     // Collect normalized non-empty textual fragments across all frames/elements.
@@ -254,16 +256,34 @@ pub(crate) fn redact_cross_frame_fragments(
                 segments.push((idx, FieldSlot::FieldValue, norm));
             }
         }
+        for (key, slot) in [
+            ("selected", FieldSlot::Selected as fn(usize) -> FieldSlot),
+            ("options", FieldSlot::Option),
+        ] {
+            let labels = el["field"][key].as_array();
+            for (at, label) in labels.into_iter().flatten().enumerate() {
+                let label = label.as_str().or(label["label"].as_str()).unwrap_or("");
+                let norm = normalize_for_secret_match(label).trim().to_owned();
+                if !norm.is_empty() {
+                    segments.push((idx, slot(at), norm));
+                }
+            }
+        }
     }
     if segments.is_empty() {
         return false;
     }
 
     let mut flagged: HashSet<(usize, FieldSlot)> = HashSet::new();
-    for sep in ["", " "] {
+    let is_label = |slot: &FieldSlot| matches!(slot, FieldSlot::Selected(_) | FieldSlot::Option(_));
+    // The labels of a list stand between the texts around it, which can hold the two halves of a secret.
+    for (sep, labels) in [("", true), (" ", true), ("", false), (" ", false)] {
+        let segments = segments
+            .iter()
+            .filter(|(_, slot, _)| labels || !is_label(slot));
         let mut joined = String::new();
-        let mut ranges: Vec<(usize, usize, usize, FieldSlot)> = Vec::with_capacity(segments.len());
-        for (seg_i, (elem_idx, slot, text)) in segments.iter().enumerate() {
+        let mut ranges: Vec<(usize, usize, usize, FieldSlot)> = Vec::new();
+        for (seg_i, (elem_idx, slot, text)) in segments.enumerate() {
             if seg_i > 0 && !sep.is_empty() {
                 joined.push_str(sep);
             }
@@ -304,6 +324,8 @@ pub(crate) fn redact_cross_frame_fragments(
                         field.insert("value".to_owned(), Value::String(replacement.to_owned()));
                     }
                 }
+                FieldSlot::Selected(at) => el["field"]["selected"][at] = replacement.into(),
+                FieldSlot::Option(at) => el["field"]["options"][at]["label"] = replacement.into(),
             }
         }
     }

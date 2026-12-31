@@ -167,6 +167,10 @@ impl ObserveLimits {
                     for label in labels.into_iter().flatten() {
                         clip(label, limits.max_name_chars);
                     }
+                    let options = field.get_mut("options").and_then(Value::as_array_mut);
+                    for option in options.into_iter().flatten() {
+                        clip(&mut option["label"], MAX_OPTION_CHARS);
+                    }
                 }
                 whole += usize::from(!spent.get());
             }
@@ -229,6 +233,8 @@ fn clamp(s: String, limit: usize, remaining: &mut usize, cut: &mut bool) -> Stri
     }
 }
 
+const MAX_OPTIONS: usize = 50;
+const MAX_OPTION_CHARS: usize = 100;
 const STATES: &str = "active checked mixed disabled expanded collapsed pressed selected focused pointer \
     occluded offscreen readonly required invalid modal";
 const KINDS: &str = "text password email number tel url search date textarea contenteditable select checkbox \
@@ -442,6 +448,21 @@ pub(crate) fn finalize_observation(
                     })
                     .collect();
                 field.insert("selected".into(), json!(labels));
+            }
+            if let Some(options) = f.get("options").and_then(Value::as_array) {
+                let options = options.iter().take(MAX_OPTIONS).filter_map(|option| {
+                    let label = clean(option["label"].as_str()?, redactor, false);
+                    let label = clamp(label, MAX_OPTION_CHARS, &mut budget, &mut truncated);
+                    let mut listed = json!({"index": option["index"].as_u64()?, "label": label});
+                    if option["disabled"] == true {
+                        listed["disabled"] = json!(true);
+                    }
+                    Some(listed)
+                });
+                field.insert("options".into(), options.collect());
+                if let Some(more) = f.get("moreOptions").and_then(Value::as_u64) {
+                    field.insert("moreOptions".into(), json!(more));
+                }
             }
             v["field"] = Value::Object(field);
         }

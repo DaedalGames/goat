@@ -210,6 +210,8 @@ fn filled_is_left_out_where_the_row_already_says_it() {
         [{"role": "radio", "name": "Red", "field": {"kind": "radio", "filled": true}}, "radio \"Red\""],
         [{"role": "combobox", "name": "Size", "field": {"kind": "select", "filled": true, "selected": ["Large"]}},
             "combobox \"Size\" selected=\"Large\""],
+        [{"role": "combobox", "field": {"options": [{"index": 1, "label": "a\"b"}, {"index": 3, "label": "c", "disabled": true}], "moreOptions": 4}},
+            "combobox options=[1 \"a\\\"b\", 3 \"c\" (disabled), +4 more]"],
         [{"role": "slider", "name": "Volume", "field": {"kind": "range", "filled": true, "value": "4"}},
             "slider \"Volume\" value=\"4\""],
         [{"role": "button", "name": "Upload", "field": {"kind": "file", "filled": true}},

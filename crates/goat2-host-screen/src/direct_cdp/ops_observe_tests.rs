@@ -458,6 +458,28 @@ async fn a_field_is_one_element_whatever_it_holds() {
     assert_eq!(country["selected"], json!(["Spain"]));
 }
 
+/// A list says what can be chosen, by the place selecting by index counts in, and never a secret it is split over.
+#[tokio::test]
+async fn a_select_lists_its_options_by_their_index() {
+    let body = r#"<input type=password value=zebrafish><select aria-label=Color><option hidden>None</option><option>Red</option>
+<optgroup label=x disabled><option>Blue</option></optgroup><option>zebra</option><option>fish</option></select><select aria-label=Long id=l></select>
+<b>zebra</b><select><option>One</option></select><b>fish</b><select aria-label=password><option>zq1</option></select>
+<script>for (let i = 0; i < 80; i++) l.add(new Option("n" + i, i, false, i === 70))</script>"#;
+    let Some(seen) = seen(body).await else {
+        return;
+    };
+    let color = &named(&seen, "Color")["field"];
+    let masked = "[REDACTED]";
+    let listed = json!([{"index": 1, "label": "Red"}, {"index": 2, "label": "Blue", "disabled": true},
+        {"index": 3, "label": masked}, {"index": 4, "label": masked}]);
+    assert_eq!(color["options"], listed);
+    let long = &named(&seen, "Long")["field"];
+    let options = long["options"].as_array().unwrap();
+    assert_eq!((options.len(), &long["moreOptions"]), (50, &json!(30)));
+    assert_eq!(options[49], json!({"index": 70, "label": "n70"}));
+    assert_absent(&seen, "zebra|fish|zq1");
+}
+
 /// What a page draws as dots is dots in an observation and in a read, outside of fields too.
 #[tokio::test]
 async fn text_drawn_as_dots_is_never_read() {
@@ -474,7 +496,10 @@ c.attachShadow({mode:"closed"}).innerHTML="<p style='-webkit-text-security:circl
     page.port.shutdown().await;
     for said in [&seen, &read] {
         assert!(!said.contains("zq7"), "{said}");
-        assert!(said.contains("Pin") && said.contains("Shown") && said.contains('•'), "{said}");
+        assert!(
+            said.contains("Pin") && said.contains("Shown") && said.contains('•'),
+            "{said}"
+        );
     }
 }
 
