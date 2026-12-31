@@ -39,22 +39,33 @@ const VALID_EXT_ORIGIN: &str = "chrome-extension://abcdefghijklmnopabcdefghijklm
 const VALID_INSTANCE_A: &str = "0123456789abcdef0123456789abcdef";
 const VALID_INSTANCE_B: &str = "fedcba9876543210fedcba9876543210";
 
+/// Unix socket paths must stay under macOS's 104 bytes, so the folder is directly in /tmp there.
 pub(crate) fn short_temp_dir() -> tempfile::TempDir {
-    // Keep Unix socket paths comfortably under macOS's 104-byte sun_path limit.
-    #[cfg(unix)]
-    {
-        tempfile::Builder::new()
-            .prefix("g2cb-")
-            .tempdir_in("/tmp")
-            .expect("create short tempdir")
-    }
-    #[cfg(not(unix))]
-    {
-        tempfile::Builder::new()
-            .prefix("g2cb-")
-            .tempdir()
-            .expect("create tempdir")
-    }
+    let root = if cfg!(unix) {
+        "/tmp".into()
+    } else {
+        std::env::temp_dir()
+    };
+    tempfile::Builder::new()
+        .prefix("g2cb-")
+        .tempdir_in(root)
+        .expect("create short tempdir")
+}
+
+pub(crate) async fn send_json(stream: &mut super::ipc::IpcStream, frame: &impl serde::Serialize) {
+    let bytes = serde_json::to_vec(frame).expect("serialize frame");
+    write_frame_async(stream, &bytes, MAX_CLIENT_FRAME_BYTES)
+        .await
+        .expect("write frame");
+}
+
+pub(crate) async fn read_json<T: serde::de::DeserializeOwned>(
+    stream: &mut (impl tokio::io::AsyncRead + Unpin),
+) -> T {
+    let bytes = read_frame_async(stream, MAX_HOST_FRAME_BYTES)
+        .await
+        .expect("read frame");
+    serde_json::from_slice(&bytes).expect("parse frame")
 }
 
 #[test]
@@ -443,20 +454,8 @@ async fn send_hello(
     let mut stream = connect_ipc(data_dir).await.expect("connect ipc");
 
     let preamble = ShimAuthPreamble::build(bridge_secret, VALID_EXT_ORIGIN).expect("shim preamble");
-    write_frame_async(
-        &mut stream,
-        &serde_json::to_vec(&preamble).expect("ser preamble"),
-        MAX_PRE_AUTH_FRAME_BYTES,
-    )
-    .await
-    .expect("write preamble");
-    write_frame_async(
-        &mut stream,
-        &serde_json::to_vec(hello).expect("ser hello"),
-        MAX_PRE_AUTH_FRAME_BYTES,
-    )
-    .await
-    .expect("write hello");
+    send_json(&mut stream, &preamble).await;
+    send_json(&mut stream, hello).await;
     stream
 }
 
@@ -478,11 +477,7 @@ pub(crate) async fn connect_fake_extension(
     let client_nonce = &hello.client_nonce;
     let mut stream = send_hello(data_dir, &bridge_secret, &hello).await;
 
-    let challenge_raw = read_frame_async(&mut stream, MAX_PRE_AUTH_FRAME_BYTES)
-        .await
-        .expect("read challenge");
-    let challenge: super::auth::AuthChallengeFrame =
-        serde_json::from_slice(&challenge_raw).expect("parse challenge");
+    let challenge: super::auth::AuthChallengeFrame = read_json(&mut stream).await;
 
     let pair_secret = match (&challenge.bootstrap_pair_key, existing_pair_key) {
         (Some(b64), _) => BridgeSecret::from_base64url(b64).expect("decode bootstrap key"),
@@ -499,18 +494,9 @@ pub(crate) async fn connect_fake_extension(
         super::broker::now_unix_ms(),
     )
     .expect("build response");
-    write_frame_async(
-        &mut stream,
-        &serde_json::to_vec(&response).expect("ser response"),
-        MAX_PRE_AUTH_FRAME_BYTES,
-    )
-    .await
-    .expect("write response");
+    send_json(&mut stream, &response).await;
 
-    let ok_raw = read_frame_async(&mut stream, MAX_PRE_AUTH_FRAME_BYTES)
-        .await
-        .expect("read auth.ok");
-    let ok: super::auth::AuthOkFrame = serde_json::from_slice(&ok_raw).expect("parse auth.ok");
+    let ok: super::auth::AuthOkFrame = read_json(&mut stream).await;
     assert!(verify_server_auth_ok(
         &pair_secret,
         VALID_EXT_ID,
@@ -871,21 +857,14 @@ async fn review_r1_regressions_unverified_bootstrap_not_persisted_and_token_remo
             ..extension_hello()
         };
         let mut s = send_hello(tmp.path(), &bridge_secret, &bad_hello).await;
-        let err_raw = read_frame_async(&mut s, MAX_PRE_AUTH_FRAME_BYTES)
-            .await
-            .expect("read auth.error");
-        let err_val: Value = serde_json::from_slice(&err_raw).expect("parse auth.error");
+        let err_val: Value = read_json(&mut s).await;
         assert_eq!(err_val["code"], "invalid_extension_id");
     }
 
     // Attempt 2: valid hello, receive bootstrap_pair_key, then disconnect BEFORE auth.response.
     {
         let mut s = send_hello(tmp.path(), &bridge_secret, &extension_hello()).await;
-        let challenge_raw = read_frame_async(&mut s, MAX_PRE_AUTH_FRAME_BYTES)
-            .await
-            .expect("read challenge");
-        let challenge: super::auth::AuthChallengeFrame =
-            serde_json::from_slice(&challenge_raw).expect("parse challenge");
+        let challenge: super::auth::AuthChallengeFrame = read_json(&mut s).await;
         assert!(challenge.bootstrap_pair_key.is_some());
         // Drop connection without replying; key must NOT be persisted.
     }
@@ -936,10 +915,7 @@ async fn review_r1_regression_cancel_safe_concurrent_chunked_traffic() {
         let mut reassembler = ChunkReassembler::new();
         let mut handled = 0usize;
         while handled < 3 {
-            let raw = read_frame_async(&mut ext_read, MAX_HOST_FRAME_BYTES)
-                .await
-                .expect("ext read frame");
-            let val: Value = serde_json::from_slice(&raw).expect("ext parse json");
+            let val: Value = read_json(&mut ext_read).await;
             let msg = if val["t"] == "chunk" {
                 let chunk: ChunkFrame = serde_json::from_value(val).expect("chunk");
                 match reassembler.feed(chunk, 1_000).expect("feed") {

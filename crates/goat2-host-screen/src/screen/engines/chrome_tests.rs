@@ -20,7 +20,7 @@ use super::{ChromeExtensionEngine, format_tab_id, forward_delivery, parse_extern
 use crate::chrome_bridge::broker::{ChromeBridgeBroker, ChromeBridgeEvent};
 use crate::chrome_bridge::event_bus::BridgeDelivery;
 use crate::chrome_bridge::framing::{read_frame_async, write_frame_async};
-use crate::chrome_bridge::tests::{connect_fake_extension, short_temp_dir};
+use crate::chrome_bridge::tests::{connect_fake_extension, read_json, send_json, short_temp_dir};
 use crate::chrome_bridge::{MAX_CLIENT_FRAME_BYTES, MAX_HOST_FRAME_BYTES, PROTOCOL_VERSION};
 use crate::direct_cdp::transport::TransportEvent;
 use crate::screen::engines::chrome_authorizer::{NoConsent, TestChromeAuthorizer};
@@ -257,19 +257,13 @@ async fn aside_calls_and_minted_tab_ids_stay_on_their_own_profile() {
     let deadline = Instant::now() + Duration::from_secs(10);
     tokio::select! {
         sent = router.send(&thread, open.clone(), deadline) => panic!("answered without Aside: {sent:?}"),
-        frame = read_frame_async(&mut aside, MAX_HOST_FRAME_BYTES) => {
-            let frame: Value = serde_json::from_slice(&frame.expect("frame")).expect("json");
-            assert_eq!(frame["op"], "open_tab");
-        }
+        frame = read_json::<Value>(&mut aside) => assert_eq!(frame["op"], "open_tab"),
     }
 
     // The router pins a claim to the profile in the id, though the same tab number exists in Chrome.
     tokio::select! {
         sent = router.send(&thread, claim(&aside_tab, None), deadline) => panic!("answered without Aside: {sent:?}"),
-        frame = read_frame_async(&mut aside, MAX_HOST_FRAME_BYTES) => {
-            let frame: Value = serde_json::from_slice(&frame.expect("frame")).expect("json");
-            assert_eq!(frame["op"], "claim_user_tab");
-        }
+        frame = read_json::<Value>(&mut aside) => assert_eq!(frame["op"], "claim_user_tab"),
     }
     router.set_chrome_authorizer(Arc::new(NoConsent));
     let refused = router.send(&thread, open, deadline).await;
@@ -413,13 +407,7 @@ async fn chrome_engine_open_list_claim_turn_ended_and_disconnect_pinning() {
                                 "result": {}
                             }),
                         };
-                        write_frame_async(
-                            &mut stream,
-                            &serde_json::to_vec(&res).expect("ser res"),
-                            MAX_CLIENT_FRAME_BYTES,
-                        )
-                        .await
-                        .expect("write res");
+                        send_json(&mut stream, &res).await;
                     }
                 }
             }
@@ -672,13 +660,7 @@ async fn review_r1_p1_1_policy_syncs_blocks_claim_without_url_and_detaches_user_
                         }
                         _ => json!({ "v": PROTOCOL_VERSION, "t": "lifecycle.res", "reqId": req_id, "ok": true, "result": {} }),
                     };
-                    write_frame_async(
-                        &mut stream,
-                        &serde_json::to_vec(&res).expect("ser res"),
-                        MAX_CLIENT_FRAME_BYTES,
-                    )
-                    .await
-                    .expect("write res");
+                    send_json(&mut stream, &res).await;
                 }
             }
         }
