@@ -18,6 +18,8 @@ The candidate passed the focused clipboard, picker and pause run (25 tests), cha
 
 NOT RUN: packaged desktop, a live host, native mobile, release and deployment. The UI probes use web components with isolated data and a test clipboard for image success. Accessibility checks inspect live regions without a physical screen reader.
 
+At `69b27c700ed53a927a9d4718f622ab371ba46506`, the expanded unit and browser runs passed 57 and 17 tests. The nine catalogs and repository ratchets passed. Light and Dark captures showed the local check, deadline or chip with spoken feedback. The hidden, different-thread and failed-thumbnail probes kept their toasts. Inspection of the live region exposed a Korean particle placeholder for both PR reference kinds. The final copy uses the correct particle for link and number and the same polite ending for image success. Failure strings remain unchanged.
+
 ## Call inventory
 
 Paths are relative to `apps/web/src` at `fdf5020d277546f37dc11bd88f3a2c9fbf56e843`. Numbers identify the original call order.
