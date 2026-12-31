@@ -144,6 +144,13 @@ internal class Beta25TestScreen(content: @Composable () -> Unit) {
 
     fun isEnabled(label: String) = control(label).config.getOrNull(SemanticsProperties.Disabled) == null
 
+    /** Two taps before the screen is drawn again. */
+    fun doubleClick(label: String) {
+        val tap = control(label).config[SemanticsActions.OnClick].action!!
+        repeat(2) { tap.invoke() }
+        settle()
+    }
+
     fun click(label: String) {
         check(isEnabled(label)) { "$label is off in ${texts()}" }
         control(label).config[SemanticsActions.OnClick].action!!.invoke()

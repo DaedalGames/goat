@@ -442,7 +442,9 @@ extension GoatBotFullViewModel {
     public var canOpenNewChat: Bool { bot?.chatTabsSupported == true && bot?.isConnected == true }
 
     public func newChat() async {
-        guard canOpenNewChat, let bot else { return }
+        guard canOpenNewChat, !isOpeningChat, let bot else { return }
+        isOpeningChat = true
+        defer { isOpeningChat = false }
         let captured = generation
         do {
             let chat = try await service.openChat(botID: bot.id)

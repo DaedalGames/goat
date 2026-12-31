@@ -225,6 +225,7 @@ public final class GoatBotFullViewModel {
     @ObservationIgnored let taskBox = GoatBotViewModelTaskBox()
     /// Bumped on every bot or chat switch; async work started under an older value never writes.
     var generation = 0
+    @ObservationIgnored var isOpeningChat = false
     /// Bumped on every subscribe, so events from a replaced stream are dropped.
     var streamEpoch = 0
     var resyncCount = 0
