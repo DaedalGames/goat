@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, type ReactElement } from "react";
+import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { GoogleWorkspaceMarkFinding, RequestOpened } from "@goat2/contracts-rs";
@@ -22,18 +23,23 @@ let marks: unknown[] = [];
 let calls: { path: string; body: Record<string, unknown> }[] = [];
 let close = () => {};
 let whileSaving = () => {};
+const openThread = vi.fn();
+let fingerprint: string | null = null;
 
 beforeEach(() => {
   findings = [];
   marks = [];
   calls = [];
   whileSaving = () => {};
+  openThread.mockClear();
+  fingerprint = "print-1";
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = new URL(String(input), "http://host.test").pathname;
     const reply = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
     if (path === "/api/connectors/google-workspace-marks") return reply(200, { marks });
     if (path === "/api/connectors/snapshot") {
-      const state = { policy: "commercial_or_api_confirm", providerId: "codex", providerInstanceId: "codex", planTier: "api", fingerprint: "print-1" };
+      const plan = fingerprint ? { policy: "commercial_or_api_confirm", planTier: "api" } : { policy: "personal_plan_confirm", planTier: "free" };
+      const state = { providerId: "codex", providerInstanceId: "codex", fingerprint, ...plan };
       return reply(200, { connectors: [], googleAiTransfer: state, googleAiTransferPerProvider: { codex: state } });
     }
     const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
@@ -75,10 +81,11 @@ async function show(node: ReactElement) {
     <HostProvider value={{ client, desktop: true, build: null, now: () => new Date("2026-12-28T00:00:00Z") }}><V1I18n>{node}</V1I18n></HostProvider>,
   ));
   await settle();
-  return { sent: () => fake.received.filter((frame) => frame.type === "update_settings") };
+  return { fake, client, sent: () => fake.received.filter((frame) => frame.type === "update_settings") };
 }
 const held = (context: string) => [{ requestId: "resend:r1", runId: "r1", itemId: null, kind: "resend", summary: "The engine could not start. Retry or drop?", context }] as unknown as RequestOpened[];
-const notice = (openRequests: RequestOpened[] = []) => <WorkspaceRefusal threadId="t1" machine={null} instanceId="codex" openRequests={openRequests} />;
+const engine = { modelSelection: { instanceId: "grok", model: "grok-4.7", options: [{ id: "persistenceMode", value: true }] }, runtimeMode: "approval-required" };
+const notice = (openRequests: RequestOpened[] = []) => <WorkspaceRefusal threadId="t1" machine={null} engine={engine} onOpenThread={openThread} openRequests={openRequests} />;
 
 it("leaves full access unchecked until a person turns the check on", async () => {
   const { sent } = await show(<WorkspaceTransferSection />);
@@ -146,11 +153,66 @@ it("does not go back to a model the person has left while the consent was saved"
 });
 
 it("offers no consent for an account that cannot have the data", async () => {
-  await show(notice(held("This chat holds Google Workspace data (Gmail), and Grok cannot receive it. Choose another AI account for this chat.")));
+  const { fake } = await show(notice(held("This chat holds Google Workspace data (Gmail), and Grok cannot receive it. Choose another AI account for this chat.")));
   expect(q("[data-workspace-refusal=blocked]")?.textContent).toContain("Grok");
   expect(q("[data-workspace-allow]")).toBeNull();
-  expect(q("[data-workspace-other-ai]")).not.toBeNull();
+  expect(q("[data-workspace-other-ai]")).toHaveProperty("disabled", true);
   expect(q("[data-workspace-mark-check]")).not.toBeNull();
+  await press("[data-workspace-new-chat]");
+  expect(fake.received.filter((f) => "clientRequestId" in f)).toEqual([{
+    type: "start_thread", kind: "user", reqId: expect.any(String), clientRequestId: expect.any(String),
+    modelSelection: { instanceId: "grok", model: "grok-4.7" }, runtimeMode: "approval-required",
+  }]);
+  expect(openThread).toHaveBeenCalledTimes(1);
+  expect(fake.world.threads[openThread.mock.calls[0]![0]]?.lines.map((l) => l.type)).toEqual(["thread.created"]);
+  expect(calls).toEqual([]);
+});
+
+it("keeps the current model available for a new chat when the requested account lacks an identity", async () => {
+  fingerprint = null;
+  const again = vi.fn();
+  setRefusedSwitch("t1", { refusal: { kind: "consent", connectors: ["gmail"], receiver: "Codex", instanceId: "codex" }, again });
+  const { client } = await show(notice());
+  expect(q("[data-workspace-allow]")).toBeNull();
+  expect(q("[data-workspace-refusal]")?.textContent).toContain("can’t verify this account");
+  client.close();
+  await press("[data-workspace-new-chat]");
+  expect(q("[data-workspace-refusal]")?.textContent).toContain("Not connected");
+  expect(openThread).not.toHaveBeenCalled();
+  expect(again).not.toHaveBeenCalled();
+  expect(calls).toEqual([]);
+});
+
+it("opens an empty chat for a legacy hold without inventing consent or dropping the message", async () => {
+  await show(notice(held("Allow Google Workspace data for this AI account in Settings > Connectors, then try again.")));
+  expect(q("[data-workspace-allow]")).toBeNull();
+  await press("[data-workspace-new-chat]");
+  expect(openThread).toHaveBeenCalledTimes(1);
+  expect(calls).toEqual([]);
+});
+
+it("starts once and does not navigate after the refusal is gone", async () => {
+  setRefusedSwitch("t1", { refusal: { kind: "blocked", connectors: ["gmail"], receiver: "Cursor", instanceId: "cursor" }, again: vi.fn() });
+  const { fake } = await show(notice());
+  const button = q("[data-workspace-new-chat]")!;
+  await act(async () => {
+    button.click();
+    button.click();
+    flushSync(() => setRefusedSwitch("t1", null));
+  });
+  await settle();
+  expect(fake.received.filter((f) => f.type === "start_thread")).toHaveLength(1);
+  expect(openThread).not.toHaveBeenCalled();
+});
+
+it("does not default an unknown access mode to full access or open a local recovery for remote data", async () => {
+  const context = held("This AI account cannot receive Google Workspace data. Choose another provider for this chat.");
+  await show(<>
+    <WorkspaceRefusal threadId="t1" machine={null} engine={{ ...engine, runtimeMode: "future" }} onOpenThread={openThread} openRequests={context} />
+    <WorkspaceRefusal threadId="t2" machine={{ nodeId: "remote", name: "Other" }} engine={engine} onOpenThread={openThread} openRequests={context} />
+  </>);
+  expect(document.querySelectorAll("[data-workspace-new-chat]")).toHaveLength(1);
+  expect(q("[data-workspace-new-chat]")).toHaveProperty("disabled", true);
 });
 
 it("says nothing about an engine that really failed", async () => {
