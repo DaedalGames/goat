@@ -1758,7 +1758,7 @@ fn tab_semantic_locators_survive_screenshot_and_cap_and_preserve_w1a_and_hardeni
           return {
             frozen, count, firstText,
             allOk: [c1, cFiltered, f1, t1, p1, capClick, ...pasted].every((done) => done.ok),
-            cut: [t1.matches, typeof t1.fieldNote, 'matches' in f1, noField, misnamed], todoCount, todoText,
+            cut: [t1.matches, typeof t1.fieldNote, 'matches' in f1, noField, misnamed], todo: [todoCount, todoText],
             refusedOk: refused.ok === false && refused.verdict === 'refused' && refused.refusalCode === 'target_obscured',
             optIns: [threwOnOptIn, smuggleRefused, badOptRefused],
           };
@@ -1833,8 +1833,7 @@ fn tab_semantic_locators_survive_screenshot_and_cap_and_preserve_w1a_and_hardeni
             "firstText": "Add to cart",
             "allOk": true,
             "cut": [false, "string", false, "invalid_argument", "invalid_argument"],
-            "todoCount": 1,
-            "todoText": "Buy milk",
+            "todo": [1, "Buy milk"],
             "refusedOk": true,
             "optIns": [true, true, true],
         })
