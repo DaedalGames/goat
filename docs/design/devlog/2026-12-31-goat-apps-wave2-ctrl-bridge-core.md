@@ -156,18 +156,19 @@ The plan was audited three times by a reviewer who did not write it (3 P1, then 
 | Branch | Owner | Scope | Tip |
 |---|---|---|---|
 | `feat/goat-apps-wave2-ctrl-bridge-core` | Wave 2-Core | this entry | the last commit, in integration |
+| `feat/goat-apps-core-merged` | Wave 2-Core | this entry with integration `9548df53f29` and `goat2` `0bcbb62fd15` | the last commit, for the integration lane |
 
 ## Verification Proofs
 
-On macOS with `TMPDIR=/tmp/ga-w2`, at the commit that adds this section. The integration lane runs clippy and the full suites
-on Linux.
+On macOS with `TMPDIR=/tmp/ga-w2`, at `4698b1336fc` unless the row says otherwise. The integration lane runs clippy and the
+full suites on Linux.
 
 | Command | Result |
 |---|---|
-| `cargo test --locked -p goat2-host --test goat_apps` | 7 passed |
+| `cargo test --locked -p goat2-host --test goat_apps` | 7 passed. After it the file was split, which moves code only. NOT RUN yet at that commit |
 | `cargo test --locked -p goat2-host-cua --lib` | 834 passed, 6 ignored |
 | `cargo test --locked -p goat2-host-mcp-dispatch --lib`, the tests of this change | still running at this commit |
-| `node scripts/check-ratchets.ts` | fails on one point: `goat2-host/tests/goat_apps.rs` has grown past 1,000 lines. The next commit splits it |
+| `node scripts/check-ratchets.ts`, on `feat/goat-apps-core-merged` after the split | no ceiling exceeded |
 | `cargo metadata ... \| python3 scripts/check-layers.py`, `python3 scripts/check-frontend-layers.py` | 0 violations |
 | `node scripts/mcp-catalog-codegen.ts --check` | in sync |
 | `node scripts/check-secret-access.ts` | 60 rows match |
