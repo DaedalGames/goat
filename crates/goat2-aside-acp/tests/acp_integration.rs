@@ -10,9 +10,8 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use goat2_aside_acp::config::AsideAcpConfig;
 use serde_json::{Value, json};
-use support::{TestClient, cli_config, serve};
+use support::{TestClient, serve_remote};
 use tokio::sync::{Mutex, Notify};
 
 #[derive(Default)]
@@ -712,11 +711,6 @@ async fn client_for_app(
     dir: &std::path::Path,
     app: Router,
 ) -> (TestClient, tokio::task::JoinHandle<()>) {
-    let (api_url, srv) = serve(app).await;
-    let client = TestClient::start(AsideAcpConfig {
-        api_token: Some("test-rc-token".to_owned()),
-        api_url,
-        ..cli_config(dir, "nonexistent-aside-cli".into())
-    });
-    (client, srv)
+    let (config, srv) = serve_remote(dir, app).await;
+    (TestClient::start(config), srv)
 }

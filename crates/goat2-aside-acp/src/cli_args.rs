@@ -161,41 +161,10 @@ fn code(chars: &mut std::str::Chars<'_>, digits: usize) -> Option<char> {
 /// The fields with long texts cut. None when another value is as long.
 pub(crate) fn bounded(fields: Map<String, Value>) -> Option<Map<String, Value>> {
     let bounded = fields.into_iter().map(|(key, value)| match value {
-        Value::String(text) if key == "command" => {
-            Some((key, Value::String(BoundedText::arguments(&text))))
-        }
-        Value::String(text) => {
-            let text = BoundedText::arguments(&without_data(&text));
-            Some((key, Value::String(text)))
-        }
+        Value::String(text) => Some((key, Value::String(BoundedText::arguments(&text)))),
         value => (value.to_string().len() <= MAX_ARGUMENT_BYTES).then_some((key, value)),
     });
     bounded.collect()
-}
-
-/// The text with the long data of each data URL replaced by its size.
-pub(crate) fn without_data(text: &str) -> String {
-    const START: &str = ";base64,";
-    let mut parts = text.split(START);
-    let mut short = parts.next().unwrap_or_default().to_owned();
-    for part in parts {
-        let is_data = |c: char| c.is_ascii_alphanumeric() || matches!(c, '+' | '/');
-        let end = part.find(|c| !is_data(c)).unwrap_or(part.len());
-        // Only the type stands between "data:" and the data.
-        let head = &short[short.ceil_char_boundary(short.len().saturating_sub(128))..];
-        let is_type = |c: char| c.is_ascii_alphanumeric() || "/+-.;=".contains(c);
-        let is_url = head
-            .rsplit_once("data:")
-            .is_some_and(|(_, kind)| kind.chars().all(is_type));
-        short += START;
-        if end < 64 || !is_url {
-            short += part;
-            continue;
-        }
-        short += &format!("... ({} bytes)", end * 3 / 4);
-        short += part[end..].trim_start_matches('=');
-    }
-    short
 }
 
 /// What the row of a call is called: the title the agent gave it, else the name of the tool. A command shows itself.

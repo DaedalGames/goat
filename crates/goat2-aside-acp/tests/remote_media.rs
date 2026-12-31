@@ -9,10 +9,9 @@ use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, State};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use goat2_aside_acp::config::AsideAcpConfig;
 use goat2_engine_api::tool_media::image_block;
 use serde_json::{Value, json};
-use support::{TestClient, cli_config, serve};
+use support::{TestClient, serve_remote};
 use tokio::sync::{Mutex, Notify};
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\nfirst";
@@ -110,13 +109,9 @@ impl Run {
                 ),
             )
             .with_state(Arc::clone(&host));
-        let (api_url, server) = serve(app).await;
         let dir = tempfile::tempdir().expect("tempdir");
-        let mut client = TestClient::start(AsideAcpConfig {
-            api_token: Some("test-rc-token".to_owned()),
-            api_url,
-            ..cli_config(dir.path(), "nonexistent-aside-cli".into())
-        });
+        let (config, server) = serve_remote(dir.path(), app).await;
+        let mut client = TestClient::start(config);
         let session = client.new_session().await;
         Self {
             client,

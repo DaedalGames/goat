@@ -522,14 +522,10 @@ impl StderrLineParser {
             call.name.clone(),
             fields.clone().unwrap_or_default(),
         );
-        let printed = match call.name.as_str() {
-            "bash" => call.args.trim().to_owned(),
-            _ => cli_args::without_data(call.args.trim()),
-        };
         CliStreamEvent::ToolStart {
             id,
             name: call.name,
-            args_preview: BoundedText::arguments(&printed),
+            args_preview: BoundedText::arguments(call.args.trim()),
             fields,
         }
     }
@@ -869,16 +865,10 @@ mod tests {
                 (Some(title), name)
             );
         }
-        let url = format!("'data:image/png;base64,{}=='", "A".repeat(66));
-        let short = "'data:image/png;base64,... (49 bytes)'";
-        assert_eq!(cli_args::without_data(&url), short);
-        let other = url.replace("data:", "see ");
-        assert_eq!(cli_args::without_data(&other), other);
-        // A command is never shortened or lost.
+        // A command is never lost.
         for (args, command) in [
-            (format!("command: {url}"), url.trim_matches('\'')),
-            ("command: 'ls', n: NaN".into(), "command: 'ls', n: NaN"),
-            ("cmd: 'ls'".into(), "cmd: 'ls'"),
+            ("command: 'ls', n: NaN", "command: 'ls', n: NaN"),
+            ("cmd: 'ls'", "cmd: 'ls'"),
         ] {
             let events = feed(&format!("\nbash({args}) [t_4]\n"));
             let update = crate::cli::cli_event_to_acp_update(&events[0]).expect("update");
@@ -886,52 +876,24 @@ mod tests {
         }
         // Only the CLI's own words about this very file make a change of it.
         let long = "x\\n".repeat(9_000);
-        for (call, result, new) in [
-            (
-                "write_file(file_path: '/a', content: 'x')",
-                "Successfully wrote '/a'",
-                json!("x"),
-            ),
-            (
-                "write_file(file_path: '/a', content: 'x')",
-                "Successfully wrote '/b'",
-                json!(null),
-            ),
-            (
-                "write_file(file_path: '/a', content: 'x')",
-                "EACCES: permission denied, open '/a'",
-                json!(null),
-            ),
-            (
-                "write_file(file_path: '/a', content: 'x', tool: 'y')",
-                "Successfully wrote '/a'",
-                json!(null),
-            ),
-            (
-                &format!("write_file(file_path: '/a', content: '{long}')"),
-                "Successfully wrote '/a'",
-                json!(null),
-            ),
-            (
-                "edit_file(path: '/a', edits: [ { oldText: 'o', newText: 'n' } ])",
-                "Successfully replaced 1 block(s) in /a.",
-                json!("n"),
-            ),
-            (
-                "edit_file(path: '/a', edits: [ { oldText: 'o', newText: 'n' } ])",
-                "Error: edits[0].old_string not found",
-                json!(null),
-            ),
-            (
-                "edit_file(path: '/a', edits: [], appendText: 'z')",
-                "Successfully appended to /a.",
-                json!("z"),
-            ),
+        for row in [
+            "write_file(file_path: '/a', content: 'x') | Successfully wrote '/a' | x",
+            "write_file(file_path: '/a', content: 'x') | Successfully wrote '/b' |",
+            "write_file(file_path: '/a', content: 'x') | EACCES: permission denied, open '/a' |",
+            "write_file(file_path: '/a', content: 'x', tool: 'y') | Successfully wrote '/a' |",
+            &format!("write_file(file_path: '/a', content: '{long}') | Successfully wrote '/a' |"),
+            "edit_file(path: '/a', edits: [ { oldText: 'o', newText: 'n' } ]) | Successfully replaced 1 block(s) in /a. | n",
+            "edit_file(path: '/a', edits: [ { oldText: 'o', newText: 'n' } ]) | Error: edits[0].old_string not found |",
+            "edit_file(path: '/a', edits: [], appendText: 'z') | Successfully appended to /a. | z",
         ] {
+            let [call, result, new] = row.split('|').map(str::trim).collect::<Vec<_>>()[..] else {
+                panic!("{row}")
+            };
             let events = feed(&format!("\n{call} [t_5]\n\n > {result}\n"));
             let update = crate::cli::cli_event_to_acp_update(&events[1]).expect("update");
-            assert_eq!(update["content"][0]["newText"], new, "{result}");
-            assert_eq!(update["kind"] == "edit", !new.is_null(), "{result}");
+            let changed = update["content"][0]["newText"].as_str();
+            assert_eq!(changed.unwrap_or_default(), new, "{result}");
+            assert_eq!(update["kind"] == "edit", !new.is_empty(), "{result}");
         }
         assert_eq!(events.len(), 2);
 

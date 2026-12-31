@@ -21,7 +21,7 @@ use goat2_aside_acp::remote::{
 use serde_json::{Value, json};
 #[cfg(unix)]
 use support::write_cli;
-use support::{cli_config, serve};
+use support::{cli_config, serve, serve_remote};
 use tokio::sync::Mutex;
 
 #[cfg(unix)]
@@ -138,13 +138,8 @@ async fn folder_grants_list_and_revoke_over_allowlisted_trpc_and_reject_traversa
             ),
         )
         .with_state(Arc::clone(&calls));
-    let (api_url, server) = serve(app).await;
     let dir = tempfile::tempdir().expect("tempdir");
-    let cfg = AsideAcpConfig {
-        api_token: Some("opaque_secret_tok_987654".to_owned()),
-        api_url,
-        ..cli_config(dir.path(), "nonexistent-aside".into())
-    };
+    let (cfg, server) = serve_remote(dir.path(), app).await;
 
     let client = RemoteControlClient::from_config(&cfg).expect("client");
     let (grants, omitted) = client
@@ -219,13 +214,8 @@ async fn folder_grants_fails_closed_on_unknown_shape_and_false_revoke_reply() {
             },
         ),
     );
-    let (api_url, server) = serve(app).await;
     let dir = tempfile::tempdir().expect("tempdir");
-    let cfg = AsideAcpConfig {
-        api_token: Some("opaque_secret_tok_112233".to_owned()),
-        api_url,
-        ..cli_config(dir.path(), "nonexistent-aside".into())
-    };
+    let (cfg, server) = serve_remote(dir.path(), app).await;
     let client = RemoteControlClient::from_config(&cfg).expect("client");
     assert!(
         client.list_folder_grants("host-1").await.is_err(),

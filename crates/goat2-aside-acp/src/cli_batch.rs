@@ -3,11 +3,9 @@
 //!
 //! No output is lost. What has no certain owner is shown in a row of its own.
 
-use std::time::SystemTime;
-
 use serde_json::{Map, Value, json};
 
-use crate::cli::{CliStreamEvent, ResultImages};
+use crate::cli::CliStreamEvent;
 
 /// Most bytes kept of one tool's arguments, and of its output. Aside itself ends an output near 16,000 characters,
 /// which can take four bytes each.
@@ -19,13 +17,10 @@ const MAX_APART_BYTES: usize = 256 * 1024;
 const MAX_APART_PIECES: usize = 1024;
 const MAX_APART_NAMES: usize = 8;
 
-const READ_IMAGE: &str = "Read image file [";
-pub(crate) const DISPLAYED: &str = "Displayed image saved to: ";
-
 /// The start of texts that only one of Aside's tools prints, and that tool.
 const SIGNATURES: &[(&str, &str)] = &[
-    (READ_IMAGE, "read_file"),
-    (DISPLAYED, "repl"),
+    ("Read image file [", "read_file"),
+    ("Displayed image saved to: ", "repl"),
     ("Successfully wrote '", "write_file"),
     ("Successfully replaced ", "edit_file"),
     ("Successfully appended to ", "edit_file"),
@@ -46,27 +41,10 @@ struct Call {
     id: String,
     name: String,
     fields: Map<String, Value>,
-    started: SystemTime,
     ended: bool,
 }
 
 impl Call {
-    fn images(&self, output: &str) -> ResultImages {
-        if self.name == "repl" {
-            let saved = output
-                .lines()
-                .filter_map(|line| line.strip_prefix(DISPLAYED));
-            let paths = saved.filter_map(|line| Some(line.rsplit_once(" [")?.0.to_owned()));
-            return ResultImages::Displayed(paths.collect());
-        }
-        if self.name == "read_file" && output.starts_with(READ_IMAGE) {
-            let path = self.text("path").to_owned();
-            return ResultImages::Read(path, self.started);
-        }
-        self.change(output)
-            .map_or(ResultImages::None, ResultImages::Changed)
-    }
-
     fn text(&self, field: &str) -> &str {
         let text = self.fields.get(field).and_then(Value::as_str);
         text.unwrap_or_default()
@@ -116,17 +94,6 @@ impl Call {
         };
         (is_done && !path.is_empty())
             .then(|| json!({ "type": "diff", "path": path, "oldText": old, "newText": new }))
-    }
-
-    /// The CLI prints "[image image/png 0 bytes]" for an image it leaves out, which reads like a broken one.
-    fn shown(&self, output: &str) -> String {
-        let line = |line: &str| match line.strip_suffix(" 0 bytes]") {
-            Some(image) if self.name != "bash" && image.starts_with("[image image/") => {
-                format!("{image}]")
-            }
-            _ => line.to_owned(),
-        };
-        output.split('\n').map(line).collect::<Vec<_>>().join("\n")
     }
 }
 
@@ -212,7 +179,6 @@ impl Batch {
             id,
             name,
             fields,
-            started: SystemTime::now(),
             ended: false,
         });
     }
@@ -290,8 +256,8 @@ impl Batch {
             let output = text.shown();
             CliStreamEvent::ToolResult {
                 id: call.id.clone(),
-                output: call.shown(&output),
-                images: call.images(&output),
+                change: call.change(&output),
+                output,
             }
         });
         Some(shown.collect())
@@ -354,6 +320,6 @@ fn result(id: &str, output: String) -> CliStreamEvent {
     CliStreamEvent::ToolResult {
         id: id.to_owned(),
         output,
-        images: ResultImages::None,
+        change: None,
     }
 }

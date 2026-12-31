@@ -90,9 +90,8 @@ permission. Remote Control needs a plan, a sign-in and a relay, and stays as it 
 NOT RUN: Windows, a newer CLI.
 
 ## Labels and GOAT calls (second change)
-1. Arguments become real fields, such as `command`, `path` and `query`. Text that does not parse stays raw, and the raw text of a
-   `bash` call is its command, so that a command is always shown. A command is never shortened. In other fields the data of
-   a data URL is replaced by its size.
+1. Arguments become real fields, such as `command`, `path` and `query`. Text that does not parse stays raw, and the raw
+   text of a `bash` call is its command, so that a command is always shown.
 2. Aside picks the arguments and titles of its calls, and its settings name its MCP servers. The host, the store and the
    clients read the name and the input of a finished row again to see whose call it is. So the row itself holds nothing
    to read that from (`items/plain_call.rs`): a fixed list of Aside's own tools keeps their names, any other name gets
@@ -117,31 +116,7 @@ answer was short or GOAT refused its `goatTurn`. A failed call has no mark of it
 Verification: a recorded turn replayed through throwaway hosts before and after, with its code mode call run on that
 host. Before: "Ran bash", ".get", "Mcp__goat2__goat_run". After: the commands and "Ran code mode, 2 calls (docs.search)".
 
-## Images (third change)
-1. A `display()` in the REPL: the result names a file `repl-display-<random>.<ext>` in the `.internal` folder of the
-   session. GOAT opens just that file, and only when the result surely belongs to a `repl` call, the file lies directly in
-   the folder of this turn's session, is new or changed in this turn, a regular file with one link, reached without
-   following a link, and an image by its bytes. The folder is never listed, as it also holds saved command output.
-2. A file read as an image: the row is named as a read, and GOAT shows the file under its existing rules for files of the
-   workspace. Not when the file changed since the call started. No new folder became readable.
-3. The session folder is named by the id or by a date, "_" and the id. More than one match counts as none.
-
-Both only when Aside runs on this machine. Reading a file does not need Aside's data folder. Beside a shown image the text
-that only says there is one is left out, and of a displayed one the file name stays. Without the image the text stays.
-
-Not shown: images of MCP tools, since the CLI prints only `[image image/png 0 bytes]` for them. Such a line reads
-`[image image/png]` now, so that it does not look like a broken image. HEIC files. Images of a result in doubt. On Windows
-no displayed image, as there is no open relative to a folder.
-
-Verification: one real turn on a throwaway host, with a file read as an image and one image from `display()`. Both were
-shown. The shorter texts beside them came after that turn and were checked with a replay.
-
-## A session that is gone (fourth change)
-A resumed turn that ends with exactly "Session not found" makes the bridge forget the session. The person reads that it no
-longer exists, and the message is not sent again by itself. The next message starts a new session, which is told what was
-said before, as after a change of the model. No other error does this.
-
-NOT RUN for the second to fourth change: Windows, Linux, `cargo test --workspace`. On macOS ten `stdio_pool` teardown
+NOT RUN for the second change: Windows, Linux, `cargo test --workspace`. On macOS ten `stdio_pool` teardown
 tests of `goat2-host-mcp` fail with and without these changes.
 
 An approval question that the client never answers keeps the bridge from ending when its input closes. This is older than

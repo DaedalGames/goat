@@ -47,6 +47,18 @@ pub async fn serve(app: axum::Router) -> (String, tokio::task::JoinHandle<()>) {
     (format!("http://{addr}"), task)
 }
 
+/// Serves a mock Remote Control API and answers the settings of a bridge that uses it.
+#[allow(dead_code)]
+pub async fn serve_remote(
+    dir: &Path,
+    app: axum::Router,
+) -> (AsideAcpConfig, tokio::task::JoinHandle<()>) {
+    let (api_url, server) = serve(app).await;
+    let mut config = cli_config(dir, "nonexistent-aside-cli".into());
+    (config.api_token, config.api_url) = (Some("test-rc-token".to_owned()), api_url);
+    (config, server)
+}
+
 pub struct TestClient {
     writer: tokio::io::DuplexStream,
     reader: tokio::io::Lines<BufReader<tokio::io::DuplexStream>>,
