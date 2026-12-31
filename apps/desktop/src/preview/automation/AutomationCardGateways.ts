@@ -13,32 +13,37 @@ import type { FlattenedDebugger } from "./OopifRouting.ts";
 const CARD_FRAME_SCRIPT = readFileSync(new URL("../../../../../packages/browser-core/src/page-scripts/card_frame.js", import.meta.url), "utf8").trim();
 /** How long a frame may take to say which parts it asks for. */
 const ASK_MS = 3_000;
-const MAX_IFRAMES = 64;
 
 type CardParts = Readonly<Partial<Record<"number" | "expiryMonth" | "expiryYear" | "cvc" | "name", string | undefined>>>;
 /** A part's key in the arguments of fill_fields.js, and its name in the answer. */
 const CARD_PARTS = [["number", "number"], ["expiryMonth", "expMonth"], ["expiryYear", "expYear"], ["cvc", "cvc"], ["name", "name"]] as const;
 const PROBE = { ...Object.fromEntries(CARD_PARTS.map(([key]) => [key, ""])), probe: true, seen: true };
 
-/** Opens a session of its own to a frame in another process. */
-type OpenFrame = (frameId: string) => Promise<DebuggerSend>;
+/** Opens a session of its own to a frame in another process. The browser knows the address without asking the frame. */
+type OpenFrame = (frameId: string) => Promise<{ readonly url: string; readonly send: DebuggerSend }>;
 export type WithFrames = <T>(work: (open: OpenFrame) => Promise<T>) => Promise<T>;
 type Allowed = <T>(send: () => Promise<T>) => Promise<T>;
 
 /** Lets work talk to frames no command is routed to. listFrames makes Chromium look for them. Each session ends with work. */
 export async function withOpenFrames<T>(debuggerOf: FlattenedDebugger, allowed: Allowed, listFrames: () => Promise<void>, work: (open: OpenFrame) => Promise<T>): Promise<T> {
-  const opened: string[] = [];
+  const opened = new Map<string, string>();
+  const onMessage = (_event: unknown, method: string, params: unknown): void => {
+    const { sessionId, targetInfo } = (params ?? {}) as { readonly sessionId?: string; readonly targetInfo?: { readonly url?: string } };
+    if (method === "Target.attachedToTarget" && sessionId) opened.set(sessionId, targetInfo?.url ?? "");
+  };
+  const ours: string[] = [];
   let listed: Promise<void> | undefined;
   try {
     return await work(async (frameId) => {
       // Chromium has no target for a frame until it looked for it once.
-      await (listed ??= allowed(listFrames));
+      await (listed ??= allowed(listFrames).then(() => void debuggerOf.on("message", onMessage)));
       const { sessionId } = (await allowed(() => debuggerOf.sendCommand("Target.attachToTarget", { targetId: frameId, flatten: true }))) as { readonly sessionId: string };
-      opened.push(sessionId);
-      return (method, params) => allowed(() => debuggerOf.sendCommand(method, params, sessionId));
+      ours.push(sessionId);
+      return { url: opened.get(sessionId) ?? "", send: (method, params) => allowed(() => debuggerOf.sendCommand(method, params, sessionId)) };
     });
   } finally {
-    for (const sessionId of opened) void debuggerOf.sendCommand("Target.detachFromTarget", { sessionId }).catch(() => undefined);
+    debuggerOf.off("message", onMessage);
+    for (const sessionId of ours) void debuggerOf.sendCommand("Target.detachFromTarget", { sessionId }).catch(() => undefined);
   }
 }
 
@@ -117,9 +122,7 @@ interface CardPage {
 async function documentOf({ top, open }: CardPage, { element, shows }: Iframe): Promise<{ readonly frameId: string; readonly url: string; readonly send: DebuggerSend }> {
   if (shows) return { ...shows, send: top.send };
   const { node } = (await top.send("DOM.describeNode", { backendNodeId: element })) as { readonly node: { readonly frameId: string } };
-  const send = await open(node.frameId);
-  const { frameTree } = (await send("Page.getFrameTree")) as { readonly frameTree: { readonly frame: { readonly url: string } } };
-  return { frameId: node.frameId, url: frameTree.frame.url, send };
+  return { frameId: node.frameId, ...(await open(node.frameId)) };
 }
 
 /** A frame that is still loading or does not answer, when the page shows it and means a gateway by it. */
@@ -136,7 +139,8 @@ async function lookAt(page: CardPage, iframe: Iframe): Promise<FoundFrame> {
   const admits = (around: readonly unknown[]) => page.origin.startsWith("https://") && (around.length === 0 ? [origin] : around).every((each) => each === page.origin);
   const target = { session: { ...page.top, send }, frameId, admits };
   const answer = await page.runFill({ tabId: page.tabId, backendNodeId: undefined, frameId, args: { ...PROBE, kind: "card", origin } }, target);
-  if (answer === "top_origin_mismatch") return "left_out";
+  // A sandboxed frame has no origin of its own.
+  if (answer === "top_origin_mismatch" || answer === "origin_mismatch") return "left_out";
   const place = await placeOf(page.top.send, iframe.holder, iframe.element);
   if (place === null) return "silent";
   if (!place.shown || place.gift) return "unused";
@@ -146,8 +150,8 @@ async function lookAt(page: CardPage, iframe: Iframe): Promise<FoundFrame> {
 
 /** The payment gateway frames of the page, or null when it is not known which there are. */
 async function cardGateways(page: CardPage): Promise<FoundFrame[] | null> {
-  const iframes = await answerOf(iframesOf(page.top.send));
-  if (iframes === null || iframes.length > MAX_IFRAMES) return null;
+  const iframes = await iframesOf(page.top.send).catch(() => null);
+  if (iframes === null) return null;
   return Promise.all(iframes.map(async (iframe) => {
     const looked = await answerOf(lookAt(page, iframe).then((found) => ({ found })));
     return looked ? looked.found : answerOf(silentGateway(page, iframe));
@@ -185,35 +189,37 @@ function sliceCard(card: CardParts, gateways: readonly CardGateway[]) {
 
 /** Whether a probe of the page found a field for the number, or why the fill ends here. */
 function asksForNumber(answer: DomFillOutcome | FillRefusal): boolean | FillRefusal {
-  if (answer === null || answer === "unknown_after_effect") return "card_form_unclear";
-  return typeof answer === "object" ? answer.filledFields.includes("number") : answer === "field_mismatch" ? false : answer;
+  if (answer === "unknown_after_effect") return "card_form_unclear";
+  if (answer === null || typeof answer === "string") return answer === "field_mismatch" ? false : answer;
+  return answer.filledFields.includes("number");
 }
 
 /** Types a card into the page and into the frames of one payment gateway. */
 export async function runCardFill(
-  deps: { readonly sessionFor: SessionLookup; readonly runFill: RunFill; readonly claimOrigin: ((origin: string) => Promise<boolean>) | undefined },
+  deps: { readonly sessionFor: SessionLookup; readonly runFill: RunFill; readonly mayType: ((gateway?: string) => Promise<boolean>) | undefined },
   input: FillInput,
   card: CardParts,
 ): Promise<DomFillOutcome | FillRefusal> {
-  const { sessionFor, runFill, claimOrigin } = deps;
+  const { sessionFor, runFill, mayType } = deps;
   const fillPage = (args: Readonly<Record<string, string | boolean | undefined>>, backendNodeId = input.backendNodeId) => runFill({ ...input, backendNodeId, args: { ...input.args, ...args } });
+  // The person may have stopped the fill while the frames were read.
+  const typeInPage = async (args: Readonly<Record<string, string | boolean | undefined>>) => (mayType && !(await mayType()) ? "stopped" : fillPage(args));
   const top = await sessionFor(input.tabId);
   if (top === null || typeof top === "string") return top;
   const topFrameId = await readTopFrameId(top.send).catch(() => null);
-  if (!top.withFrames || (input.frameId !== undefined && input.frameId !== topFrameId)) return fillPage(card);
+  if (!top.withFrames || (input.frameId !== undefined && input.frameId !== topFrameId)) return typeInPage(card);
   return top.withFrames(async (open) => {
     const found = await cardGateways({ tabId: input.tabId, top, origin: input.args.origin, runFill, open });
     if (found === null || found.includes("silent")) return "card_form_unclear";
-    if (found.every((each) => each === null)) return fillPage(card);
-    const near = asksForNumber(await answerOf(fillPage(PROBE)));
+    if (found.every((each) => each === null)) return typeInPage(card);
+    const near = asksForNumber(await fillPage(PROBE));
     if (typeof near !== "boolean") return near;
-    const anywhere = asksForNumber(await answerOf(runFill({ ...input, backendNodeId: undefined, args: { ...input.args, ...PROBE, wide: true } })));
+    const anywhere = asksForNumber(await runFill({ ...input, backendNodeId: undefined, args: { ...input.args, ...PROBE, wide: true } }));
     if (typeof anywhere !== "boolean") return anywhere;
     const chosen = chooseForm(found, near, anywhere);
-    if (chosen === "page") return fillPage({ ...card, seen: true });
+    if (chosen === "page") return typeInPage({ ...card, seen: true });
     if (typeof chosen === "string") return chosen;
-    // A script of the agent may still run on the gateway's origin.
-    if (claimOrigin && !(await claimOrigin(chosen[0]?.origin ?? ""))) return "redaction_refused";
+    if (mayType && !(await mayType(chosen[0]?.origin))) return "stopped";
     const { left, slices } = sliceCard(card, chosen);
     const typed = new Set<string>();
     if (left) {

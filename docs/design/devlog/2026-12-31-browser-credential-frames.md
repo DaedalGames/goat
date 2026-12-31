@@ -41,7 +41,7 @@ Base: c848569e7cc9d16137daf725c993d64546892985.
   the iframes in a page snapshot, opens a debugger session to each one for the length of the fill, and closes it after.
 - Right before the card is typed, Desktop checks that no agent script or route touched the gateway's origin, and fences
   that origin together with the page. The direct engine did this already.
-- A card saved without some part, such as the name, counts as complete when every part it has was typed.
+- A stop, the deadline or the loss of the tab while Desktop reads the frames ends the fill before anything is typed.
 
 ## Limits
 
@@ -60,7 +60,6 @@ Base: c848569e7cc9d16137daf725c993d64546892985.
   behave the same way today.
 - Desktop does not look for a gateway inside a frame of another site. Nothing is typed there, and the answer is that no field
   was filled. The direct engine answers top_origin_mismatch for it.
-- Desktop refuses with card_form_unclear on a page with more than 64 iframes.
 - Follow-up: the regional hosts of listed gateways and checkout.shopifycs.com are not on the list. Add one only after it was
   seen on a live checkout.
 - Desktop checks the documents around a field only when the caller names its frame. Observed references always do.

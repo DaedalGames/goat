@@ -501,7 +501,6 @@ function mapFillStatus(
   if (status === "target_gone") return refusal("params_not_allowed", "The target is no longer on the page. Observe again and pick the field again.");
   if (status === "origin_mismatch") return refusal("origin_mismatch", "The target element's frame origin does not match the secret's bound origin.");
   if (status === "top_origin_mismatch") return refusal(status, TOP_ORIGIN_MSG);
-  if (status === "redaction_refused") return refusal(status, TAINT_REFUSAL_MSG);
   if (status === "card_form_unclear") return refusal(status, "It is not clear that exactly one visible form takes this card. Nothing was filled.");
   if (status === "field_mismatch") return refusal(status, `The target element does not match ${field}.`);
   if (status === "devtools_open") return refusal("devtools_open", "DevTools holds this tab's debugger.");
@@ -708,18 +707,12 @@ export function createSecretFillActions(
         const fingerprint = `fill_card|${ref.tabId}|${target.origin}|${fillTargetKey(target)}|${hashSecret([card.number ?? "", card.expMonth ?? "", card.expYear ?? "", card.cvc ?? "", card.name ?? ""])}`;
         const reservation = ctx.ledger().reserve(requestId, fingerprint);
         if (reservation.kind !== "new") return { receipt: reservation.receipt };
-        if (relayDeadlinePassed(requestId, target.deadlineAt)) {
-          return { receipt: ctx.ledger().settle(requestId, refusal("expired", "The deadline passed before the browser acted.")) };
-        }
+        if (relayDeadlinePassed(requestId, target.deadlineAt)) return { receipt: ctx.ledger().settle(requestId, refusal("expired", "The deadline passed before the browser acted.")) };
         const rechecked = ctx.live(ref);
         if ("kind" in rechecked) return { receipt: ctx.ledger().settle(requestId, rechecked) };
         const recheckOrigin = checkLiveOrigin(rechecked.state, rechecked.tab.url, pageOrigin);
         if (recheckOrigin) return { receipt: ctx.ledger().settle(requestId, recheckOrigin) };
         const preDoc = await readDoc(ref.tabId);
-        // A cancel or the deadline can land while the document is read: check again right before filling.
-        if (relayDeadlinePassed(requestId, target.deadlineAt)) return { receipt: ctx.ledger().settle(requestId, refusal("expired", "The deadline passed before the browser acted.")) };
-        const last = ctx.live(ref);
-        if ("kind" in last) return { receipt: ctx.ledger().settle(requestId, last) };
         ctx.fence.beginFill(ref.tabId, ctx.threadKey, target.origin, secrets);
         const recordPost = async (forceFailClosed: boolean) => {
           const postDoc = await readDoc(ref.tabId).catch(() => ({ loaderId: null, historyEntryId: null }));
@@ -732,14 +725,20 @@ export function createSecretFillActions(
             secrets,
           });
         };
-        // Also the origin of the payment gateway whose frames take the card, from right before it is typed.
-        const claimOrigin = async (origin: string): Promise<boolean> => {
-          if (await ctx.fence.isOriginTainted(ref.tabId, ctx.threadKey, origin, readDoc, historyWired)) return false;
-          ctx.fence.recordFill({ runtimeTabId: ref.tabId, threadKey: ctx.threadKey, origin, ...combinePrePostDoc(preDoc, preDoc, false, historyWired), secrets });
-          return true;
+        // A cancel or the deadline can land while the page and its frames are read, so the fill asks this right before it types.
+        const stop: { why?: AutomationRefusal } = {};
+        const mayType = async (gateway?: string): Promise<boolean> => {
+          const tainted = gateway !== undefined && (await ctx.fence.isOriginTainted(ref.tabId, ctx.threadKey, gateway, readDoc, historyWired));
+          const last = ctx.live(ref);
+          if (tainted) stop.why = refusal("redaction_refused", TAINT_REFUSAL_MSG);
+          else if (relayDeadlinePassed(requestId, target.deadlineAt)) stop.why = refusal("expired", "The deadline passed before the browser acted.");
+          else if ("kind" in last) stop.why = last;
+          else if (gateway !== undefined) ctx.fence.recordFill({ runtimeTabId: ref.tabId, threadKey: ctx.threadKey, origin: gateway, ...combinePrePostDoc(preDoc, preDoc, false, historyWired), secrets });
+          return stop.why === undefined;
         };
         try {
-          const res = await fillFn(ref.tabId, target.backendNodeId, card, target.origin, target.frameId, claimOrigin);
+          const res = await fillFn(ref.tabId, target.backendNodeId, card, target.origin, target.frameId, mayType);
+          if (stop.why) return { receipt: ctx.ledger().settle(requestId, stop.why) };
           if (res === "unknown_after_effect") throw new Error("fill outcome unknown");
           if (res === null || typeof res === "string") {
             if (res === "unavailable") await recordPost(true);

@@ -159,6 +159,8 @@ describe("fill_fields.js: payment card number and security code", () => {
     expect(store.values).toEqual(["", CARD.number, "", CARD.cvc]);
     // The field a person names wins over another one the page marks as the card number.
     expect(fillForm([{ name: "cardNumber" }, { autocomplete: "cc-number" }], CARD, true).values).toEqual([CARD.number, ""]);
+    // The number alone goes into no field that does not ask for it, also when that field is named.
+    expect(fillForm([{ name: "gift" }], { kind: "card", origin: ORIGIN, number: CARD.number }, true).values).toEqual([""]);
   });
 
   it("stays fast on attributes made to be slow", () => {

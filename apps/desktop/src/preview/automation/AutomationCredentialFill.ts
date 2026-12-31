@@ -11,7 +11,7 @@ const FRAME_PROOF_SCRIPT = readFileSync(new URL("../../../../../packages/browser
 const PROVEN_FILL_SCRIPT = `function (args, target) { return ${FRAME_PROOF_SCRIPT}(args) || ${FILL_FIELDS_SCRIPT.trim()}(args, target); }`;
 
 // target_gone means nothing was typed. With unknown_after_effect the page may have received the fill.
-export type FillRefusal = "field_mismatch" | "origin_mismatch" | "top_origin_mismatch" | "card_form_unclear" | "redaction_refused" | "target_gone" | "unknown_after_effect" | "devtools_open" | "unavailable" | null;
+export type FillRefusal = "field_mismatch" | "origin_mismatch" | "top_origin_mismatch" | "card_form_unclear" | "stopped" | "target_gone" | "unknown_after_effect" | "devtools_open" | "unavailable" | null;
 
 export interface FillInput {
   readonly tabId: string;
@@ -147,10 +147,10 @@ export function createCredentialFillHelpers(sessionFor: SessionLookup) {
       card: { readonly number?: string; readonly expMonth?: string; readonly expYear?: string; readonly cvc?: string; readonly name?: string },
       origin: string,
       frameId?: string,
-      claimOrigin?: (origin: string) => Promise<boolean>,
+      mayType?: (gateway?: string) => Promise<boolean>,
     ): Promise<DomFillOutcome | FillRefusal> {
       const { number, expMonth: expiryMonth, expYear: expiryYear, cvc, name } = card;
-      return runCardFill({ sessionFor, runFill, claimOrigin }, { tabId, backendNodeId, frameId, args: { kind: "card", origin } }, { number, expiryMonth, expiryYear, cvc, name });
+      return runCardFill({ sessionFor, runFill, mayType }, { tabId, backendNodeId, frameId, args: { kind: "card", origin } }, { number, expiryMonth, expiryYear, cvc, name });
     },
   };
 }

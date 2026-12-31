@@ -699,7 +699,6 @@ pub(crate) async fn run(handle: &TabHandle, op: &str, request: &Map<String, Valu
             }
         }
     }
-    let wanted = gateways::part_count(&values);
     let gateway_fills = if op == "fill_card" && !is_child_frame {
         match gateways::take_parts(handle, &on, &mut values).await {
             Ok(fills) => fills,
@@ -762,7 +761,7 @@ pub(crate) async fn run(handle: &TabHandle, op: &str, request: &Map<String, Valu
         });
         lost_channel()
     };
-    let typing = if gateway_fills.is_empty() || gateways::part_count(&values) > 0 {
+    let typing = if gateway_fills.is_empty() || gateways::has_parts(&values) {
         type_values(&on, &values.args).await
     } else {
         Typing::Answered(json!({"delivery": "none", "filledFields": []}))
@@ -808,7 +807,7 @@ pub(crate) async fn run(handle: &TabHandle, op: &str, request: &Map<String, Valu
                 Typing::Unknown => return unknown(),
             }
         }
-        answer = gateways::joined(&answers, wanted);
+        answer = gateways::joined(&answers);
     }
     if typed_no_secret(op, &answer) {
         lift_fence();

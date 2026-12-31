@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { serveRequest } from "../../screen/ScreenRelay.ts";
 import { createAutomationPorts, runtimeTabIdFor, type AutomationTabSource } from "./AutomationPorts.ts";
-import { newAutomationEpoch, type AgentTabRef } from "./AutomationPort.ts";
+import { cancelRelayRequest, newAutomationEpoch, type AgentTabRef } from "./AutomationPort.ts";
 import { createSecretFence } from "./AutomationSecretFence.ts";
 import { readyCdpStub, state } from "./testing/automationPorts.test.harness.ts";
 
@@ -50,6 +50,8 @@ function browser(tabs: Partial<AutomationTabSource>) {
     serveRequest(port, `${epoch}.fence:${(seq += 1)}`, request as Parameters<typeof serveRequest>[2], 60_000, () => 0);
   return {
     show,
+    /** The person stops the request that is running. */
+    stop: () => cancelRelayRequest(`${epoch}.fence:${seq}`),
     open: async (url: string) => (await port.openAgentTab({ requestId: `${epoch}.fence:${(seq += 1)}`, url })) as AgentTabRef,
     fill: (tabRef: AgentTabRef, request: Record<string, unknown>) => serve({ op: "fill_login", tabRef, origin: PAGE, username: "jun", password: "pw-canary-1", ...request }),
     evaluate: async (tabRef: AgentTabRef) => {
@@ -169,15 +171,18 @@ describe("secret fence: a field in a frame of another origin", () => {
     }
   });
 
-  it("treats the origin of a payment gateway that takes the card like the page's own", async () => {
+  it("types no card after a stop or once a script ran on its gateway's origin, and fences that origin otherwise", async () => {
     const gateway = "https://js.stripe.com";
-    for (const scripted of [true, false]) {
-      using h = browser({ fillCardFields: async (_tab, _node, _card, _origin, _frame, claim) => ((await claim?.(gateway)) ? { delivery: "complete", filledFields: ["number"] } : "redaction_refused") });
+    for (const [before, reason, after] of [["script", "redaction_refused", "ok"], ["stop", "expired", "ok"], ["", "ok", "redaction_refused"]] as const) {
+      using h = browser({ fillCardFields: async (_tab, _node, _card, _origin, _frame, mayType) => {
+        if (before === "stop") h.stop();
+        return (await mayType?.(gateway)) ? { delivery: "complete", filledFields: ["number"] } : "stopped";
+      } });
       const [tab, other] = [await h.open(`${PAGE}/pay`), await h.open(`${gateway}/docs`)];
-      if (scripted) assert.equal(await h.evaluate(other), "ok");
+      if (before === "script") assert.equal(await h.evaluate(other), "ok");
       const filled = await h.fill(tab, { op: "fill_card", number: "4111111111111111" });
-      assert.equal(filled.kind === "ok" ? "ok" : filled.reason, scripted ? "redaction_refused" : "ok");
-      assert.equal(await h.evaluate(other), scripted ? "ok" : "redaction_refused");
+      assert.equal(filled.kind === "ok" ? "ok" : filled.reason, reason);
+      assert.equal(await h.evaluate(other), after, before);
     }
   });
 
