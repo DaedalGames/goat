@@ -166,9 +166,8 @@ class BotThreadRoutingLiveTest {
             }
         }
         val chat = remoteChat()
-        val snapshot = chat.loadSnapshot().shown()
-        val state = renderGoatBotUiState(GoatBotFullUiState(GoatBotLoadState.Loaded(snapshot)), 0, java.time.ZoneOffset.UTC, java.util.Locale.US)
-        val composer = buildGoatBotComposerRenderSlice(state, snapshot.botName)
+        val state = GoatBotFullUiState(GoatBotLoadState.Loaded(chat.loadSnapshot().shown()))
+        val composer = buildGoatBotComposerRenderSlice(renderGoatBotUiState(state, 0, java.time.ZoneOffset.UTC, java.util.Locale.US), "GOAT")
         assertEquals(listOf("Photo Library", "Take Photo", "Choose Files"), composer.composerMenuActions.take(3).map { it.label })
         assertTrue("Image paste is available", composer.canAttach)
         answers["create_attachment_upload_url"] = { """{"attachmentUpload":{"relativeUrl":"/api/attachments/upload/photo","attachmentId":"draft-a"}}""" }

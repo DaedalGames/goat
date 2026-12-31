@@ -195,7 +195,8 @@ class GoatBotFullViewModel(
                 val isWriting = writeMutex.isLocked
                 if (!nextSnap.isReachable) wasAwayWhileBusy = true
                 editWithPrebuilt(prebuilt) { it.withConversationOf(nextSnap, isWriting) }
-                if (wasAwayWhileBusy || (isWriting && prevSnap?.isReachable == false && nextSnap.isReachable)) catchUpOnceIdle()
+                val relayChanged = prevSnap != null && prevSnap.attachmentRelayUnavailable != nextSnap.attachmentRelayUnavailable
+                if (relayChanged || wasAwayWhileBusy || (isWriting && prevSnap?.isReachable == false && nextSnap.isReachable)) catchUpOnceIdle()
                 return
             }
             val becameRecoverable = nextSnap.isReachable && (wasAwayWhileBusy || current.loadState is GoatBotLoadState.Failed || prevSnap == null || !prevSnap.isReachable || (prevSnap.activeThreadId.isNullOrBlank() && !nextSnap.activeThreadId.isNullOrBlank()))

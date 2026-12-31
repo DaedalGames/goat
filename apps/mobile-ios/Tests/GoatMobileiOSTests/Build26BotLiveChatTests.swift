@@ -76,6 +76,7 @@ final class Build26BotLiveChatTests: XCTestCase {
         XCTAssertEqual(target.remoteMachine?.nodeID, "env-home")
         let model = host.model()
         defer { model.dismissAttachmentAlert(); model.cancelAllTasks() }
+        host.client.frames.botSettings.clearEnvironment("env-hub")
         host.emit(#"{"type":"host_status","poolOwner":{"phase":"preparing","nodeId":"env-home"}}"#)
         await host.client.waitForDrainIdle()
         model.applyParity(await host.client.goatBotParityState(botID: host.botID, chatID: "bot-chat"))
