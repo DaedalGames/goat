@@ -125,8 +125,8 @@ Limits:
   short or GOAT refused its `goatTurn`. Aside cuts an output near 16,000 characters and GOAT answers up to 32 KiB, so a long
   answer is not recognised either. The code of such a call stays visible, as for every other server.
 - The title of a `bash` call is not shown.
-- A failed call other than an edit or a search has no mark of its own, only its text. The errors of `websearch` and `webfetch`
-  were not seen. One that does not start with "Error: " or "EACCES: " is not shown in their rows.
+- A failed call other than an edit or a `websearch` has no mark of its own, only its text. The errors of `websearch` and
+  `webfetch` were not seen. One that does not start with "Error: " or "EACCES: " is not shown in their rows.
 - An append counts its own lines. Whether the file ended with a line end before is not known.
 
 Verification: a recorded turn replayed through throwaway hosts before and after, with its code mode call run on that
@@ -165,13 +165,18 @@ before the error. The review reports it for CLI 1.26.1126.1735. Whether 2.26.122
 
 ## Data texts and failed edits (fifth change)
 The row shows the data of a data URL in the arguments as its size, but never in a command. A diff is made from the full text.
-The row of an edit names the file. An edit or a search has the status "failed" when the result starts with "Error: " or
-"EACCES: ". Any other text that is not a success stays a plain finished row. A search row shows nothing but one query or
-address and the links, so a list of queries and an error get a plain row.
+The row of an edit names the file. An edit or a `websearch` has the status "failed" when the result starts with "Error: " or
+"EACCES: ". Any other text that is not a success stays a plain finished row. A `webfetch` whose text starts like that shows it
+and does not count as failed, since a page can start so. The row of a search or a fetch shows nothing but one query or address
+and the links. So a call with any other argument gets a plain row.
 
-A diff keeps empty last lines and the line end of the file. Several edits stand in one diff, and only when it counts the same
-lines as each edit alone, and when no edit joins two lines of the file. Otherwise the row shows the edits as text, without
-a number.
+A diff keeps empty last lines and the line end of the file. Several edits stand in one diff.
+
+Limits of its numbers: Aside gives only the edited pieces, not the lines around them. Two words changed in one line count as
++2 -2, and a word that becomes the word and a new line in the middle of a line counts as +1 -0. Seeing the change was worth
+more than the exact number. When a diff would surely be wrong, because an edit joins two lines of the file or one edit adds
+a line that another removes, the row shows the edits as text. Its file is then missing from the changed files of the turn. A
+file change without a diff would lose the texts, and with a diff the opened row counts the lines itself.
 
 NOT RUN for the third to fifth change: Windows, Linux, a real turn after the review.
 

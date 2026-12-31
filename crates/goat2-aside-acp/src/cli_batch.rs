@@ -66,11 +66,16 @@ impl Call {
         ResultImages::None
     }
 
-    /// Whether this is one of the errors the CLI was seen to print, for a tool whose row could hide it.
-    fn failed(&self, output: &str) -> bool {
-        let tools = ["write_file", "edit_file", "websearch", "webfetch"];
+    /// The status of a result that starts like an error of the CLI, for a tool whose own row would hide the text.
+    fn error_status(&self, output: &str) -> Option<&'static str> {
         let mut errors = ["Error: ", "EACCES: "].iter();
-        tools.contains(&self.name.as_str()) && errors.any(|error| output.starts_with(error))
+        match self.name.as_str() {
+            _ if !errors.any(|error| output.starts_with(error)) => None,
+            "write_file" | "edit_file" | "websearch" => Some("failed"),
+            // A page can start like that.
+            "webfetch" => Some("completed"),
+            _ => None,
+        }
     }
 
     /// The CLI prints "[image image/png 0 bytes]" for an image it leaves out, which reads like a broken one.
@@ -126,7 +131,8 @@ impl Call {
     }
 }
 
-/// The old and the new lines of the edits of a file. None when a diff of them would not count the lines of the file.
+/// The old and the new lines of the edits of a file. None when a diff of them would surely count wrong. Only the edited
+/// pieces are known, so for one inside a line the numbers can still be off.
 fn edited(edits: &[Value]) -> Option<(String, String)> {
     let (mut old, mut new, mut sum) = (String::new(), String::new(), (0, 0));
     for edit in edits {
@@ -321,7 +327,7 @@ impl Batch {
                 id: call.id.clone(),
                 change: call.change(&output),
                 images: call.images(&output),
-                failed: call.failed(&output),
+                error_status: call.error_status(&output),
                 output: call.shown(&output),
             }
         });
@@ -387,6 +393,6 @@ fn result(id: &str, output: String) -> CliStreamEvent {
         output,
         change: None,
         images: ResultImages::None,
-        failed: false,
+        error_status: None,
     }
 }

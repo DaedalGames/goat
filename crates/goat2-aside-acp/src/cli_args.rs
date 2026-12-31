@@ -244,14 +244,16 @@ pub(crate) fn tool_input(
         None if printed.is_empty() => json!({}),
         None => json!({ "args": printed }),
     };
-    let has =
-        |key: &str| fields.is_some_and(|fields| fields.get(key).is_some_and(Value::is_string));
+    let is_only = |key: &str| {
+        let only = fields.filter(|fields| fields.len() == 1);
+        only.is_some_and(|fields| fields.get(key).is_some_and(Value::is_string))
+    };
     // A file counts as changed only when the result says so.
     let kind = match name {
         "bash" => "execute",
         // These rows show nothing but this one text.
-        "websearch" if has("query") => "search",
-        "webfetch" if has("url") => "fetch",
+        "websearch" if is_only("query") => "search",
+        "webfetch" if is_only("url") => "fetch",
         _ => "other",
     };
     (kind, input)

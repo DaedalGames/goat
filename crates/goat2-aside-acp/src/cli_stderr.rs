@@ -862,7 +862,8 @@ mod tests {
                 &format!("edit_file(path: '/{}/a.txt/', edits: [])", "w".repeat(130)),
                 "Edit a.txt",
             ),
-            ("websearch(queries: [ 'a' ])", "websearch"),
+            ("websearch(query: 'a', queries: [ 'b' ])", "websearch"),
+            ("webfetch(url: 'a', prompt: 'b')", "webfetch"),
         ] {
             let events = feed(&format!("\n{call} [t_3]\n"));
             let update = crate::cli::cli_event_to_acp_update(&events[0]).expect("update");
@@ -871,7 +872,7 @@ mod tests {
                 (update["title"].as_str(), update["name"].as_str()),
                 (Some(title), name)
             );
-            assert_ne!(update["kind"], "search");
+            assert!(update["kind"] != "search" && update["kind"] != "fetch");
         }
         let url = format!("'data:image/png;base64,{}=='", "A".repeat(66));
         let short = "'data:image/png;base64,... (49 bytes)'";
@@ -906,6 +907,7 @@ mod tests {
             "edit_file(path: '/a', edits: [ { oldText: 'a', newText: 'b' }, { oldText: 'b', newText: 'a' } ]) | Successfully replaced 2 block(s) in /a. |",
             "edit_file(path: '/a', edits: [ { oldText: 'a\\n', newText: 'b' } ]) | Successfully replaced 1 block(s) in /a. |",
             "websearch(query: 'a') | Error: no network |",
+            "webfetch(url: 'a') | Error: a page about errors |",
             "edit_file(path: '/a', edits: [ { oldText: 'o', newText: 'n' } ]) | Error: edits[0].old_string not found |",
             "edit_file(path: '/a', edits: [], appendText: 'z') | Successfully appended to /a. | z",
         ] {
@@ -918,7 +920,8 @@ mod tests {
             assert_eq!(changed.unwrap_or_default(), new, "{result}");
             assert_eq!(update["kind"] == "edit", !new.is_empty(), "{result}");
             let is_error = result.starts_with('E');
-            assert_eq!(update["status"] == "failed", is_error, "{result}");
+            let has_failed = is_error && !call.starts_with("webfetch");
+            assert_eq!(update["status"] == "failed", has_failed, "{result}");
             assert_eq!(update["kind"] == "other", is_error, "{result}");
         }
         assert_eq!(events.len(), 2);

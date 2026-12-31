@@ -67,8 +67,8 @@ pub enum CliStreamEvent {
         /// The change of a file that the CLI says this call made, as an ACP diff.
         change: Option<Value>,
         images: ResultImages,
-        /// The CLI printed an error in place of a change or of what was looked for.
-        failed: bool,
+        /// The text starts like an error, so the row must show it. How the call ended.
+        error_status: Option<&'static str>,
     },
     ErrorLine(String),
 }
@@ -802,7 +802,10 @@ pub fn cli_event_to_acp_update(event: &CliStreamEvent) -> Option<Value> {
             "content": [diff]
         })),
         CliStreamEvent::ToolResult {
-            id, output, failed, ..
+            id,
+            output,
+            error_status,
+            ..
         } => {
             let mut update = json!({
                 "sessionUpdate": "tool_call_update",
@@ -814,9 +817,8 @@ pub fn cli_event_to_acp_update(event: &CliStreamEvent) -> Option<Value> {
                     json!([{ "type": "content", "content": { "type": "text", "text": output } }])
                 }
             });
-            if *failed {
-                update["status"] = json!("failed");
-                // The row of a search would not show the error.
+            if let Some(status) = error_status {
+                update["status"] = json!(status);
                 update["kind"] = json!("other");
             }
             Some(update)
