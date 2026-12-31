@@ -116,30 +116,42 @@
     return INPUT_KINDS.indexOf(type) >= 0 ? type : "other";
   }
   var MAX_OPTIONS = 50;
-  // The options a person can see, by their place in el.options, which selecting by index counts in too. A chosen one past
-  // the limit takes the last place.
-  function listedOptions(el) {
-    var shown = Array.from(el.options, function (option, index) {
-      var group = parentElementOf(option);
-      var grouped = group && tagOf(group) === "OPTGROUP";
-      var hidden = [option].concat(grouped ? [group] : []).some(function (part) {
-        return !isDisplayed(part, frame.win.getComputedStyle(part));
-      });
-      if (hidden) return null;
-      var listed = { index: index, label: (option.label || option.textContent || "").trim().slice(0, 1000) };
-      if (option.disabled || (grouped && group.disabled)) listed.disabled = true;
-      return listed;
-    }).filter(Boolean);
-    var listed = shown.slice(0, MAX_OPTIONS);
-    var chosen = shown.find(function (option) { return el.options[option.index].selected; });
-    if (chosen && listed.indexOf(chosen) < 0) listed[MAX_OPTIONS - 1] = chosen;
-    return { options: listed, more: shown.length - listed.length };
+  // An option as it is listed, by its place in el.options, which selecting by index counts in too, or null when hidden.
+  function listedOption(option, index) {
+    var group = parentElementOf(option);
+    var grouped = Boolean(group) && tagOf(group) === "OPTGROUP";
+    function shows(part) {
+      return isDisplayed(part, frame.win.getComputedStyle(part));
+    }
+    if (!shows(option) || (grouped && !shows(group))) return null;
+    var listed = { index: index, label: (option.label || option.textContent || "").trim() };
+    if (option.disabled || (grouped && group.disabled)) listed.disabled = true;
+    return listed;
+  }
+  // The first options a person can see. A chosen one further on takes the last place. The rest is only counted.
+  function listOptions(el, state) {
+    var options = el.options;
+    var listed = [];
+    var at = 0;
+    for (; at < options.length && at < 1000 && listed.length < MAX_OPTIONS; at += 1) {
+      var option = listedOption(options[at], at);
+      if (option) listed.push(option);
+    }
+    var more = options.length - at;
+    var chosen = el.selectedIndex >= at ? listedOption(options[el.selectedIndex], el.selectedIndex) : null;
+    if (chosen) {
+      if (listed.length === MAX_OPTIONS) listed.pop();
+      else more -= 1;
+      listed.push(chosen);
+    }
+    state.options = listed;
+    if (more > 0) state.moreOptions = more;
   }
   // What is chosen in a control that takes no typed text, or null.
   function chosenState(el, tag, type) {
     if (tag === "SELECT") {
       var labels = Array.from(el.selectedOptions || [], function (o) { return (o.label || o.textContent || "").trim(); }).filter(Boolean);
-      return { filled: labels.length > 0, selected: labels, list: listedOptions(el) };
+      return { filled: labels.length > 0, selected: labels };
     }
     if (tag !== "INPUT") return null;
     if (type === "checkbox" || type === "radio") return { filled: Boolean(el.checked), checked: Boolean(el.checked) };
@@ -170,10 +182,7 @@
     if (el.required === true || attributeOf(el, "aria-required") === "true") state.required = true;
     if (chosen.checked !== undefined) state.checked = chosen.checked;
     if (chosen.selected !== undefined) state.selected = chosen.selected;
-    if (chosen.list && !sensitive) {
-      state.options = chosen.list.options;
-      if (chosen.list.more > 0) state.moreOptions = chosen.list.more;
-    }
+    if (tag === "SELECT" && !sensitive) listOptions(el, state);
     var isNumber = state.kind === "number" || state.kind === "range";
     if (!sensitive && isNumber && value.length > 0 && !containsLuhnCardNumber(value)) state.value = value;
     return { field: state, sensitive: sensitive };

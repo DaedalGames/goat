@@ -464,7 +464,9 @@ async fn a_select_lists_its_options_by_their_index() {
     let body = r#"<input type=password value=zebrafish><select aria-label=Color><option hidden>None</option><option>Red</option>
 <optgroup label=x disabled><option>Blue</option></optgroup><option>zebra</option><option>fish</option></select><select aria-label=Long id=l></select>
 <b>zebra</b><select><option>One</option></select><b>fish</b><select aria-label=password><option>zq1</option></select>
-<script>for (let i = 0; i < 80; i++) l.add(new Option("n" + i, i, false, i === 70))</script>"#;
+<select aria-label=Huge id=h></select><script>for (let i = 0; i < 80; i++) l.add(new Option("n" + i, i, false, i === 70));
+h.innerHTML = "<option hidden>".repeat(40000) + "<option selected>End"; h.options[0].hidden = false;
+h.options[0].label = "password=" + "zq2 ".repeat(9) + "Bearer zq3opaqueToken1234 ".repeat(60)</script>"#;
     let Some(seen) = seen(body).await else {
         return;
     };
@@ -477,7 +479,10 @@ async fn a_select_lists_its_options_by_their_index() {
     let options = long["options"].as_array().unwrap();
     assert_eq!((options.len(), &long["moreOptions"]), (50, &json!(30)));
     assert_eq!(options[49], json!({"index": 70, "label": "n70"}));
-    assert_absent(&seen, "zebra|fish|zq1");
+    let huge = &named(&seen, "Huge")["field"];
+    assert_eq!(huge["options"][1], json!({"index": 40_000, "label": "End"}));
+    assert_eq!(huge["moreOptions"], 39_000);
+    assert_absent(&seen, "zebra|fish|zq1|zq3");
 }
 
 /// What a page draws as dots is dots in an observation and in a read, outside of fields too.
