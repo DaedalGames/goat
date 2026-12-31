@@ -484,6 +484,7 @@ describe("nativePort: heartbeat, sleep-wake grace, LRU dedupe, budget margin, an
     const storage = new MemoryStorage();
     const identityStore = new PersistentIdentityStore(storage);
     const disconnects: string[] = [];
+    let authentications = 0;
     const ports: MockPort[] = [];
 
     let resolveAuthenticated: () => void = () => {};
@@ -511,7 +512,10 @@ describe("nativePort: heartbeat, sleep-wake grace, LRU dedupe, budget margin, an
             // Never resolves -> tests budget timeout enforcement
           }),
         getAttachedTabIds: () => [],
-        onAuthenticated: () => resolveAuthenticated(),
+        onAuthenticated: () => {
+          authentications += 1;
+          resolveAuthenticated();
+        },
         onDisconnected: (reason) => disconnects.push(reason),
       },
     );
@@ -557,7 +561,7 @@ describe("nativePort: heartbeat, sleep-wake grace, LRU dedupe, budget margin, an
     await answerMockHandshake(p3, clock);
     // Disconnect immediately while verifyAuthOk() is awaiting crypto.subtle
     mgr.disconnect("abort_mid_handshake");
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await clock.advanceAsync(50);
     expect(mgr.isAuthenticated()).toBe(false);
     expect(mgr.getStatus()).toBe("off");
 
@@ -570,7 +574,8 @@ describe("nativePort: heartbeat, sleep-wake grace, LRU dedupe, budget margin, an
     expect(p4).toBeDefined();
     if (!p4) return;
     await performMockHandshake(p4, clock, authenticatedPromise);
-    expect(mgr.isAuthenticated()).toBe(true);
+    // The interrupted handshake had time to finish by now, and it did not count.
+    expect([mgr.isAuthenticated(), authentications]).toEqual([true, 1]);
 
     const beforeCdpSent = p4.sent.length;
     p4.emitMessage({
