@@ -5,17 +5,13 @@ import { after, before, describe, it } from "node:test";
 import { openHeadlessPage, TEST_CHROME, type HeadlessPage } from "./automation/testing/headlessChrome.test.harness.ts";
 import { prepareCaptureRedaction } from "./CaptureRedaction.ts";
 import { decodePngRgba } from "./pngRedaction.ts";
-import { prepareRecordingRedaction } from "./RecordingRedaction.ts";
+import { makeClock } from "../test-fixtures/previewTestkit.ts";
+import { prepareRecordingRedaction, RECORDING_VERIFY_INTERVAL_MS } from "./RecordingRedaction.ts";
 import { screenshotClip, startsBeforeOrigin } from "./screenshotClip.ts";
 
 const CARD = "4111 1111 1111 1111";
 const GREY = [128, 128, 128];
 const VIEWPORT = { width: 800, height: 600, deviceScaleFactor: 1 };
-const timers = {
-  // discipline-allow: test-fixed-sleep the port's timer, only the upper bound on the page's answer
-  setTimeout: (run: () => void, ms: number) => setTimeout(run, ms),
-  clearTimeout: (id: unknown) => clearTimeout(id as NodeJS.Timeout),
-};
 type Box = { x: number; y: number; width: number; height: number };
 
 describe("masks on real Chrome", { skip: TEST_CHROME === undefined ? "no Chrome or Chromium installed" : false }, () => {
@@ -31,9 +27,9 @@ describe("masks on real Chrome", { skip: TEST_CHROME === undefined ? "no Chrome 
     assert.equal(reply.exceptionDetails, undefined, JSON.stringify(reply.exceptionDetails));
     return reply.result?.value;
   };
+  const paint = "new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))";
   const show = (html: string, then = ""): Promise<unknown> =>
-    evaluate(`document.documentElement.removeAttribute("dir"); document.documentElement.innerHTML = ${JSON.stringify(html)}; ${then};
-      new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))`);
+    evaluate(`document.documentElement.removeAttribute("dir"); document.documentElement.innerHTML = ${JSON.stringify(html)}; ${then}; ${paint}`);
   /** Where Chrome draws the generated text of an element, from its own layout. */
   const drawnAt = async (id: string): Promise<Box> => {
     type Node = { attributes?: string[]; pseudoElements?: { backendNodeId: number }[]; children?: Node[]; shadowRoots?: Node[] };
@@ -91,7 +87,7 @@ describe("masks on real Chrome", { skip: TEST_CHROME === undefined ? "no Chrome 
 
   it("refuses a full-page picture when the page scrolls while it is taken", async () => {
     await show(TALL + '<input type=password value=x style="top:100px">', "scrollTo(0, 1200)");
-    await assert.rejects(picture({ fullPage: true, during: "scrollTo(0, 1230); new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))" }));
+    await assert.rejects(picture({ fullPage: true, during: "scrollTo(0, 1230); " + paint }));
   });
 
   const GENERATED = `<style>body{margin:0;padding:100px}p{margin:20px 0}#plain::before{content:"Price "}#card::before{content:"${CARD}"}
@@ -112,7 +108,7 @@ describe("masks on real Chrome", { skip: TEST_CHROME === undefined ? "no Chrome 
     const card = await drawnAt("card");
     await page.sendCommand("Emulation.setPageScaleFactor", { pageScaleFactor: 2 });
     try {
-      await evaluate("new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))");
+      await evaluate(paint);
       const zoom = (await evaluate("({ x: visualViewport.offsetLeft, y: visualViewport.offsetTop, scale: visualViewport.scale })")) as { x: number; y: number; scale: number };
       assert.equal(zoom.scale, 2);
       const { covers } = await picture();
@@ -142,18 +138,21 @@ describe("masks on real Chrome", { skip: TEST_CHROME === undefined ? "no Chrome 
         #trigger:hover ~ #joined span,#budget:hover + div span{display:inline}
         #budget{position:fixed;top:530px;left:20px}#budget + div span{display:none}
         #dynamic span{display:none}#dynamic.visible span{display:inline}
+        #trigger.visible ~ #sibling::before{content:"${CARD}";position:fixed;left:400px;top:310px}
+        #trigger.visible ~ #safe::before{content:"Ready";position:fixed;left:400px;top:340px}
         #late::after{content:"${CARD}";position:fixed;top:370px;left:420px;white-space:nowrap;opacity:0;transition:opacity .1s .25s}
         #trigger:hover ~ #late::after{opacity:1}
         #fault{position:fixed;top:420px;left:20px}#fault:hover::before{content:"${CARD}";position:fixed;top:380px;left:20px;rotate:10deg}
       </style><button id=trigger aria-describedby=popup><span>Hover</span></button>
       <div id=joined>${split}</div><button id=budget>Budget</button><div id=recovery>${split}</div>
-      <div id=dynamic>${split}</div>
+      <div id=dynamic>${split}</div><div id=sibling></div><div id=safe></div>
       ${"<i></i>".repeat(150)}<div id=popup role=tooltip data-tip="${CARD}"></div><div id=shadow></div><div id=late></div><button id=fault>Rotate</button>`,
       `const root = shadow.attachShadow({mode:'closed'});
-       root.innerHTML = '<style>button{position:fixed;top:480px;left:20px}button:hover + span::before{content:"${CARD}";position:fixed;top:500px;left:320px}' +
-         'div span{display:block;visibility:hidden}button:hover ~ div span{animation:join .1s .25s forwards}@keyframes join{to{display:inline;visibility:visible}}</style>' +
-         '<button>Hover</button><span id=inside></span><div>${split}</div>';
+       root.innerHTML = '<style>button{position:fixed;top:480px;left:20px}button:hover + div::before{content:"${CARD}";position:fixed;top:500px;left:320px}' +
+         'span{display:block;visibility:hidden}button:hover ~ span{animation:join .1s .25s forwards}@keyframes join{to{display:inline;visibility:visible}}</style>' +
+         '<button>Hover</button><div id=inside></div>${split}';
        window.addEventListener('mouseover', e => e.stopImmediatePropagation(), true)`);
+    const timers = makeClock();
     const redaction = await prepareRecordingRedaction({ debuggee: page, tabId: "fixture", webContentsId: 1, log: () => undefined, timers, onPrivate: () => undefined });
     const covered = async (target: string | Box): Promise<boolean> => {
       const box = typeof target === "string" ? await drawnAt(target) : target;
@@ -164,14 +163,12 @@ describe("masks on real Chrome", { skip: TEST_CHROME === undefined ? "no Chrome 
         return String([...rgba.slice(at, at + 3)]) === String(GREY);
       });
     };
-    const paint = "new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))";
     try {
       await redaction.verify();
       assert.deepEqual([await covered("card"), await covered("tip"), await covered("plain")], [true, true, false]);
-      // Before any check of main: the page's own half covers it in the frame that shows it.
       await evaluate("later.className = 'on'; " + paint);
       assert.equal(await covered("later"), true);
-      // No startHold or further verify. Only the page can protect the first hover paint.
+      // The host clock stays stopped until after the first hover and both delayed reveals.
       const hover = async (y: number) => {
         await page.sendCommand("Input.dispatchMouseEvent", { type: "mouseMoved", x: 40, y });
         await evaluate(paint);
@@ -179,7 +176,7 @@ describe("masks on real Chrome", { skip: TEST_CHROME === undefined ? "no Chrome 
       await hover(30);
       for (const id of ["trigger", "popup"]) assert.equal(await covered(id), true, id);
       const checkRun = async (selector: string) => {
-        const boxes = await evaluate(`[...${selector}.children].map(el => el.getBoundingClientRect().toJSON())`) as Box[];
+        const boxes = await evaluate(`[...${selector}.querySelectorAll("span")].map(el => el.getBoundingClientRect().toJSON())`) as Box[];
         assert.equal(boxes.length, 2);
         for (const box of boxes) assert.equal(await covered(box), true, selector);
       };
@@ -187,12 +184,18 @@ describe("masks on real Chrome", { skip: TEST_CHROME === undefined ? "no Chrome 
       assert.equal(await covered("plain"), false);
       await evaluate("Promise.all(document.getAnimations().map(a => a.finished)).then(() => " + paint + ")");
       assert.equal(await covered("late"), true);
-      await evaluate("dynamic.className = 'visible'; " + paint);
+      await evaluate("trigger.className = dynamic.className = 'visible'; " + paint);
+      for (const id of ["sibling", "safe"]) assert.equal(await covered(id), true, id);
       await checkRun("dynamic");
       await hover(490);
       assert.equal(await covered("inside"), true);
       await evaluate("Promise.all(root.getAnimations().map(a => a.finished)).then(() => " + paint + ")");
-      await checkRun("root.querySelector('div')");
+      await checkRun("root");
+      redaction.startHold();
+      for (let i = 0; i < 2; i++) { timers.advance(RECORDING_VERIFY_INTERVAL_MS); await redaction.verify(); }
+      assert.equal(await covered("safe"), false);
+      assert.equal(await covered("sibling"), true);
+      await checkRun("root");
       await hover(30);
       assert.equal(await covered("popup"), true);
       await hover(430);
@@ -204,7 +207,7 @@ describe("masks on real Chrome", { skip: TEST_CHROME === undefined ? "no Chrome 
       assert.equal(redaction.isPrivate(), false);
       assert.equal(await evaluate("getComputedStyle(document.documentElement).opacity"), "1");
       assert.equal(await covered("plain"), false);
-      await evaluate("const tail = document.createElement('div'); for (let i=0;i<4100;i++) tail.append(' '); document.body.append(tail)");
+      await evaluate("const tail = document.createElement('div'); for (let i=0;i<4100;i++) tail.append(' '); budget.onmouseenter = () => document.body.append(tail)");
       await hover(540);
       assert.equal(redaction.isPrivate(), true);
       await assert.rejects(redaction.verify(), /verification-mismatch/);

@@ -201,13 +201,14 @@ export function captureRedactionPage(
   };
   const INLINE_DISPLAYS = new Set(["inline", "inline-block", "inline-flex", "inline-grid", "inline-table", "contents", "ruby", "ruby-text", "ruby-base"]);
   const blockContainerOf = (node: Node): Node | null => {
-    let cur: Element | null =
-      node instanceof Element ? node : node.parentElement ?? (node.parentNode instanceof ShadowRoot ? node.parentNode.host : null);
+    let cur = node instanceof Element ? node : node.parentElement;
     for (let hops = 0; cur && hops < 64; hops += 1) {
       let display = "";
       try { if (typeof getComputedStyle === "function") display = String(getComputedStyle(cur)?.display ?? "").trim().toLowerCase(); } catch { display = ""; }
       if (!INLINE_DISPLAYS.has(display)) return cur;
-      cur = cur.parentElement ?? (cur.parentNode instanceof ShadowRoot ? cur.parentNode.host : null);
+      // Walking a host's light DOM would lose the adjacent fragments of an inline shadow run.
+      if (cur.parentNode instanceof ShadowRoot) return cur.parentNode;
+      cur = cur.parentElement;
     }
     return node.parentNode;
   };
@@ -303,7 +304,7 @@ export function captureRedactionPage(
       if (wasShown) unshow(target);
       if (!isLive && attributeName === "contenteditable") eachText(target, (text) => { maskText(text); });
     }
-    if (isLive && records.length) syncOverlay("change", records);
+    if (isLive && phase === "decided" && records.length) syncOverlay("change", true);
   };
   /** Without notes only a style or class write is let through: it can only move or reveal what is masked. */
   const isRestyle = (record: MutationRecord): boolean =>
@@ -323,7 +324,7 @@ export function captureRedactionPage(
   const observer = new MutationObserver(onMutations);
   const observed: MutationObserverInit = {
     subtree: true, childList: true, characterData: true, attributes: true, attributeOldValue: !isLive,
-    attributeFilter: ["value", "type", "autocomplete", "name", "id", "aria-label", "placeholder", "title", "multiple", "size", "style", "class", "hidden", "open", "popover", "contenteditable"],
+    ...(!isLive && { attributeFilter: ["value", "type", "autocomplete", "name", "id", "aria-label", "placeholder", "title", "multiple", "size", "style", "class", "hidden", "open", "popover", "contenteditable"] }),
   };
   const onInput = (event: Event) => {
     const path = typeof event.composedPath === "function" ? event.composedPath() : [];
@@ -608,12 +609,11 @@ export function captureRedactionPage(
       }
     }
   };
-  const syncOverlay = (when: "change" | "frame" | "verify" | "force" = "change", records?: ReadonlyArray<MutationRecord>) =>
+  const syncOverlay = (when: "change" | "frame" | "verify" | "force" = "change", selectorsChanged = false) =>
     overlay?.sync(() => {
       revalidateShownFields();
-      if (generated && hover) {
-        if (records) hover.mutations(generated, records);
-        if (when === "frame" || when === "verify") hover.look(generated, when === "verify");
+      if (generated && hover && (selectorsChanged || when === "frame" || when === "verify")) {
+        hover.look(generated, when === "verify", selectorsChanged);
       }
       return collectMaskGeometry();
     }, when);
@@ -649,7 +649,7 @@ export function captureRedactionPage(
     all, allFields, isField, isContentEditableEl, isSkippedElement, isNodeInsideSkipped, hasTextSecurityMask, blockContainerOf, eachTextWithSep, watchRoot: (root) => { addRoot(root, true); }, valueOf,
     describeField: (element, index) => describeField(element, index, valueOf(element), hiddenEmptyShown.has(element)),
   });
-  const hover = live ? live.hover?.({ roots, textNodes, blockContainerOf, isSkippedElement, maskText }) : undefined;
+  const hover = live ? live.hover?.({ roots, textNodes, blockContainerOf, maskText }) : undefined;
   const generated = readGenerated?.({
     track: hover?.track, visit: hover?.visit,
     roots, inlineDisplays: INLINE_DISPLAYS, isSkippedElement, blockContainerOf, judges: () => !isLive && notes !== undefined && !notes.hides(),

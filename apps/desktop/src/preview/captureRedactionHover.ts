@@ -4,7 +4,6 @@ interface RecordingPage {
   readonly roots: ReadonlySet<Document | ShadowRoot>;
   readonly textNodes: (root: Node, step: () => void) => Iterable<Text>;
   readonly blockContainerOf: (node: Node) => Node | null;
-  readonly isSkippedElement: (element: Element) => boolean;
   readonly maskText: (node: Node) => void;
 }
 
@@ -29,25 +28,6 @@ export function captureRedactionHover(page: RecordingPage) {
     }
   }
 
-  function mutations(reader: GeneratedText, records: ReadonlyArray<MutationRecord>) {
-    remaining = limit;
-    const targets = new Set<Element>(), restyled = new Set<Element>();
-    for (const record of records) {
-      const nodes = record.type === "childList" ? record.addedNodes : [record.target];
-      for (const node of nodes) {
-        visit();
-        const el = node instanceof Element ? node : node.parentElement;
-        if (!el?.isConnected || page.isSkippedElement(el)) continue;
-        if (record.type === "attributes") restyled.add(el);
-        if (targets.has(el)) continue;
-        targets.add(el);
-        addTree(targets, el);
-      }
-    }
-    inspectRegrouped(restyled);
-    reader.look(targets);
-  }
-
   function* textBlocks(root: Node) {
     for (const text of page.textNodes(root, visit)) {
       const block = page.blockContainerOf(text);
@@ -68,7 +48,7 @@ export function captureRedactionHover(page: RecordingPage) {
     for (const [block, run] of runs) for (const text of run) blocks.set(text, block);
   }
 
-  // Look outside an animated or restyled subtree only when a text run actually changed.
+  // Look outside an animated subtree only when a text run actually changed.
   function inspectRegrouped(elements: Iterable<Element>) {
     const regrouped = new Set<Node>();
     for (const el of elements) {
@@ -91,7 +71,7 @@ export function captureRedactionHover(page: RecordingPage) {
     return targets;
   }
 
-  function look(reader: GeneratedText, full: boolean) {
+  function look(reader: GeneratedText, full: boolean, selectorsChanged: boolean) {
     remaining = full ? Infinity : limit;
     // A bare :hover matches only links in Chromium's quirks mode.
     const hovered = [...page.roots].flatMap<Node>(root => [root, ...root.querySelectorAll(":is(*):hover, :modal, :popover-open")]);
@@ -100,7 +80,7 @@ export function captureRedactionHover(page: RecordingPage) {
     const prior = animating;
     animating = animationTargets();
     const targets = new Set<Element>();
-    if (full || changed) {
+    if (full || changed || selectorsChanged) {
       generatedHosts.clear();
       for (const root of page.roots) {
         if (!full) addTree(targets, root);
@@ -121,5 +101,5 @@ export function captureRedactionHover(page: RecordingPage) {
     for (const el of moving) targets.add(el);
     if (targets.size) reader.look(targets);
   }
-  return { look, mutations, visit, track: (host: Element) => generatedHosts.add(host) };
+  return { look, visit, track: (host: Element) => generatedHosts.add(host) };
 }
