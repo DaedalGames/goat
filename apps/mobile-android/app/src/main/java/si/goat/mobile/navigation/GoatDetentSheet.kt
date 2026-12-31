@@ -364,7 +364,7 @@ internal fun GoatDetentSheet(
             // so IME opening during entry or pre-opened IME never gets skipped while currentValue is Hidden.
             snapshotFlow {
                 dismissed || (
-                    state.anchors.hasAnchorFor(expandedAnchor) &&
+                    state.anchors.hasPositionFor(expandedAnchor) &&
                         (state.currentValue != SheetAnchor.Hidden || state.targetValue != SheetAnchor.Hidden)
                     )
             }.first { it }
@@ -429,7 +429,7 @@ private fun visibleShare(state: AnchoredDraggableState<SheetAnchor>): Float {
 @OptIn(ExperimentalFoundationApi::class)
 internal fun sheetNestedScroll(state: AnchoredDraggableState<SheetAnchor>) = object : NestedScrollConnection {
     private fun isSheetPulledDown(): Boolean {
-        val top = state.anchors.minAnchor()
+        val top = state.anchors.minPosition()
         val offset = state.offset
         return !top.isNaN() && !offset.isNaN() && offset > top + 0.5f
     }
