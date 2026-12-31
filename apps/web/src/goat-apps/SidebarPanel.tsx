@@ -5,11 +5,12 @@ import { useWebT } from "../i18n/index.ts";
 import { useStableCallback } from "../lib/useLatest.ts";
 import { callAppsRpc, closeGoatAppRender, resolveAppsHttpTransport } from "./appsApi.ts";
 import { attachSidebarDocument } from "./sidebarFrame.ts";
-import type { AppOpenRender, AppSidebar } from "./types.ts";
+import type { AppOpenRender, AppSidebar, InstalledGoatApp } from "./types.ts";
 
-export function SidebarPanel({ appId, name, spec }: {
-  appId: string; name: string; spec: Extract<AppSidebar, { mode: "micro_frame" }>;
+export function SidebarPanel({ app, spec }: {
+  app: InstalledGoatApp; spec: Extract<AppSidebar, { mode: "micro_frame" }>;
 }) {
+  const { id: appId, name } = app.manifest;
   const t = useWebT();
   const [paused, setPaused] = useState(false);
   const attach = useStableCallback((frame: HTMLIFrameElement | null) => {
@@ -33,7 +34,7 @@ export function SidebarPanel({ appId, name, spec }: {
       if (render.slot !== "sidebar" || render.bridgeHandle || !render.renderUrl ||
         caps?.storage !== false || caps.composerChip !== false || caps.tools !== false ||
         caps.ai || render.tools || render.composerChip) return pause();
-      cleanup = attachSidebarDocument(frame, appId, "sidebar", transport, render.renderUrl, pause, () => clearTimeout(timeout));
+      cleanup = attachSidebarDocument(frame, app, "sidebar", transport, render.renderUrl, pause, () => clearTimeout(timeout));
     });
     return () => {
       clearTimeout(timeout);

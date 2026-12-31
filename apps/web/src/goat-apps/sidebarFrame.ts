@@ -1,5 +1,6 @@
 import { ARTIFACT_SHELL_PATH, attachHostedDocument, HOSTED_DOCUMENT_LOADS } from "../artifacts/ArtifactFrame.tsx";
 import { goatAppsStore } from "./GoatAppsStore.ts";
+import type { InstalledGoatApp } from "./types.ts";
 import type { AppsHttpTransport } from "./appsApi.ts";
 
 // The frame creates the port before app scripts run. A later document in the same window cannot receive it.
@@ -38,17 +39,21 @@ async function readDocument(transport: AppsHttpTransport, url: string, signal: A
 }
 
 export function attachSidebarDocument(
-  frame: HTMLIFrameElement, appId: string, slot: "sidebar" | "tab" | "right_dock",
+  frame: HTMLIFrameElement, app: InstalledGoatApp, slot: "sidebar" | "tab" | "right_dock",
   transport: AppsHttpTransport, url: string, pause: () => void, ready?: () => void,
 ) {
   const controller = new AbortController();
   const owner = goatAppsStore.generation;
+  const appId = app.manifest.id;
+  const current = () => !controller.signal.aborted && owner === goatAppsStore.generation &&
+    goatAppsStore.getSnapshot().installed.some(a => a.manifest.id === appId &&
+      a.bundleId === app.bundleId && a.source.commitSha === app.source.commitSha);
   let port: MessagePort | undefined;
   let loads = 0;
   let last = 0;
   const sync = () => {
     const selection = goatAppsStore.getSnapshot().selection;
-    if (!port || owner !== goatAppsStore.generation || selection?.appId !== appId || selection.slot !== slot || selection.seq === last) return;
+    if (!port || !current() || selection?.appId !== appId || selection.slot !== slot || selection.seq === last) return;
     last = selection.seq;
     port.postMessage({ id: selection.item.id, payload: selection.item.payload });
   };
@@ -63,7 +68,7 @@ export function attachSidebarDocument(
     port = event.ports[0];
     if (!port) return pause();
     port.onmessage = ({data}) => {
-      if (owner !== goatAppsStore.generation) return;
+      if (!current()) return;
       if (slot !== "sidebar" && Array.isArray(data?.items)) goatAppsStore.publish(appId, data.items);
       if (slot === "sidebar" && data?.paused === true) pause();
       if (data?.ready === true) ready?.();

@@ -35,6 +35,7 @@ const INITIAL_SNAPSHOT: GoatAppsStoreSnapshot = Object.freeze({
 class GoatAppsStore {
   private owner = 0;
   private pending: unknown[] = [];
+  private changed = new Map<string, InstalledGoatApp | null>();
   get generation() { return this.owner; }
   private snapshot: GoatAppsStoreSnapshot = INITIAL_SNAPSHOT;
   private readonly listeners = new Set<() => void>();
@@ -42,9 +43,7 @@ class GoatAppsStore {
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
-    return () => {
-      this.listeners.delete(listener);
-    };
+    return () => { this.listeners.delete(listener); };
   };
 
   getSnapshot = (): GoatAppsStoreSnapshot => this.snapshot;
@@ -76,18 +75,18 @@ class GoatAppsStore {
   async refresh(transport?: AppsHttpTransport | null): Promise<void> {
     if (this.loadingPromise) return this.loadingPromise;
     const generation = this.owner;
-    const start = this.snapshot.installed;
+    this.changed.clear();
     this.set({ loading: true, error: null });
     this.loadingPromise = listGoatApps(transport)
       .then((res) => {
         if (generation !== this.owner) return;
         if (res.ok) {
-          this.set({
-            loaded: true,
-            loading: false,
-            error: null,
-            installed: this.snapshot.installed === start ? res.value : this.snapshot.installed,
-          });
+          const merged = new Map(res.value.map(app => [app.manifest.id, app]));
+          for (const [id, change] of this.changed) {
+            if (change) merged.set(id, change);
+            else merged.delete(id);
+          }
+          this.set({ loaded: true, loading: false, error: null, installed: [...merged.values()] });
         } else {
           this.set({ loaded: true, loading: false, error: res.message });
         }
@@ -95,6 +94,7 @@ class GoatAppsStore {
       .finally(() => {
         if (generation !== this.owner) return;
         this.loadingPromise = null;
+        this.changed.clear();
         for (const frame of this.pending.splice(0)) this.hostEvent(frame);
       });
     return this.loadingPromise;
@@ -111,6 +111,7 @@ class GoatAppsStore {
   }
 
   private replace(app: InstalledGoatApp) {
+    if (this.loadingPromise) this.changed.set(app.manifest.id, app);
     this.set({ error: null, installed: this.snapshot.installed.map(a => a.manifest.id === app.manifest.id ? app : a) });
   }
 
@@ -120,7 +121,8 @@ class GoatAppsStore {
     if (generation !== this.owner) return stale;
     if (res.ok && res.value.manifest?.id !== appId) return stale;
     if (res.ok) this.replace(res.value);
-    else if (!sensitive) this.set({ error: res.message });
+    else if (sensitive) return { ...res, message: webT("goatApps.bridge.failed") };
+    else this.set({ error: res.message });
     return res;
   }
 
@@ -158,7 +160,14 @@ class GoatAppsStore {
     const spec = app && sidebarDeclaration(app);
     const items = sidebarItems(input);
     if (!app || !spec || spec.mode === "micro_frame" || !items) return false;
-    this.replace({ ...app, sidebarItems: items });
+    if (this.loadingPromise) {
+      const owner = this.owner;
+      const bundle = app.bundleId ?? app.source.commitSha;
+      void this.loadingPromise.then(() => {
+        const current = this.snapshot.installed.find(a => a.manifest.id === appId);
+        if (this.owner === owner && current && bundle && bundle === (current.bundleId ?? current.source.commitSha)) this.publish(appId, items);
+      });
+    } else this.replace({ ...app, sidebarItems: items });
     return true;
   }
 
@@ -181,6 +190,7 @@ class GoatAppsStore {
       return res;
     }
     const app = res.value;
+    if (this.loadingPromise) this.changed.set(app.manifest.id, app);
     this.set({ loaded: true, error: null, installed: [app, ...this.snapshot.installed.filter(a => a.manifest.id !== app.manifest.id)] });
     if (!input.acceptSidecarConsent || !isLevel2Runtime(app.manifest.runtime)) return res;
     if (!input.bundleId || input.bundleId !== app.bundleId) {
@@ -232,6 +242,7 @@ class GoatAppsStore {
     const res = await uninstallGoatApp(appId, transport);
     if (generation !== this.owner) return stale;
     if (res.ok) {
+      if (this.loadingPromise) this.changed.set(appId, null);
       const openTabIds = this.snapshot.openTabIds.filter((id) => id !== appId);
       const activeTabId =
         this.snapshot.activeTabId === appId ? (openTabIds[openTabIds.length - 1] ?? null) : this.snapshot.activeTabId;
@@ -320,6 +331,7 @@ class GoatAppsStore {
   reset(): void {
     this.owner++;
     this.pending.length = 0;
+    this.changed.clear();
     this.snapshot = INITIAL_SNAPSHOT;
     this.loadingPromise = null;
     for (const listener of this.listeners) listener();

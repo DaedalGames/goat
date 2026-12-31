@@ -569,3 +569,30 @@ it("shows five publishing apps before expanding and never exposes undeclared too
     await vi.waitFor(() => expect(host.querySelector("[data-sidebar-apps]")).toBeNull());
   } finally { close(); }
 });
+
+it("replaces a mounted dock frame on a same-id bundle change and closes the old generation", async () => {
+  const { root, host, close } = mount();
+  const closed: number[] = [];
+  let generation = 0;
+  let installed = app;
+  try {
+    setAppsHttpTransportForTest({ base: location.origin, token: null, fetcher: async (url, init) => {
+      if (String(url).endsWith("/list")) return Response.json({ apps: [installed] });
+      if (String(url).endsWith("/close")) { closed.push(JSON.parse(String(init?.body)).frameGeneration); return Response.json({}); }
+      if (String(url).endsWith("index.html")) return new Response(
+        `<script>goat.sidebar.setItems([{id:'row',title:'${installed.bundleId}'}]);</script>`, { headers: { "Content-Type": "text/html" } });
+      return Response.json({ ...render, frameGeneration: ++generation });
+    } });
+    await goatAppsStore.refresh();
+    root.render(createElement(GoatAppFrame, { app: installed, slot: "right_dock" }));
+    const title = () => goatAppsStore.getSnapshot().installed[0]?.sidebarItems?.[0]?.title;
+    await vi.waitFor(() => expect(title()).toBe("canvas-A"));
+    const frame = host.querySelector("iframe");
+    installed = { ...app, bundleId: "canvas-B" };
+    await goatAppsStore.refresh();
+    root.render(createElement(GoatAppFrame, { app: installed, slot: "right_dock" }));
+    await vi.waitFor(() => expect(title()).toBe("canvas-B"));
+    expect(frame?.isConnected).toBe(false);
+    expect(closed).toEqual([1]);
+  } finally { close(); }
+});

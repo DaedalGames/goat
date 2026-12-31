@@ -14,12 +14,7 @@ import {
 } from "../artifacts/ArtifactFrame.tsx";
 import { hostedHttp, isHostedWeb } from "../hosted/hostedHttp.ts";
 import { attachGoatAppBridge, createHostStorageExecutor } from "./appBridge.ts";
-import {
-  closeGoatAppRender,
-  openGoatAppRender,
-  resolveAppsHttpTransport,
-  submitAppToolResult,
-} from "./appsApi.ts";
+import { closeGoatAppRender, openGoatAppRender, resolveAppsHttpTransport, submitAppToolResult } from "./appsApi.ts";
 import { attachSidebarDocument } from "./sidebarFrame.ts";
 import { sidebarDeclaration } from "./sidebarItems.ts";
 import { attachAppComposerChip } from "./composerAppChips.ts";
@@ -40,6 +35,12 @@ export interface GoatAppFrameProps {
 }
 
 export function GoatAppFrame(props: GoatAppFrameProps) {
+  const { app } = props;
+  const key = JSON.stringify([app.manifest.id, app.bundleId, app.source.commitSha, props.slot]);
+  return app.manifest.ui ? <AppSession key={key} {...props} /> : null;
+}
+
+function AppSession(props: GoatAppFrameProps) {
   const { app, slot } = props;
   const t = useWebT();
   const appId = app.manifest.id;
@@ -240,7 +241,7 @@ function useAppRender(props: GoatAppFrameProps) {
     });
 
     const detachHostedDoc = inject && currentTransport
-      ? attachSidebarDocument(iframe, appId, slot, currentTransport, openRender.renderUrl, () => setOpenError(t("goatApps.sidebar.paused")))
+      ? attachSidebarDocument(iframe, app, slot, currentTransport, openRender.renderUrl, () => setOpenError(t("goatApps.sidebar.paused")))
       : currentHosted
       ? attachHostedDocument(
           iframe,

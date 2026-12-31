@@ -531,3 +531,34 @@ it("applies agent pins and item clears only to the current app, and rejects stal
   await goatAppsStore.refresh(transport);
   expect(installed()?.sidebarItems).toBeUndefined();
 });
+
+it("keeps a concurrent publication without losing a host install or removal", async () => {
+  const manifest = OFFICIAL_APPS_CATALOG[0].manifest;
+  const app = { manifest: { ...manifest, ui: { ...manifest.ui, sidebar: {} } }, bundleId: "canvas",
+    permissions: manifest.permissions, source: { kind: "local_dir" } };
+  const other = (id: string) => ({ ...app, manifest: { ...manifest, id } });
+  const transport = { base: "https://host.test", token: null, fetcher: async () => Response.json({ apps: [app, other("removed")] }) };
+  await goatAppsStore.refresh(transport);
+  const pending = Promise.withResolvers<Response>();
+  const reload = goatAppsStore.refresh({ ...transport, fetcher: () => pending.promise });
+  const items = [{ id: "new", title: "From frame" }];
+  goatAppsStore.publish(manifest.id, items);
+  pending.resolve(Response.json({ apps: [{ ...app, sidebarItems: [] }, other("new-install")] }));
+  await reload;
+  const updated = goatAppsStore.getSnapshot().installed;
+  expect(updated.map(item => item.manifest.id)).toEqual([manifest.id, "new-install"]);
+  expect(updated[0]?.sidebarItems).toEqual(items);
+});
+
+it("never reflects a sidecar refusal body in the import result or store", async () => {
+  const sidecar = OFFICIAL_APPS_CATALOG[3];
+  const denied = "private-refusal-canary";
+  const response = await goatAppsStore.install({
+    repoUrl: sidecar.repoUrl, commitSha: sidecar.pinnedSha, acceptSidecarConsent: true, bundleId: "show",
+  }, { base: "https://host.test", token: null, fetcher: async url => String(url).endsWith("set_permissions")
+    ? Response.json({ code: "denied", message: denied }, { status: 403 })
+    : Response.json({ app: { bundleId: "show", source: { kind: "github" }, manifest: sidecar.manifest, permissions: sidecar.manifest.permissions } }),
+  });
+  expect(response).toMatchObject({ ok: false, code: "denied" });
+  expect(JSON.stringify([response, goatAppsStore.getSnapshot().error])).not.toContain(denied);
+});
