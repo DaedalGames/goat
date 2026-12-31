@@ -46,7 +46,7 @@ pub fn may_return_invite(path: &str) -> bool {
 pub fn receipt(result: &SurfaceResult) -> SurfaceResult {
     let mut kept = result.clone();
     if let SurfaceResult::Ok { value, .. } = &mut kept {
-        crate::api::envelope::drop_one_time_invite(value);
+        crate::api::drop_one_time_invite(value);
     }
     kept
 }

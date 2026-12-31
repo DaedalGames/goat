@@ -24,7 +24,6 @@ use goat2_host_ports::mcp::part5_ops::*;
 
 use super::{
     ProjectDeleteGuard, ensure_project_delete_human_approval, make_project_key, mcp_command_key,
-    require_full_access,
 };
 
 /// Defense-in-depth `ProjectThreads` wrapper that refuses deleting any `ThreadKind::Bot` thread
@@ -399,9 +398,6 @@ pub(super) async fn handle_project_delete(
     if let Err(err) = authorize_local_owner(host, caller, "Deleting a project") {
         return (*err).into();
     }
-    if let Err(err) = require_full_access(host, caller, "Project deletion") {
-        return (*err).into();
-    }
 
     let projects = match host.forge_state().projects() {
         Ok(p) => p.clone(),
@@ -428,8 +424,8 @@ pub(super) async fn handle_project_delete(
             Err(err) => return (*err).into(),
         };
 
-    // 3. Single-call person-only confirmation is ALWAYS required (even in `RuntimeMode::FullAccess`)
-    //    and never burns `clientRequestId` while pending.
+    // 3. Outside a person's full-access run a person approves this call. A pending approval never
+    //    burns `clientRequestId`.
     if let Err(needs_or_denied) = ensure_project_delete_human_approval(
         host,
         caller,

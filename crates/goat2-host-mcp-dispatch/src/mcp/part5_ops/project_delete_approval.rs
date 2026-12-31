@@ -145,8 +145,7 @@ pub(crate) fn caller_live_for_approval(host: &Host, caller: &Caller) -> bool {
         })
 }
 
-/// Require an explicit single-call person-only approval card on the caller's thread before
-/// `project.delete` executes, regardless of runtime mode (including `RuntimeMode::FullAccess`).
+/// [ensure_delete_human_approval] for this exact `project.delete` call.
 // discipline-allow: suppression-reason moved unchanged from goat2-host-core mcp/part5_ops.rs
 #[allow(clippy::result_large_err)]
 pub(super) async fn ensure_project_delete_human_approval(
@@ -186,7 +185,7 @@ pub(super) async fn ensure_project_delete_human_approval(
         REQUEST_CONTEXT_MAX_CHARS,
     );
     let handoff_title = format!(
-        "Deleting project '{}' ({}) always requires a person's explicit single-call approval. GOAT asked them on the needs-you card; call again once they answer.",
+        "Deleting project '{}' ({}) needs a person's approval of this exact call. GOAT asked them on the needs-you card; call again once they answer.",
         project.title.as_str(),
         project.id,
     );
@@ -203,6 +202,58 @@ pub(super) async fn ensure_project_delete_human_approval(
     .await
 }
 
+/// Whether a person declined this call, or one with the same card, earlier in the run. Raising the
+/// thread to full access does not undo that.
+async fn declined_before(
+    host: &Host,
+    caller: &Caller,
+    scope: &str,
+    summary: &str,
+    path: &'static str,
+) -> Result<bool, SurfaceResult> {
+    let (host, thread, run) = (
+        host.clone(),
+        caller.thread_id.clone(),
+        caller.run_id.clone(),
+    );
+    let base = project_delete_request_id(&thread, &run, scope);
+    let summary = summary.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let lines = host.store().read_after(&thread, 0).map_err(|_| ())?;
+        let events = lines.iter().map(|line| &line.event);
+        Ok(crate::grants::declined_in_run(
+            events,
+            &run,
+            &base,
+            Some(&summary),
+            |p| p == path,
+        ))
+    })
+    .await
+    .unwrap_or(Err(()))
+    .map_err(|()| unchecked(path))
+}
+
+fn unchecked(path: &str) -> SurfaceResult {
+    SurfaceResult::err(
+        ErrorCode::Unavailable,
+        "unavailable",
+        format!("{path} approval could not be checked; nothing ran. Try again."),
+        true,
+    )
+}
+
+fn declined(path: &str) -> SurfaceResult {
+    SurfaceResult::err(
+        ErrorCode::PermissionDenied,
+        "capability_denied",
+        format!("A person declined {path} for this call."),
+        false,
+    )
+}
+
+/// Passes a deletion in a full-access run a person stands behind (owner 2026-12-31). Every other
+/// run needs a person's approval of this exact call.
 #[allow(clippy::result_large_err)] // reason: the shared MCP refusal type is returned by value
 pub(crate) async fn ensure_delete_human_approval(
     host: &Host,
@@ -222,6 +273,18 @@ pub(crate) async fn ensure_delete_human_approval(
             "the calling run has ended, so nothing was written",
             false,
         ));
+    }
+
+    if crate::grants::full_access_mode_now(host, &caller.thread_id)
+        && crate::grants::full_access_person_run(host, caller).await
+    {
+        if declined_before(host, caller, &scope, &summary, path).await? {
+            return Err(declined(path));
+        }
+        return match crate::grants::full_access_mode_now(host, &caller.thread_id) {
+            true => Ok(()),
+            false => Err(crate::grants::mode_changed()),
+        };
     }
 
     let cloned_host = host.clone();
@@ -307,31 +370,12 @@ pub(crate) async fn ensure_delete_human_approval(
         Ok(DeleteApprovalStanding::Pending(id))
     })
     .await
-    .map_err(|_| {
-        SurfaceResult::err(
-            ErrorCode::Unavailable,
-            "unavailable",
-            format!("{path} approval could not be checked; nothing ran. Try again."),
-            true,
-        )
-    })?
-    .map_err(|_: ()| {
-        SurfaceResult::err(
-            ErrorCode::Unavailable,
-            "unavailable",
-            format!("{path} approval could not be checked; nothing ran. Try again."),
-            true,
-        )
-    })?;
+    .unwrap_or(Err(()))
+    .map_err(|()| unchecked(path))?;
 
     match standing {
         DeleteApprovalStanding::Allowed => Ok(()),
-        DeleteApprovalStanding::Declined => Err(SurfaceResult::err(
-            ErrorCode::PermissionDenied,
-            "capability_denied",
-            format!("A person declined {path} for this call."),
-            false,
-        )),
+        DeleteApprovalStanding::Declined => Err(declined(path)),
         DeleteApprovalStanding::Pending(id) | DeleteApprovalStanding::Ask(id) => {
             Err(SurfaceResult::NeedsHuman {
                 handoff: Handoff {

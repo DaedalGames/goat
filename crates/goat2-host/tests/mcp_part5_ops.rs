@@ -973,8 +973,8 @@ async fn project_clone_auth_containment_and_project_delete_force_and_key_release
             }),
         )
         .await;
-    assert_eq!(restricted_del["status"], "error", "{restricted_del}");
-    assert_eq!(restricted_del["error"]["reason"], "not_allowed");
+    assert_eq!(restricted_del["status"], "needs_human", "{restricted_del}");
+    assert_eq!(restricted_del["handoff"]["targetPath"], "project.delete");
 
     let unconfirmed = bot_client
         .call(
@@ -994,34 +994,7 @@ async fn project_clone_auth_containment_and_project_delete_force_and_key_release
         "confirm": true,
         "clientRequestId": "del-empty-ok"
     });
-    let del_empty_pending = bot_client.call("project.delete", empty_args.clone()).await;
-    assert_eq!(
-        del_empty_pending["status"], "needs_human",
-        "{del_empty_pending}"
-    );
-    assert_eq!(del_empty_pending["handoff"]["kind"], "approval");
-    assert_eq!(del_empty_pending["handoff"]["state"], "pending");
-    assert_eq!(del_empty_pending["handoff"]["targetPath"], "project.delete");
-    let empty_handoff_id = del_empty_pending["handoff"]["handoffId"]
-        .as_str()
-        .expect("handoffId")
-        .to_owned();
-
-    // Polling before approval returns the same pending handoff without deleting the project.
-    let del_empty_pending_again = bot_client.call("project.delete", empty_args.clone()).await;
-    assert_eq!(del_empty_pending_again["status"], "needs_human");
-    assert_eq!(
-        del_empty_pending_again["handoff"]["handoffId"],
-        empty_handoff_id
-    );
-
-    resolve_approval_request(
-        &env.host,
-        &bot_tid,
-        &empty_handoff_id,
-        RequestOutcome::Accept,
-    )
-    .await;
+    // A person stands behind this full-access run, so no card opens.
     let del_empty = bot_client.call("project.delete", empty_args).await;
     assert_eq!(del_empty["status"], "ok", "{del_empty}");
     assert_eq!(del_empty["value"]["deleted"], true);
@@ -1087,21 +1060,6 @@ async fn project_clone_auth_containment_and_project_delete_force_and_key_release
     assert_eq!(non_empty["error"]["reason"], "project_not_empty");
     assert_eq!(non_empty["error"]["details"]["threadCount"], 1);
 
-    let pending_force = bot_client.call("project.delete", force_args.clone()).await;
-    assert_eq!(pending_force["status"], "needs_human", "{pending_force}");
-    let force_handoff_id = pending_force["handoff"]["handoffId"]
-        .as_str()
-        .expect("force handoffId")
-        .to_owned();
-    assert_ne!(force_handoff_id, empty_handoff_id);
-
-    resolve_approval_request(
-        &env.host,
-        &bot_tid,
-        &force_handoff_id,
-        RequestOutcome::Accept,
-    )
-    .await;
     let deleted = bot_client.call("project.delete", force_args.clone()).await;
     assert_eq!(deleted["status"], "ok", "{deleted}");
     assert_eq!(deleted["value"]["deleted"], true);
@@ -1436,7 +1394,7 @@ async fn project_delete_requires_single_call_human_confirmation_refuses_bot_thre
         "del-auth-bot",
         &base,
         ThreadKind::Bot,
-        RuntimeMode::FullAccess,
+        RuntimeMode::Auto,
         None,
         None,
     )
@@ -1903,7 +1861,7 @@ async fn thread_delete_requires_single_call_human_confirmation_refuses_unscoped_
         "tdel-bot",
         &repo,
         ThreadKind::Bot,
-        RuntimeMode::FullAccess,
+        RuntimeMode::Auto,
         None,
         None,
     )
@@ -2034,6 +1992,42 @@ async fn thread_delete_requires_single_call_human_confirmation_refuses_unscoped_
     assert_eq!(outside["status"], "error", "{outside}");
     assert_eq!(outside["error"]["code"], "permission_denied");
     assert!(env.host.store().card(&worker).is_some());
+
+    // In a person's full-access run both deletions run without a card.
+    let owner = start_thread(
+        &env.host,
+        "tdel-owner",
+        &repo,
+        RuntimeMode::FullAccess,
+        None,
+    )
+    .await;
+    let owner_client = env.client(&owner).await;
+    let direct = idle_worker(&env, &repo, &owner, "tdel-direct").await;
+    let gone = owner_client
+        .call("thread.delete", delete_args(&direct, "tdel-direct"))
+        .await;
+    assert_eq!(gone["status"], "ok", "{gone}");
+    let finished = idle_worker(&env, &repo, &owner, "tdel-finished").await;
+    let listed = owner_client
+        .call(
+            "thread.delete_finished",
+            json!({"clientRequestId": "tdel-list"}),
+        )
+        .await;
+    let shown = &listed["value"]["items"][0];
+    let gone = owner_client
+        .call(
+            "thread.delete_finished",
+            json!({
+                "clientRequestId": "tdel-finished", "confirm": true,
+                "threads": [{"threadId": shown["threadId"], "seq": shown["seq"]}],
+            }),
+        )
+        .await;
+    assert_eq!(gone["status"], "ok", "{listed} {gone}");
+    assert!(env.host.store().card(&direct).is_none());
+    assert!(env.host.store().card(&finished).is_none(), "{gone}");
     assert!(env.fake.finish_turn(&user, "user idle"));
     wait_until_idle(&env.host, &user).await;
 

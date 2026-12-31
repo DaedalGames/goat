@@ -255,7 +255,6 @@ pub(crate) async fn authorize_host(
                 )
             })?;
             authorize_local_owner(host, caller, "Deleting a project").map_err(|e| *e)?;
-            require_full_access(host, caller, "Project deletion").map_err(|e| *e)?;
             if !decoded.confirm {
                 return Err(SurfaceError::new(
                     ErrorCode::InvalidRequest,

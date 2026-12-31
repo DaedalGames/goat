@@ -527,6 +527,11 @@ async fn an_approved_decommission_runs_on_the_retry_with_the_same_key() {
         "{}",
         cards[0].summary
     );
+    let text = cards[0].context.as_deref().unwrap_or_default();
+    assert!(
+        text.contains("active runs") && !text.contains("leaveMesh"),
+        "{text}"
+    );
 
     env.resolve(&tid, &handoff, RequestOutcome::Accept).await;
     let ran = env.call(&token, path, args).await;

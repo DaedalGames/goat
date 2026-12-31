@@ -80,6 +80,19 @@ pub(crate) fn agent_view(result: SshConnectResult) -> Value {
     value
 }
 
+/// An agent's call keeps no pending review, even when it is cancelled, so agent calls never crowd out
+/// a person's.
+struct AgentReview<'a> {
+    connector: &'a crate::ssh::connect::SshConnector,
+    token: String,
+}
+
+impl Drop for AgentReview<'_> {
+    fn drop(&mut self) {
+        self.connector.withdraw_review(&self.token);
+    }
+}
+
 /// `ssh.host_add` / `connection.add_ssh`: check the host, install or start GOAT there and join it to
 /// this fleet, as `ssh_connect` without a trust token.
 pub(crate) async fn handle_host_add(host: &Host, caller: &Caller, args: Value) -> SurfaceResult {
@@ -123,24 +136,23 @@ pub(crate) async fn handle_host_add(host: &Host, caller: &Caller, args: Value) -
         let (Some(key), Some(token)) = (result.host_key.clone(), result.trust_token.clone()) else {
             return refusal::internal("ssh_review_missing", "The SSH host key could not be read.");
         };
+        let review = |token| AgentReview {
+            connector: &connector,
+            token,
+        };
+        let reviewed = review(token);
         // The approval takes the same lock.
         drop(fenced);
-        let allowed = authorize_ssh_host_trust(host, caller, &args, &key).await;
-        let _fenced = match (allowed, host.fence(caller).await) {
-            (Ok(()), Ok(guard)) => guard,
-            // An agent's call keeps no pending review, so agent calls never crowd out a person's.
-            (Err(refused), _) => {
-                connector.withdraw_review(&token);
-                return refused;
-            }
-            (_, Err(refused)) => {
-                connector.withdraw_review(&token);
-                return *refused;
-            }
+        if let Err(refused) = authorize_ssh_host_trust(host, caller, &args, &key).await {
+            return refused;
+        }
+        let _fenced = match host.fence(caller).await {
+            Ok(guard) => guard,
+            Err(refused) => return *refused,
         };
-        result = connect(Some(&token)).await;
-        if let Some(token) = result.trust_token.as_deref() {
-            connector.withdraw_review(token);
+        result = connect(Some(&reviewed.token)).await;
+        if let Some(token) = result.trust_token.take() {
+            drop(review(token));
             return refusal::precondition(
                 "host_key_unverified",
                 "The host showed another key after the approval, so nothing was pinned. Call again to review it.",
@@ -540,6 +552,7 @@ mod tests {
         let launch = |thread: &ThreadId, machine: Option<&str>| {
             let lineage = json!({
                 "kind": "launch", "threadId": thread.as_str(), "environmentId": machine,
+                "environmentLabel": machine,
             });
             let lineage = serde_json::from_value(lineage).unwrap();
             let thread = new(ThreadKind::User, None, Some(lineage));

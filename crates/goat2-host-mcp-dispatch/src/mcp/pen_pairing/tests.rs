@@ -246,10 +246,12 @@ async fn full_access_attaches_detaches_retrusts_and_forgets_a_machine_directly()
         "mode": "retrust", "penNodeId": VM_NEW_PEN_NODE, "deviceId": VM_DEVICE_ID,
         "clientRequestId": "vm-3",
     });
-    let trusted = lab.ok(&lab.full, "pen.pair_machine", retrust).await;
+    let trusted = lab.ok(&lab.full, "pen.pair_machine", retrust.clone()).await;
     assert_eq!(trusted["formerPenNodeId"], VM_PEN_NODE);
     let bound = lab.pen_links.bound_node_for_device(VM_DEVICE_ID);
     assert_eq!(bound.as_deref(), Some(VM_NEW_PEN_NODE));
+    let settled = lab.call(&lab.full, "pen.pair_machine", retrust).await;
+    assert!(!settled.is_ok(), "the alert is gone: {settled:?}");
 
     let forget = json!({"target": VM_DEVICE_ID, "mode": "forget", "clientRequestId": "vm-4"});
     lab.ok(&lab.full, "pen.unpair_machine", forget).await;
@@ -412,6 +414,10 @@ async fn a_phone_is_invited_answered_with_its_code_and_cancelled() {
     assert_eq!(phones.rows().len(), 1);
     assert_eq!(phones.rows()[0].name, "Owner iPhone");
 
+    let unknown = json!({"pairingId": "pairing-none", "accept": false, "clientRequestId": "ph-6"});
+    let refused = lab.call(&lab.full, path, unknown).await;
+    assert!(!refused.is_ok(), "{refused:?}");
+
     let path = "pen.cancel_phone_invite";
     let used = json!({"inviteId": invite_id, "clientRequestId": "ph-3"});
     assert_eq!(
@@ -422,6 +428,22 @@ async fn a_phone_is_invited_answered_with_its_code_and_cancelled() {
     let second = lab.ok(&lab.full, "pen.create_phone_invite", args).await;
     let live = json!({"inviteId": second["inviteId"], "clientRequestId": "ph-5"});
     lab.ok(&lab.full, path, live).await;
+
+    let args = json!({"clientRequestId": "ph-7"});
+    let third = lab.ok(&lab.full, "pen.create_phone_invite", args).await;
+    let (pairing_id, _rx) = phones
+        .start_pairing(
+            third["inviteId"].as_str().unwrap(),
+            "Z2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2c",
+            "115599".to_owned(),
+            "Stranger".to_owned(),
+            "ios".to_owned(),
+            None,
+        )
+        .expect("pairing started");
+    let decline = json!({"pairingId": pairing_id, "accept": false, "clientRequestId": "ph-8"});
+    lab.ok(&lab.full, "pen.answer_phone_pairing", decline).await;
+    assert_eq!(phones.rows().len(), 1, "a declined phone is not added");
 }
 
 #[cfg(unix)]
