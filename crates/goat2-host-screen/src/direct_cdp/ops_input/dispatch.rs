@@ -12,25 +12,8 @@ pub(super) const MAX_KEY_CHARS: usize = 64;
 pub(super) const RICH_EDITORS: &str = ".ProseMirror,.monaco-editor,.cm-editor,.ace_editor,.CodeMirror,[data-lexical-editor],[data-slate-editor],.DraftEditor-root,.ql-editor";
 
 /// Read the keyboard destination and its text handling together so classification cannot outlive the focus check.
-pub(crate) const ACTIVE_INPUT_KIND_FN: &str = concat!(
-    r#"(function(args, node) {
-  if (args) {
-    var ref = node || globalThis.__goat2_isolated_reg__.idToEl.get(args.backendNodeId);
-    var target = ref instanceof WeakRef ? ref.deref() : ref;
-    if (!"#,
-    include_str!("../../../../../packages/browser-core/src/page-scripts/parts/holds_focus.js"),
-    r#"(target)) return null;
-  }
-  var e = document.activeElement;
-  for (var depth = 0; e && depth < 32; depth += 1) {
-    var inner = e.shadowRoot?.activeElement || e.contentDocument?.activeElement;
-    if (!inner) break;
-    e = inner;
-  }
-  if (e?.isContentEditable || e?.closest(".ProseMirror,.monaco-editor,.cm-editor,.ace_editor,.CodeMirror,[data-lexical-editor],[data-slate-editor],.DraftEditor-root,.ql-editor")) return "rich";
-  return e?.tagName === "TEXTAREA" ? "textarea" : "input";
-})"#
-);
+pub(crate) const ACTIVE_INPUT_KIND_FN: &str =
+    include_str!("../../../../../packages/browser-core/src/page-scripts/active_input_kind.js");
 
 pub(super) fn parse_modifiers(raw: Option<&Value>) -> Option<Vec<String>> {
     let Some(raw) = raw else {

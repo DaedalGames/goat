@@ -124,7 +124,7 @@ function classifyFetchError(message: string, crossOrigin: boolean): "cors" | "cs
   return "network";
 }
 
-const HOLDS_FOCUS = readFileSync(new URL("../../../../../packages/browser-core/src/page-scripts/parts/holds_focus.js", import.meta.url), "utf8");
+const ACTIVE_INPUT_KIND = readFileSync(new URL("../../../../../packages/browser-core/src/page-scripts/active_input_kind.js", import.meta.url), "utf8");
 
 async function probeWorld(found: LiveSession, frameId?: string): Promise<number | undefined> {
   const frame = frameId ?? await readTopFrameId(found.send);
@@ -539,7 +539,7 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
           if (el.getAttribute("aria-selected") === "true" || el.selected === true) states.push("selected");
           if (el.getAttribute("aria-expanded") === "true") states.push("expanded");
           if (el.getAttribute("aria-pressed") === "true") states.push("pressed");
-          if (${Boolean(world)} && ${HOLDS_FOCUS}(el)) states.push("focused");
+          if (${Boolean(world)} && ${ACTIVE_INPUT_KIND}(null, el)) states.push("focused");
           const out = { exists: true, states };
           if (type === "checkbox" || type === "radio" || el.getAttribute("aria-checked") !== null) {
             out.checked = el.checked === true || el.getAttribute("aria-checked") === "true";
