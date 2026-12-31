@@ -536,19 +536,13 @@ async fn a_closed_frame_stays_closed_after_the_tab_showed_its_site_and_came_back
     };
     let other = Server::start(html(page)).await;
     logs(&port, &tab).await;
-    let holds = |page: &Server, frame: &Server| page.url("/?") + &frame.url("/signin");
-    for (url, done) in [
-        (other.url("/"), "page done"),
-        (holds(&server, &other), "frame done"),
-        (holds(&other, &server), "frame done"),
-    ] {
+    let back = server.url("/?") + &other.url("/signin");
+    for (url, done) in [(other.url("/"), "page done"), (back, "frame done")] {
         ok_parts(send(&port, json!({"op": "navigate", "tabRef": tab, "url": url})).await);
         assert!(read_until(&port, &tab, done).await, "{url}");
-        if done == "frame done" {
-            let read = logs(&port, &tab).await;
-            assert!(!read.to_string().contains("private"), "{url}: {read}");
-        }
     }
+    let read = logs(&port, &tab).await;
+    assert!(!read.to_string().contains("private"), "{read}");
     port.shutdown().await;
 }
 

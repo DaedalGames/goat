@@ -54,10 +54,9 @@ test("I3b: oversized page log strings/URLs are bounded at insertion and reattach
   // Logged before the console was off, and repeated when it comes back.
   const early = () => h.cdpEvent("Runtime.consoleAPICalled", { type: "log", args: [{ type: "string", value: "early b" }], timestamp: 5 });
   early();
-  const again = port.logs(ref, 0);
-  await flush();
+  await port.logs(ref, 0);
   early();
-  assert.equal(JSON.stringify(await again).split("early b").length, 2);
+  assert.equal(JSON.stringify(await port.logs(ref, 0)).split("early b").length, 2);
   assert.deepEqual(switches().slice(before.length), ["Runtime.disable", "Runtime.enable"]);
 
   // DevTools held the debugger meanwhile: the console comes back on the same site only.
