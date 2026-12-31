@@ -86,3 +86,17 @@ each tile. When the region disappears, Compose gets its end callback and Android
 rectangle. `MainActivity.kt:281` reuses the content view when the screen changes. The keyboard
 focus test and the native approval case passed. With the host Rust library the focused suite passed
 26 tests after combining capture search with all 50 updates in the composing-text test.
+
+Review of `58237dcd97a` found two boundaries that both failed with the tests in `e5ad58ea8ca`.
+An approval with the same bounds as its predecessor lost the next tile. A user upload and a
+child attachment both appeared internal when their provider echoes were on a separate page.
+
+- `233dd0817d8` reconciles accepted user uploads in `ThreadPageMerge.kt:14–26` when the older page
+  loads and on refresh. The original attachment ids remain available to the app for both sources.
+  This regression uses the real Rust parser, so it runs with the other Rust list tests.
+- `4cb788e8b53` ends the capture when the selected request leaves composition. The host is now
+  in `designsystem/components/ScrollCaptureComposeView.kt`. The image callback can cancel a draw
+  waiting for the next frame. The pending card remains free to reflect the latest decision.
+- Observed 38 focused Android tests passing with Rust bindings, including both new cases.
+  The existing capture harness has a file-scoped test line allowance for real Android surface
+  setup, multi-tile checks and theme captures shared by the activity and thread components.
