@@ -219,6 +219,11 @@ internal class LiveHostRpcSessionCoordinator(
         sub.bridgeSubscriptionId?.takeIf { it.isNotBlank() } ?: sub.ffiSubscriptionId?.takeIf { it.isNotBlank() }
     }
 
+    /** The connection that carries a subscription. For a computer behind a hub that is the hub. */
+    fun environmentOf(subscriptionId: String): String? = synchronized(lock) {
+        desiredByEnv.entries.firstOrNull { (_, subs) -> subs.values.any { it.bridgeSubscriptionId == subscriptionId } }?.key
+    }
+
     fun updateSubscriptionCursor(environmentId: String, scopeId: String, cursor: String?) = synchronized(lock) {
         val sub = desiredByEnv[environmentId]?.get(scopeId) ?: return@synchronized
         val normalized = cursor?.takeIf { it.isNotBlank() }

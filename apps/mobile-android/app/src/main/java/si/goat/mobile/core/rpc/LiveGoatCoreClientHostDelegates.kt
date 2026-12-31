@@ -161,7 +161,7 @@ internal class LiveGoatCoreClientLiveViewRpc(
         runtime.unsubscribeOnHost(environmentId, subId)
 
     override fun registerPreviewFrameListener(subId: String, listener: (JSONObject) -> Unit): AutoCloseable =
-        runtime.frames.registerPreviewFrameListener(subId, listener = listener)
+        runtime.frames.registerPreviewFrameListener(subId, runtime.rpcCoordinator.environmentOf(subId), listener)
 
     override fun registerLiveViewControlListener(threadId: String, listener: (JSONObject) -> Unit): AutoCloseable =
         runtime.frames.registerLiveViewControlListener(threadId, listener)

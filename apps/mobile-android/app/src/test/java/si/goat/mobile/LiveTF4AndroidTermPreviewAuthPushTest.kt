@@ -32,6 +32,8 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import si.goat.mobile.core.ffi.NativeClientChange
+import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.push.ClientPresenceClient
 import si.goat.mobile.core.auth.CloudAuthHttpTransport
 import si.goat.mobile.core.auth.CloudHttpResponse
@@ -379,22 +381,18 @@ class LiveTF4AndroidTermPreviewAuthPushTest {
             assertEquals(0.25, image.cursor!!.fy, 0.0001)
             assertEquals("acting", image.cursor!!.phase)
 
+            // Another machine goes away. A page at rest is not sent again, so its picture has to stay.
+            bridge.emitInboundFrame("env-2", "sock-2", """{"type":"phone_hello","environmentId":"env-2","label":"Mini"}""")
+            runCurrent()
+            assertTrue(live.workspace.value.hosts.any { it.id == "env-2" && it.isOnline })
+            bridge.emitChange(NativeClientChange(NativeChangeKind.SOCKET_STATE_CHANGED, "env-2", socketId = "sock-2", connected = false, closeCode = 1006, revision = 9L))
+            runCurrent()
+            assertFalse(live.workspace.value.hosts.any { it.id == "env-2" && it.isOnline })
+            assertEquals(7L, vm.uiState.value.frame?.seq)
+
             // live_view_control_changed updates controller state
-            bridge.emitInboundFrame(
-                "env-1",
-                "sock-1",
-                JSONObject()
-                    .put("type", "live_view_control_changed")
-                    .put(
-                        "control",
-                        JSONObject()
-                            .put("threadId", "t-1")
-                            .put("controller", "you")
-                            .put("canOperate", true)
-                            .put("generation", 4),
-                    )
-                    .toString(),
-            )
+            val control = JSONObject().put("threadId", "t-1").put("controller", "you").put("canOperate", true).put("generation", 4)
+            bridge.emitInboundFrame("env-1", "sock-1", JSONObject().put("type", "live_view_control_changed").put("control", control).toString())
             assertEquals(RemoteBrowserController.YOU, vm.uiState.value.control.controller)
             assertEquals(4L, vm.uiState.value.control.generation)
 
@@ -411,6 +409,8 @@ class LiveTF4AndroidTermPreviewAuthPushTest {
             )
             assertNull(vm.uiState.value.frame)
             assertEquals("privacy_curtain", vm.uiState.value.streamUnavailableReason)
+            live.runtime.frames.notifyPreviewEnvironmentDisconnected("env-1")
+            assertEquals("disconnected", vm.uiState.value.streamUnavailableReason)
         } finally {
             handle.close()
         }

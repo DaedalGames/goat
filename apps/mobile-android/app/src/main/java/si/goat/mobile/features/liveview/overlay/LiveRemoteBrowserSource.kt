@@ -337,6 +337,9 @@ internal class LiveRemoteBrowserSource(
                 params = params,
             ) ?: return false
             val newListener = liveRpc?.registerPreviewFrameListener(assignedSubId) { root ->
+                // The person chose another tab, and its own stream has not started yet.
+                val shown = viewModel.uiState.value.selectedTabId
+                if (cleanTabId != null && shown != null && shown != cleanTabId) return@registerPreviewFrameListener
                 val event = root.optJSONObject("event") ?: root
                 when (event.optString("type", "").lowercase(Locale.US)) {
                     "frame" -> {

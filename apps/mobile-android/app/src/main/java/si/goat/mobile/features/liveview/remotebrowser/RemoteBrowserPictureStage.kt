@@ -36,6 +36,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -92,15 +93,18 @@ internal fun RemoteBrowserStage(
         contentAlignment = Alignment.Center,
     ) {
         if (hasLivePicture) {
-            RemoteBrowserPictureCard(
-                frame = frame!!,
-                surface = state.control.surface,
-                showsCursor = state.showsCursor,
-                canInteract = state.canInteract,
-                interactionKey = state.selectedTabId to state.canInteract,
-                onTap = onTap,
-                onScroll = onScroll,
-            )
+            // Another tab starts anew, so a picture that is still being decoded does not show in it.
+            key(state.selectedTabId) {
+                RemoteBrowserPictureCard(
+                    frame = frame!!,
+                    surface = state.control.surface,
+                    showsCursor = state.showsCursor,
+                    canInteract = state.canInteract,
+                    interactionKey = state.selectedTabId to state.canInteract,
+                    onTap = onTap,
+                    onScroll = onScroll,
+                )
+            }
         } else if (state.showsOpenPageForm) {
             RemoteBrowserOpenPageForm(state, viewModel)
         } else {
@@ -142,10 +146,6 @@ private fun RemoteBrowserPictureCard(
     var zoom by remember { mutableStateOf(RemoteBrowserViewportZoomState.IDENTITY) }
     var lastTapTimeMs by remember { mutableStateOf(0L) }
     var lastTapOffset by remember { mutableStateOf(Offset.Zero) }
-
-    LaunchedEffect(interactionKey.first) {
-        zoom = RemoteBrowserViewportZoomState.IDENTITY
-    }
 
     Box(
         modifier = Modifier
