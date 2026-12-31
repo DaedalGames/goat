@@ -790,31 +790,19 @@ class Beta15PrBoardBotParityTest {
             ),
         )
 
-        // 1. Remote report resolves remote-machine encoded thread id to real title & scoped target.
-        val resolvedReport = ThreadDeliverySourceResolver.resolve(
-            threadId = "thr_80aa11223344bf3c",
-            machine = "macbookpro2",
-            threads = threads,
-            hosts = hosts,
-            currentEnvironmentId = "env-hub",
-        )
+        fun resolve(id: String?, machine: String?) =
+            ThreadDeliverySourceResolver.resolve(id, machine, threads, hosts, "env-hub")
+
+        val resolvedReport = resolve("thr_80aa11223344bf3c", "macbookpro2")
         assertNotNull(resolvedReport)
         assertEquals("iOS Build 16 Release Audit", resolvedReport!!.title)
         assertEquals("env-hub::$remoteEncodedId", resolvedReport.targetThreadId)
 
-        // 2. Cross-thread message resolves real thread title across linked environment ("mbp-hub (uuid)").
-        val resolvedCross = ThreadDeliverySourceResolver.resolve(
-            threadId = "thr_shuffle_99",
-            machine = "mbp-hub (3c8c75d1-921f-40c9-9642-4a7c436875bf)",
-            threads = threads,
-            hosts = hosts,
-            currentEnvironmentId = "env-hub",
-        )
+        val resolvedCross = resolve("thr_shuffle_99", "mbp-hub (3c8c75d1-921f-40c9-9642-4a7c436875bf)")
         assertNotNull(resolvedCross)
         assertEquals("셔플 코디네이터", resolvedCross!!.title)
         assertEquals("env-mbp::thr_shuffle_99", resolvedCross.targetThreadId)
 
-        // 3. Compose tap-to-open tests for Remote Report, Cross-Thread, PR Watch, and Board Wake cards!
         val parsedReports = ThreadRemoteReportsParser.parse(
             """
             <remote_reports>
@@ -847,9 +835,7 @@ class Beta15PrBoardBotParityTest {
                             parsed = parsedReports,
                             onCopy = {},
                             onOpenThreadLink = { openedThreads.add(it) },
-                            resolveSource = { tid, mach ->
-                                ThreadDeliverySourceResolver.resolve(tid, mach, threads, hosts, "env-hub")
-                            },
+                            resolveSource = ::resolve,
                         )
                         ThreadInternalDeliveryCard(
                             id = "ct-1",
@@ -858,9 +844,7 @@ class Beta15PrBoardBotParityTest {
                             attachments = emptyList(),
                             onCopy = {},
                             onOpenThreadLink = { openedThreads.add(it) },
-                            resolveSource = { tid, mach ->
-                                ThreadDeliverySourceResolver.resolve(tid, mach, threads, hosts, "env-hub")
-                            },
+                            resolveSource = ::resolve,
                         )
                         ThreadPrWatchEventRow(
                             id = "pr-nav",
@@ -888,19 +872,35 @@ class Beta15PrBoardBotParityTest {
             assertTrue("Remote report card must display real resolved thread title", texts.any { it.contains("iOS Build 16 Release Audit") })
             assertTrue("Cross-thread card must display real resolved thread title", texts.any { it.contains("셔플 코디네이터") })
 
-            val reportOpenBtn = nodes.first { it.config.getOrNull(SemanticsProperties.TestTag) == "remote-report-open-${parsedReports.reports.single().id}" }
-            reportOpenBtn.config.getOrNull(SemanticsActions.OnClick)?.action?.invoke()
-
-            val crossOpenBtn = nodes.first { it.config.getOrNull(SemanticsProperties.TestTag) == "delivery-open-ct-1" }
-            crossOpenBtn.config.getOrNull(SemanticsActions.OnClick)?.action?.invoke()
-
-            val prOpenBtn = nodes.first { it.config.getOrNull(SemanticsProperties.TestTag) == "thread-pr-watch-open-pr-nav" }
-            prOpenBtn.config.getOrNull(SemanticsActions.OnClick)?.action?.invoke()
-
-            val boardOpenBtn = nodes.first { it.config.getOrNull(SemanticsProperties.TestTag) == "thread-board-wake-open-bw-nav" }
-            boardOpenBtn.config.getOrNull(SemanticsActions.OnClick)?.action?.invoke()
-
-            idleFrames(4)
+            fun node(tag: String) = collectAllSemanticsNodes(controller.get()).first {
+                it.config.getOrNull(SemanticsProperties.TestTag) == tag
+            }
+            fun click(tag: String) {
+                assertTrue(node(tag).config[SemanticsActions.OnClick].action!!.invoke())
+                idleFrames()
+            }
+            val minTouch = 48 * controller.get().resources.displayMetrics.density
+            fun checkActions(prefix: String, id: String) {
+                val open = "$prefix-open-$id"
+                val toggle = "$prefix-toggle-$id"
+                val source = node(open).boundsInRoot
+                val disclosure = node(toggle).boundsInRoot
+                assertTrue(source.minDimension >= minTouch && disclosure.minDimension >= minTouch)
+                assertFalse(source.overlaps(disclosure))
+                click(open)
+                fun assertState(label: Int) = assertEquals(
+                    controller.get().getString(label), node(toggle).config[SemanticsProperties.StateDescription],
+                )
+                assertState(R.string.rich_details_collapsed)
+                click(toggle)
+                assertState(R.string.rich_details_expanded)
+                click(toggle)
+                assertState(R.string.rich_details_collapsed)
+            }
+            checkActions("remote-report", parsedReports.reports.single().id)
+            checkActions("delivery", "ct-1")
+            click("thread-pr-watch-open-pr-nav")
+            click("thread-board-wake-open-bw-nav")
 
             assertEquals(
                 listOf("env-hub::$remoteEncodedId", "env-mbp::thr_shuffle_99"),
