@@ -7,19 +7,26 @@ import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { useWebT } from "../i18n/index.ts";
 import { fillVisibleSecretCard, useVisibleSecretCard } from "../dock/secretRequestDraftStore.ts";
 import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
-import { LockIcon } from "../components/solar";
+import { LockIcon, XIcon } from "../components/solar";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { threadKeyForSecretScope } from "./composerSecretScope.ts";
-import { releaseAround, releaseAsIs, releaseRedacted, shieldedValues, useSecretShield, type SecretShield } from "./composerSecretShield.ts";
+import { dropSecretShield, releaseAround, releaseAsIs, releaseRedacted, shieldedValues, useSecretShield, type SecretShield, type ShieldRelease } from "./composerSecretShield.ts";
 import { holdShieldedKeys, saveShieldedKeys, type ShieldProblem } from "./composerSecretShieldActions.ts";
 
-export function ComposerSecretShieldBar({ scopeKey }: { readonly scopeKey: string }) {
-  const shield = useSecretShield(scopeKey);
-  return shield ? <ShieldChoices key={shield.id} scopeKey={scopeKey} shield={shield} /> : null;
+interface ShieldBarProps {
+  readonly scopeKey: string;
+  /** The composer takes no text now, for example while a card is open. The text waits until it does. */
+  readonly disabled: boolean;
+  readonly onInsertText: ShieldRelease;
 }
 
-function ShieldChoices({ scopeKey, shield }: { readonly scopeKey: string; readonly shield: SecretShield }) {
+export function ComposerSecretShieldBar(props: ShieldBarProps) {
+  const shield = useSecretShield(props.scopeKey);
+  return shield ? <ShieldChoices key={shield.id} shield={shield} {...props} /> : null;
+}
+
+function ShieldChoices({ scopeKey, shield, disabled, onInsertText }: ShieldBarProps & { readonly shield: SecretShield }) {
   const t = useWebT();
   const client = useOptionalHostClient();
   const titleId = useId();
@@ -33,6 +40,8 @@ function ShieldChoices({ scopeKey, shield }: { readonly scopeKey: string; readon
   // The host keeps a value only for a thread of its own that already exists.
   const holdThread = threadKey !== null && parts === null ? (threadKey as ThreadId) : null;
   const only = shield.keys.length === 1 ? shield.keys[0] : undefined;
+
+  const locked = busy || disabled;
 
   const wait = (work: Promise<ShieldProblem | null>) => {
     setBusy(true);
@@ -55,15 +64,18 @@ function ShieldChoices({ scopeKey, shield }: { readonly scopeKey: string; readon
       className="mb-2 flex flex-col gap-2 rounded-md bg-(--surface-code-well) px-3 py-2 text-xs text-foreground"
       onSubmit={(event) => {
         event.preventDefault();
-        if (busy) return;
-        if (naming) wait(saveShieldedKeys(scopeKey, shield, client, new FormData(event.currentTarget), t("composer.secretVaultDescription")));
+        if (locked) return;
+        if (naming) wait(saveShieldedKeys(scopeKey, shield, onInsertText, client, new FormData(event.currentTarget), t("composer.secretVaultDescription")));
         else setNaming(true);
       }}
     >
-      <p id={titleId} role="status" className="flex items-start gap-1.5">
+      <div className="flex items-start gap-1.5">
         <LockIcon className="mt-px size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-        <span>{t(shield.purpose === "paste" ? "composer.shield.pasteTitle" : "composer.shield.sendTitle")}</span>
-      </p>
+        <p id={titleId} role="alert" className="min-w-0 flex-1">{t(shield.purpose === "paste" ? "composer.shield.pasteTitle" : "composer.shield.sendTitle")}</p>
+        <Button type="button" size="icon-micro" variant="ghost-muted" disabled={busy} aria-label={t("composer.secretCancel")} data-shield-action="cancel" onClick={() => dropSecretShield(scopeKey, shield.id)}>
+          <XIcon aria-hidden="true" />
+        </Button>
+      </div>
       <ul className="flex flex-col gap-1.5">
         {shield.keys.map((key, index) => (
           <li key={key.name} className="flex min-w-0 items-center gap-2">
@@ -77,7 +89,7 @@ function ShieldChoices({ scopeKey, shield }: { readonly scopeKey: string; readon
                 autoComplete="off"
                 autoCapitalize="off"
                 spellCheck={false}
-                readOnly={busy}
+                readOnly={busy || problem?.saved?.includes(key.name) === true}
               />
             ) : (
               <span className="min-w-0 truncate font-medium">{t(key.categoryKey)}</span>
@@ -86,11 +98,11 @@ function ShieldChoices({ scopeKey, shield }: { readonly scopeKey: string; readon
           </li>
         ))}
       </ul>
-      {problem !== null ? <p role="alert" className="text-destructive">{problem.message || t(problem.key, { name: problem.name ?? "" })}</p> : null}
+      {problem !== null ? <p role="alert" data-shield-problem="" className="text-destructive">{problem.message || t(problem.key, { name: problem.name ?? "" })}</p> : null}
       <div className="flex flex-wrap items-center gap-1.5">
-        <Button type="submit" size="xs" disabled={busy} data-shield-action="save">{t(busy ? "composer.secretSavingToVault" : "composer.shield.save")}</Button>
+        <Button type="submit" size="xs" disabled={locked} data-shield-action="save">{t(busy ? "composer.secretSavingToVault" : "composer.shield.save")}</Button>
         {client !== null && holdThread !== null && holdable ? (
-          <Button type="button" size="xs" variant="ghost" disabled={busy} data-shield-action="hold" onClick={() => wait(holdShieldedKeys(scopeKey, shield, client, holdThread))}>{t("composer.shield.hold")}</Button>
+          <Button type="button" size="xs" variant="ghost" disabled={locked} data-shield-action="hold" onClick={() => wait(holdShieldedKeys(scopeKey, shield, onInsertText, client, holdThread))}>{t("composer.shield.hold")}</Button>
         ) : null}
         {card !== null && only ? (
           <Button
@@ -102,18 +114,19 @@ function ShieldChoices({ scopeKey, shield }: { readonly scopeKey: string; readon
             onClick={() => {
               const value = shieldedValues(shield.id).get(only.name);
               if (value === undefined) return;
+              // An open card locks the message, so text around the key keeps waiting. The card takes the focus last.
+              releaseAround(scopeKey, shield.id, onInsertText);
               fillVisibleSecretCard(card, value);
-              releaseAround(scopeKey, shield.id);
             }}
           >
             {t("composer.secretFillCard")}
           </Button>
         ) : null}
-        <Button type="button" size="xs" variant="ghost" disabled={busy} data-shield-action="redact" onClick={() => releaseRedacted(scopeKey, shield.id)}>
+        <Button type="button" size="xs" variant="ghost" disabled={locked} data-shield-action="redact" onClick={() => releaseRedacted(scopeKey, shield.id, onInsertText)}>
           {t(shield.purpose === "paste" ? "composer.shield.pasteRedacted" : "composer.shield.sendRedacted")}
         </Button>
-        <Button type="button" size="xs" variant="ghost-muted" disabled={busy} data-shield-action="ignore" onClick={() => releaseAsIs(scopeKey, shield.id)}>
-          {t(shield.purpose === "paste" ? "composer.shield.ignore" : "composer.shield.sendAnyway")}
+        <Button type="button" size="xs" variant="ghost-muted" disabled={locked} data-shield-action="as-is" onClick={() => releaseAsIs(scopeKey, shield.id, onInsertText)}>
+          {t(shield.purpose === "paste" ? "composer.shield.pasteAsIs" : "composer.shield.sendAnyway")}
         </Button>
       </div>
       {client !== null && holdThread !== null && holdable ? <p className="text-muted-foreground">{t("composer.shield.holdHint")}</p> : null}

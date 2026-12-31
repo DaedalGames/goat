@@ -280,7 +280,7 @@
   "composer.shield.holdFull": "Das Geheimnis konnte nicht bereitgehalten werden. Pro Thread sind höchstens vier gleichzeitig möglich.",
   "composer.shield.holdHint": "Bereitgehalten wird das Geheimnis 15 Minuten lang für eine Verwendung in Desktop- oder Handy-Apps. Für Websites und API-Schlüssel speichere es im Vault.",
   "composer.shield.holdUnavailable": "Dieser Computer kann noch keine Geheimnisse bereithalten. Speichere es stattdessen im Vault.",
-  "composer.shield.ignore": "Ignorieren",
+  "composer.shield.pasteAsIs": "Unverändert einfügen",
   "composer.shield.pasteRedacted": "Geschwärzt einfügen",
   "composer.shield.pasteTitle": "Der eingefügte Text enthält ein Geheimnis. In deiner Nachricht steht noch nichts davon.",
   "composer.shield.save": "Im Vault speichern und anhängen",

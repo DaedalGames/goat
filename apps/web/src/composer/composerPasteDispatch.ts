@@ -4,6 +4,7 @@
 // The @goat2/secret-redaction/text detector chunk is loaded lazily on first secret-candidate paste so
 // threads first-frame JS stays lean while event.preventDefault() still runs synchronously on every candidate.
 import { isOnlyMacOsEphemeralTempPaths, type ComposerPasteClassification } from "@goat2/client";
+import type { Slice } from "@tiptap/pm/model";
 import { TextSelection } from "@tiptap/pm/state";
 import type { EditorView } from "@tiptap/pm/view";
 import type { HostClient } from "../host/client.ts";
@@ -137,20 +138,20 @@ function finalizePlainTextPaste({ view, cb, text, classification, pasteAsPlainTe
   return false;
 }
 
-/** Keeps the text out of the editor until the person decides what happens to its keys. */
-function shieldPaste(view: EditorView, getCallbacks: () => ComposerPasteCallbacks, text: string, matches: ReadonlyArray<ComposerSecretMatch>, pasteAsPlainText: boolean): void {
-  const { secretScopeKey } = getCallbacks();
-  raiseSecretShield(secretScopeKey, "paste", {
-    text,
-    matches,
-    release: (decided, chips) => {
-      const cb = getCallbacks();
-      if (view.isDestroyed || cb.disabled || cb.secretScopeKey !== secretScopeKey) return;
-      finalizePlainTextPaste({ view, cb, text: decided, classification: classifyPaste(view, cb, decided, pasteAsPlainText), pasteAsPlainText, forceDispatch: true, chips });
-      view.focus();
-    },
-  });
+/** Puts text that waited in the secret shield at the cursor. False while the composer takes no text. */
+export function insertDecidedText(view: EditorView, cb: ComposerPasteCallbacks, text: string, chips: ReadonlyArray<SecretChipAttrs>, pasteAsPlainText: boolean): boolean {
+  if (view.isDestroyed || cb.disabled) return false;
+  finalizePlainTextPaste({ view, cb, text, classification: classifyPaste(view, cb, text, pasteAsPlainText), pasteAsPlainText, forceDispatch: true, chips });
+  view.focus();
+  return true;
 }
+
+/** The text that formatted content puts into the message. A chip counts with the reference that it carries. */
+function textOfSlice(slice: Slice): string {
+  return slice.content.textBetween(0, slice.content.size, "\n", (leaf) => String(leaf.attrs.source ?? "\n"));
+}
+
+const withoutHiddenChars = (text: string) => evaluateLargePaste({ text, canAttach: false }).sanitizedText;
 
 function classifyPaste(view: EditorView, cb: ComposerPasteCallbacks, text: string, pasteAsPlainText: boolean): ComposerPasteClassification {
   return evaluateLargePaste({
@@ -166,6 +167,7 @@ function classifyPaste(view: EditorView, cb: ComposerPasteCallbacks, text: strin
 export function handleComposerEditorPaste(
   view: EditorView,
   event: ClipboardEvent,
+  slice: Slice,
   getCallbacks: () => ComposerPasteCallbacks,
   pasteAsPlainText: boolean,
 ): boolean {
@@ -212,7 +214,7 @@ export function handleComposerEditorPaste(
     }
   }
 
-  return insertExternalText(view, event, plainText, getCallbacks, pasteAsPlainText);
+  return insertExternalText(view, event, plainText, html === "" ? "" : textOfSlice(slice), getCallbacks, pasteAsPlainText);
 }
 
 /**
@@ -222,20 +224,21 @@ export function handleComposerEditorPaste(
 export function handleComposerEditorDrop(
   view: EditorView,
   event: DragEvent,
-  droppedText: string,
+  slice: Slice,
   moved: boolean,
   getCallbacks: () => ComposerPasteCallbacks,
 ): boolean {
   const transfer = event.dataTransfer;
   if (moved || !transfer || transfer.files.length > 0 || getCallbacks().disabled) return false;
+  const droppedText = textOfSlice(slice);
   const text = transfer.getData("text/plain") || droppedText;
-  if (!mightContainHighConfidenceSecret(evaluateLargePaste({ text, canAttach: false }).sanitizedText)) return false;
+  if (![text, droppedText].some((candidate) => mightContainHighConfidenceSecret(withoutHiddenChars(candidate)))) return false;
   const position = view.posAtCoords({ left: event.clientX, top: event.clientY });
   if (position) {
     view.dispatch(view.state.tr.setSelection(TextSelection.near(view.state.doc.resolve(position.pos))));
   }
   event.preventDefault();
-  if (!insertExternalText(view, event, text, getCallbacks, false)) dispatchPlainTextPaste(view, text);
+  if (!insertExternalText(view, event, text, droppedText, getCallbacks, false)) dispatchPlainTextPaste(view, text);
   return true;
 }
 
@@ -243,11 +246,13 @@ function insertExternalText(
   view: EditorView,
   event: Event,
   plainText: string,
+  /** What the editor would insert, which can differ from the plain text. */
+  formattedText: string,
   getCallbacks: () => ComposerPasteCallbacks,
   pasteAsPlainText: boolean,
 ): boolean {
   const cb = getCallbacks();
-  if (plainText.length === 0) return false;
+  if (plainText.length === 0 && formattedText.length === 0) return false;
   // Hidden characters go first, so that they cannot hide a key.
   const classification = classifyPaste(view, cb, plainText, pasteAsPlainText);
   if (classification.strippedHiddenChars > 0) {
@@ -262,23 +267,27 @@ function insertExternalText(
     });
   }
   const text = classification.sanitizedText;
+  const suspects = [text, withoutHiddenChars(formattedText)].filter(mightContainHighConfidenceSecret);
   // Once the detector is here, text without a key keeps the editor's own paste and its formatting.
-  if (mightContainHighConfidenceSecret(text) && cachedFinder?.(text).length !== 0) {
+  if (suspects.some((suspect) => cachedFinder?.(suspect).length !== 0)) {
     // The paste stops here, also while the detector's chunk still loads.
     event.preventDefault();
     const { secretScopeKey } = cb;
     const decide = (find: SecretFinder) => {
       const latest = getCallbacks();
-      if (view.isDestroyed || latest.disabled || latest.secretScopeKey !== secretScopeKey) return;
-      const matches = find(text);
-      if (matches.length > 0) shieldPaste(view, getCallbacks, text, matches, pasteAsPlainText);
-      else finalizePlainTextPaste({ view, cb: latest, text, classification: classifyPaste(view, latest, text, pasteAsPlainText), pasteAsPlainText, forceDispatch: true });
+      if (latest.secretScopeKey !== secretScopeKey) return;
+      for (const suspect of suspects) {
+        const matches = find(suspect);
+        if (matches.length > 0) return raiseSecretShield(secretScopeKey, "paste", { text: suspect, matches, asPlainText: pasteAsPlainText });
+      }
+      insertDecidedText(view, latest, text || formattedText, [], pasteAsPlainText);
     };
     if (cachedFinder) decide(cachedFinder);
     // Text that could hold a key is not pasted unchecked, and the person is told why nothing appeared.
     else void loadSecretFinder().then(decide, () => toastManager.add({ type: "error", title: webT("composer.secretCheckFailed") }));
     return true;
   }
+  if (plainText.length === 0) return false;
   const handled = finalizePlainTextPaste({ view, cb, text, classification, pasteAsPlainText, forceDispatch: false });
   if (handled) event.preventDefault();
   return handled;

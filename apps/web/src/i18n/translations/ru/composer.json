@@ -280,7 +280,7 @@
   "composer.shield.holdFull": "Не удалось удержать секрет. В одной ветке можно удерживать до четырёх одновременно.",
   "composer.shield.holdHint": "Секрет хранится 15 минут и подходит для одного использования в приложениях на компьютере или телефоне. Для сайтов и ключей API сохраните его в Vault.",
   "composer.shield.holdUnavailable": "Этот компьютер пока не умеет удерживать секреты. Сохраните его в Vault.",
-  "composer.shield.ignore": "Игнорировать",
+  "composer.shield.pasteAsIs": "Вставить как есть",
   "composer.shield.pasteRedacted": "Вставить со скрытием",
   "composer.shield.pasteTitle": "Вставленный текст содержит секрет. В сообщение пока ничего не попало.",
   "composer.shield.save": "Сохранить в Vault и прикрепить",

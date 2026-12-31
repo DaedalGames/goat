@@ -37,8 +37,12 @@ NOT RUN: a live host that removes a secret, because none does yet. Rust checks, 
 secret. The agent could not use the placeholder without asking.
 
 **Now.** Text with a key does not enter the editor. A bar above it offers four choices: save to the Vault, hold for one use, paste with
-the key replaced, or paste as it is. An open card for one value adds a fifth.
+the key replaced, or paste as it is. An open card for one value adds a fifth, and Cancel forgets the paste.
 
+- The plain text and the formatted content are both checked, because the editor inserts the formatted one.
+- A key is refused as the name of its entry, since the message carries that name. Names are checked before anything is saved.
+- While a card locks the message, the text keeps waiting. A second paste waits behind the first.
+- A copied page cannot forge a chip: its reference has to be the one that the chip shows.
 - Only known key shapes count. A `NAME=value` line without one is ordinary text.
 - A saved key stands in the message as `vault:NAME`, a held one as the host's own `secret-ref:` id, sent without a wrapper. Both are
   one chip. The same text typed by hand stays text.
@@ -48,12 +52,19 @@ the key replaced, or paste as it is. An open card for one value adds a fifth.
 
 `secretPendingKeys.ts`, the chip strip and its popover are deleted. Their placeholders have no production consumer left in the composer.
 
-**Known limits.** A key that a person types by hand is not stopped before sending yet. Prompt history still keeps what was sent. Both
-come next. An undecided paste is lost when the person opens another thread. The start check for cloud agents still looks for the old
-placeholder, and its golden vector is shared with Rust.
+**Known limits.**
+
+- A key that a person types by hand is not stopped before sending yet, and prompt history still keeps what was sent. Both come next.
+- The viewer of a collapsed paste takes a key without a question, as before.
+- An undecided paste is lost when the person opens another thread.
+- Saving uses the Vault of the connected host, also for a thread on another machine.
+- A cloud start no longer stops for a key reference: its check looks for the old placeholder. The change needs the Rust side of the same
+  golden vector and is with the lane that owns it.
+- A paste while an input method is composing takes the browser's own path. Not checked in a browser.
 
 **Proof.** The composer suite through the real editor. Breaks that made a test fail: a key that enters without a choice, a new request
 id for each try, a hold for a new thread, a second save on retry, a chip that is not drawn, an expired reference that stays, the old
-`NAME=value` guess, and a value in the snapshot.
+`NAME=value` guess, a value in the snapshot, formatted content that is not checked, a lock that is ignored, a name that is not checked, a
+forged chip, a second paste that replaces the first, and a split code block.
 
 NOT RUN: a live host that holds a key, because that command is not on this base.

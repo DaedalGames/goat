@@ -280,7 +280,7 @@
   "composer.shield.holdFull": "无法保留密钥。每个会话最多可同时保留四个。",
   "composer.shield.holdHint": "保留的密钥在 15 分钟内有效，只能在桌面或手机应用中使用一次。网站和 API 密钥请保存到 Vault。",
   "composer.shield.holdUnavailable": "此电脑尚不能保留密钥。请改为保存到 Vault。",
-  "composer.shield.ignore": "忽略",
+  "composer.shield.pasteAsIs": "按原样粘贴",
   "composer.shield.pasteRedacted": "隐去后粘贴",
   "composer.shield.pasteTitle": "粘贴的文本包含密钥，尚未放入消息。",
   "composer.shield.save": "保存到 Vault 并附加",

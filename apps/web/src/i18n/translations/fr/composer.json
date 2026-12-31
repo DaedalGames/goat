@@ -280,7 +280,7 @@
   "composer.shield.holdFull": "Le secret n’a pas pu être conservé. Un fil peut en conserver quatre à la fois.",
   "composer.shield.holdHint": "Le secret est conservé 15 minutes pour un seul usage dans des apps de bureau ou de téléphone. Pour les sites web et les clés API, enregistrez-le dans le Vault.",
   "composer.shield.holdUnavailable": "Cet ordinateur ne peut pas encore conserver de secrets. Enregistrez-le plutôt dans le Vault.",
-  "composer.shield.ignore": "Ignorer",
+  "composer.shield.pasteAsIs": "Coller tel quel",
   "composer.shield.pasteRedacted": "Coller en masquant",
   "composer.shield.pasteTitle": "Le texte collé contient un secret. Rien n’est encore dans votre message.",
   "composer.shield.save": "Enregistrer dans le Vault et joindre",

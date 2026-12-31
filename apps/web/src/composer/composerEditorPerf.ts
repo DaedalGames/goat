@@ -246,7 +246,8 @@ export function tryDispatchPastedThreadLinks(
 
 export function dispatchPlainTextPaste(view: EditorView, normalizedText: string, chips: ReadonlyArray<SecretChipAttrs> = []): void {
   const lines = normalizedText.split("\n");
-  const paragraphType = view.state.schema.nodes.paragraph;
+  // A code block holds only text, so a reference stays text there and the lines stay in the block.
+  const paragraphType = isSelectionInCodeBlock(view.state) ? undefined : view.state.schema.nodes.paragraph;
   if (chips.length > 0 && paragraphType) {
     const nodes = lines.map((line) => paragraphType.create(null, withSecretChips(line === "" ? [] : [{ type: "text", text: line }], chips).map((node) => view.state.schema.nodeFromJSON(node))));
     view.dispatch(view.state.tr.replaceSelection(new Slice(Fragment.fromArray(nodes), 1, 1)));

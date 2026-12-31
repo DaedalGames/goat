@@ -1,6 +1,7 @@
 // The chip that stands for a key in a message. The message carries only a reference: `vault:NAME` for a saved key, or the
 // host's own `secret-ref:` id for one that it keeps for a single use. The value is never in the document.
 import { Node, type JSONContent } from "@tiptap/core";
+import { isValidPendingKeyName } from "@goat2/client/secret-names";
 import { webT } from "../i18n/index.ts";
 
 export interface SecretChipAttrs {
@@ -13,11 +14,14 @@ export interface SecretChipAttrs {
 
 const HELD_PREFIX = "secret-ref:";
 const HELD_REFERENCE = /secret-ref:[0-9a-f]{32}/g;
+const ONLY_HELD_REFERENCE = /^secret-ref:[0-9a-f]{32}$/;
 
+/** Also for chips from a draft or a copied page: what the message carries has to be the reference that the chip shows. */
 export function isSecretChipAttrs(value: unknown): value is SecretChipAttrs {
   if (typeof value !== "object" || value === null) return false;
   const chip = value as Partial<SecretChipAttrs>;
-  return typeof chip.source === "string" && chip.source !== "" && typeof chip.label === "string" && (chip.expiresAt === null || typeof chip.expiresAt === "string");
+  if (typeof chip.source !== "string" || typeof chip.label !== "string" || !isValidPendingKeyName(chip.label)) return false;
+  return chip.expiresAt === null ? chip.source === "vault:" + chip.label : typeof chip.expiresAt === "string" && ONLY_HELD_REFERENCE.test(chip.source);
 }
 
 export function isSecretChipExpired(chip: SecretChipAttrs, now = Date.now()): boolean {
@@ -66,7 +70,8 @@ export const ComposerSecretExtension = Node.create({
     return { source: { default: "" }, label: { default: "" }, expiresAt: { default: null } };
   },
   parseHTML() {
-    return [{ tag: "span[data-composer-secret]" }];
+    const read = (element: HTMLElement) => ({ source: element.getAttribute("source"), label: element.getAttribute("label"), expiresAt: element.getAttribute("expiresat") });
+    return [{ tag: "span[data-composer-secret]", getAttrs: (element) => (isSecretChipAttrs(read(element)) ? null : false) }];
   },
   renderHTML({ node, HTMLAttributes }) {
     const chip = node.attrs as SecretChipAttrs;

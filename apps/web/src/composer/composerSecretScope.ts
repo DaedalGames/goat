@@ -1,4 +1,4 @@
-// Which composer a waiting key belongs to. The scope is the draft's key, so it survives a remount of the editor.
+// Which composer a waiting key belongs to. The scope is the draft's key. The text ends with its editor.
 
 /**
  * A ComposerPromptEditor draftIdentity as a scope.

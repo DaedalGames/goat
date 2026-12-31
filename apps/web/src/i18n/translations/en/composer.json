@@ -280,7 +280,7 @@
   "composer.shield.holdFull": "The secret could not be held. A thread can hold up to four at a time.",
   "composer.shield.holdHint": "Holding keeps the secret for 15 minutes and one use in desktop or phone apps. For websites and API keys, save it to the Vault.",
   "composer.shield.holdUnavailable": "This computer cannot hold secrets yet. Save it to the Vault instead.",
-  "composer.shield.ignore": "Ignore",
+  "composer.shield.pasteAsIs": "Paste as is",
   "composer.shield.pasteRedacted": "Paste redacted",
   "composer.shield.pasteTitle": "The pasted text contains a secret. Nothing is in your message yet.",
   "composer.shield.save": "Save to Vault & attach",

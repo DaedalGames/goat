@@ -280,7 +280,7 @@
   "composer.shield.holdFull": "シークレットを保持できませんでした。1 つのスレッドで保持できるのは 4 件までです。",
   "composer.shield.holdHint": "保持したシークレットは 15 分間、デスクトップまたはスマートフォンのアプリで 1 回だけ使えます。Web サイトと API キーには Vault への保存を使ってください。",
   "composer.shield.holdUnavailable": "このコンピューターはまだシークレットを保持できません。代わりに Vault に保存してください。",
-  "composer.shield.ignore": "無視",
+  "composer.shield.pasteAsIs": "そのまま貼り付け",
   "composer.shield.pasteRedacted": "伏せて貼り付け",
   "composer.shield.pasteTitle": "貼り付けたテキストにシークレットが含まれています。まだメッセージには入っていません。",
   "composer.shield.save": "Vault に保存して添付",

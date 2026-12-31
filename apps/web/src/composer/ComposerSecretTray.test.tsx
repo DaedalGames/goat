@@ -53,8 +53,12 @@ function mount(options: { readonly hold?: () => Answer; readonly create?: (name:
   } as unknown as HostClient;
   const editor = createRef<ComposerEditorHandle>();
   const large: string[] = [];
+  let set: { disabled: (on: boolean) => void; rich: (on: boolean) => void };
   function Harness() {
     const [value, setValue] = useState("");
+    const [disabled, setDisabled] = useState(false);
+    const [rich, setRich] = useState(false);
+    set = { disabled: setDisabled, rich: setRich };
     return (
       <V1I18n>
         <HostProvider value={{ client, now: () => new Date(0), desktop: false, build: null }} offline={null}>
@@ -64,6 +68,8 @@ function mount(options: { readonly hold?: () => Answer; readonly create?: (name:
             value={value}
             placeholder="Write a message"
             enableInlineChips
+            disabled={disabled}
+            richTextEnabled={rich}
             onChange={(next) => {
               setValue(next);
               setComposerDraft(DRAFT, { text: next });
@@ -80,10 +86,10 @@ function mount(options: { readonly hold?: () => Answer; readonly create?: (name:
   const root = createRoot(container);
   cleanup = () => act(() => root.unmount());
   act(() => root.render(<Harness />));
-  const prose = container.querySelector<HTMLElement>(".ProseMirror")!;
-  const transfer = async (type: "paste" | "drop", text: string) => {
+  const transfer = async (type: "paste" | "drop", text: string, html = "") => {
+    const prose = container.querySelector<HTMLElement>(".ProseMirror")!;
     const event = new Event(type, { bubbles: true, cancelable: true });
-    const data = { getData: (kind: string) => (kind === "text/plain" ? text : ""), files: [], items: [], types: ["text/plain"] };
+    const data = { getData: (kind: string) => (kind === "text/plain" ? text : kind === "text/html" ? html : ""), files: [], items: [], types: ["text/plain"] };
     Object.defineProperties(event, { clipboardData: { value: data }, dataTransfer: { value: data }, clientX: { value: 0 }, clientY: { value: 0 } });
     await act(async () => {
       prose.dispatchEvent(event);
@@ -92,7 +98,7 @@ function mount(options: { readonly hold?: () => Answer; readonly create?: (name:
     });
     await act(async () => { await vi.dynamicImportSettled(); });
   };
-  return { client, container, created, editor, holdComposerSecret, large, transfer, text: () => editor.current!.getValue() };
+  return { client, container, created, editor, holdComposerSecret, large, set: set!, transfer, text: () => editor.current!.getValue() };
 }
 
 const action = (name: string) => document.querySelector<HTMLButtonElement>('[data-shield-action="' + name + '"]');
@@ -127,7 +133,7 @@ describe("a pasted key", () => {
     const view = mount();
     await view.transfer("drop", "token " + KEY);
     expect(view.text()).toBe("");
-    await choose("ignore");
+    await choose("as-is");
     expect(view.text()).toBe("token " + KEY);
   });
 
@@ -141,7 +147,8 @@ describe("a pasted key", () => {
     names[0]!.value = "FIRST";
     names[1]!.value = "DEPLOY";
     await choose("save");
-    expect(document.querySelector("[data-composer-secret-shield] [role=alert]")?.textContent).toContain("DEPLOY");
+    expect(document.querySelector("[data-shield-problem]")?.textContent).toContain("DEPLOY");
+    expect([names[0]!.readOnly, names[1]!.readOnly]).toEqual([true, false]);
     expect(view.text()).toBe("");
     taken = false;
     await choose("save");
@@ -188,21 +195,82 @@ describe("a pasted key", () => {
     expect(view.large[0]).toContain("B=[REDACTED:github-token]");
   });
 
-  it("fills the one open card and leaves nothing in the message", async () => {
+  it.each(["paste", "drop"] as const)("waits when only the formatted content of a %s holds it", async (type) => {
+    document.elementFromPoint ??= () => null;
+    const view = mount();
+    await view.transfer(type, "", "<p>use <b>ghp_</b>" + KEY.slice(4) + "</p>");
+    expect(view.text()).toBe("");
+    await choose("cancel");
+    expect(view.text()).toBe("");
+    await view.transfer(type, "harmless", "<p>use " + KEY + "</p>");
+    await choose("redact");
+    expect(view.text()).toBe("use [REDACTED:github-token]");
+  });
+
+  it("is refused as the name of the entry, and nothing is saved", async () => {
+    const view = mount();
+    await view.transfer("paste", KEY);
+    await choose("save");
+    const name = document.querySelector<HTMLInputElement>("[data-composer-secret-shield] input")!;
+    for (const refused of [OTHER_KEY, "MY KEY]"]) {
+      name.value = refused;
+      await choose("save");
+      expect(document.querySelector("[data-shield-problem]")).not.toBeNull();
+    }
+    expect([view.created, view.text()]).toEqual([[], ""]);
+  });
+
+  it("keeps waiting while the composer is locked or rebuilt, and a second paste waits behind it", async () => {
+    const view = mount();
+    await view.transfer("paste", "first " + KEY + " ");
+    await view.transfer("paste", "second " + OTHER_KEY);
+    act(() => view.set.disabled(true));
+    expect(action("save")!.disabled).toBe(true);
+    act(() => { view.set.disabled(false); view.set.rich(true); });
+    await choose("redact");
+    expect(view.text().trim()).toBe("first [REDACTED:github-token]");
+    await choose("redact");
+    expect(view.text()).toBe("first [REDACTED:github-token] second [REDACTED:openai-style-key]");
+    expect(action("save")).toBeNull();
+  });
+
+  it("stays inside a code block as text", async () => {
+    const view = mount();
+    act(() => view.set.rich(true));
+    act(() => view.editor.current!.setValue("~~~\nX=\n~~~".replaceAll("~", "\u0060")));
+    await view.transfer("paste", KEY + " tail\nnext");
+    await choose("save");
+    await choose("save");
+    expect(view.text().split("\n").slice(1, 3)).toEqual(["X=vault:" + String(view.created[0]!.name) + " tail", "next"]);
+  });
+
+  it("cannot be forged by a chip on a copied page", async () => {
+    const view = mount();
+    const chip = (source: string) => '<span data-composer-secret="" source="' + source + '" label="OPENAI_KEY">OPENAI_KEY</span>';
+    await view.transfer("paste", "", "<p>" + chip("vault:OPENAI_KEY " + KEY) + "</p>");
+    expect(view.text()).toBe("OPENAI_KEY");
+  });
+
+  it("fills the one open card and leaves only the text around it, once the message is free again", async () => {
     const request = secretRequestDraftKey(THREAD, "req_1");
     const form = document.body.appendChild(document.createElement("form"));
     form.id = "card-form";
     form.appendChild(document.createElement("input"));
     const view = mount();
     const unregister = registerVisibleSecretCard({ threadId: THREAD, requestKey: request, formId: "card-form" });
-    await view.transfer("paste", KEY);
+    await view.transfer("paste", "for " + KEY);
+    act(() => view.set.disabled(true));
     let other = () => {};
     act(() => { other = registerVisibleSecretCard({ threadId: THREAD, requestKey: "second", formId: "none" }); });
     expect(action("fill")).toBeNull();
     act(() => other());
     await choose("fill");
     expect(secretRequestDrafts.read(request).secret).toBe(KEY);
+    expect(document.activeElement).toBe(form.firstElementChild);
     expect(view.text()).toBe("");
+    act(() => view.set.disabled(false));
+    await choose("redact");
+    expect(view.text()).toBe("for [REDACTED:github-token]");
     act(() => {
       unregister();
       secretRequestDrafts.clear(request);

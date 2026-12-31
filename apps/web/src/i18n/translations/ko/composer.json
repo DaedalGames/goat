@@ -280,7 +280,7 @@
   "composer.shield.holdFull": "시크릿을 보관하지 못했습니다. 스레드 하나에 최대 4개까지 보관할 수 있습니다.",
   "composer.shield.holdHint": "보관한 시크릿은 15분 동안 데스크톱 또는 휴대폰 앱에서 한 번만 쓸 수 있습니다. 웹사이트와 API 키는 Vault에 저장하세요.",
   "composer.shield.holdUnavailable": "이 컴퓨터는 아직 시크릿을 보관할 수 없습니다. 대신 Vault에 저장하세요.",
-  "composer.shield.ignore": "무시",
+  "composer.shield.pasteAsIs": "그대로 붙여넣기",
   "composer.shield.pasteRedacted": "가려서 붙여넣기",
   "composer.shield.pasteTitle": "붙여넣은 텍스트에 시크릿이 있습니다. 아직 메시지에 들어가지 않았습니다.",
   "composer.shield.save": "Vault에 저장하고 첨부",

@@ -13,10 +13,11 @@ const ComposerAddSecretDialog = lazy(() => import("./ComposerAddSecretDialog.tsx
 
 export interface ComposerSecretTrayProps {
   readonly scopeKey: string;
+  readonly disabled: boolean;
   readonly onInsertText: ShieldRelease;
 }
 
-export function ComposerSecretTray({ scopeKey, onInsertText }: ComposerSecretTrayProps) {
+export function ComposerSecretTray({ scopeKey, disabled, onInsertText }: ComposerSecretTrayProps) {
   const t = useWebT();
   const notice = useSentSecretNotice(scopeKey);
   const adding = useAddSecretDialogOpen(scopeKey);
@@ -35,7 +36,7 @@ export function ComposerSecretTray({ scopeKey, onInsertText }: ComposerSecretTra
           </Button>
         </div>
       ) : null}
-      <ComposerSecretShieldBar scopeKey={scopeKey} />
+      <ComposerSecretShieldBar scopeKey={scopeKey} disabled={disabled} onInsertText={onInsertText} />
       {adding ? (
         <Suspense fallback={null}>
           <ComposerAddSecretDialog scopeKey={scopeKey} onInsertText={onInsertText} />

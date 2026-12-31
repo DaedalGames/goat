@@ -280,7 +280,7 @@
   "composer.shield.holdFull": "No se pudo retener el secreto. Un hilo puede retener hasta cuatro a la vez.",
   "composer.shield.holdHint": "El secreto se retiene 15 minutos para un solo uso en apps de escritorio o de teléfono. Para sitios web y claves de API, guárdalo en Vault.",
   "composer.shield.holdUnavailable": "Este equipo aún no puede retener secretos. Guárdalo en Vault.",
-  "composer.shield.ignore": "Ignorar",
+  "composer.shield.pasteAsIs": "Pegar tal cual",
   "composer.shield.pasteRedacted": "Pegar oculto",
   "composer.shield.pasteTitle": "El texto pegado contiene un secreto. Aún no hay nada en tu mensaje.",
   "composer.shield.save": "Guardar en Vault y adjuntar",

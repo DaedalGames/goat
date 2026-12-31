@@ -280,7 +280,7 @@
   "composer.shield.holdFull": "Não foi possível guardar o segredo. Uma conversa pode guardar até quatro por vez.",
   "composer.shield.holdHint": "O segredo fica guardado por 15 minutos para um único uso em apps de computador ou celular. Para sites e chaves de API, salve no Vault.",
   "composer.shield.holdUnavailable": "Este computador ainda não consegue guardar segredos. Salve no Vault.",
-  "composer.shield.ignore": "Ignorar",
+  "composer.shield.pasteAsIs": "Colar como está",
   "composer.shield.pasteRedacted": "Colar oculto",
   "composer.shield.pasteTitle": "O texto colado contém um segredo. Nada entrou na sua mensagem ainda.",
   "composer.shield.save": "Salvar no Vault e anexar",

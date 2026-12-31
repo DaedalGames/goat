@@ -6,7 +6,6 @@ import {
   composerNodeHasText,
   extractComposerDocCached,
   UnkernedLongRunsExtension,
-  dispatchPlainTextPaste,
 } from "./composerEditorPerf.ts";
 // TipTap rich composer editor for GOAT 2 threads (W5-S1).
 // Adapted from GOAT v1 apps/web/src/components/ComposerPromptEditorTiptap.tsx (@916b5ccc1b2, MIT; docs/PROVENANCE.md).
@@ -57,7 +56,7 @@ import { isPromptStashShortcut } from "./promptStashStore.ts";
 import { LargePasteStrip } from "./LargePasteStrip.tsx";
 import { ComposerSecretTraySlot } from "./ComposerSecretTraySlot.tsx";
 import { openAddSecretDialog } from "./composerSecretUi.ts";
-import { handleComposerEditorDrop, handleComposerEditorPaste } from "./composerPasteDispatch.ts";
+import { handleComposerEditorDrop, handleComposerEditorPaste, insertDecidedText } from "./composerPasteDispatch.ts";
 import { normalizeComposerSecretScope } from "./composerSecretScope.ts";
 import { dropSecretShield, type ShieldRelease } from "./composerSecretShield.ts";
 import { acceptSuggestion, ComposerSuggestionGhost, type ComposerSuggestion } from "./ComposerSuggestionGhost.tsx";
@@ -440,17 +439,17 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
 
             return false;
           },
-          handlePaste(view, event) {
+          handlePaste(view, event, slice) {
             return handleComposerEditorPaste(
               view,
               event,
+              slice,
               () => callbacksRef.current,
               pasteAsTextArmRef.current.consume(),
             );
           },
           handleDrop(view, event, slice, moved) {
-            const text = slice.content.textBetween(0, slice.content.size, "\n");
-            return handleComposerEditorDrop(view, event, text, moved, () => callbacksRef.current);
+            return handleComposerEditorDrop(view, event, slice, moved, () => callbacksRef.current);
           },
           handleDOMEvents: {
             keydown(view, event) {
@@ -655,11 +654,9 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
       editor.view.focus();
     });
 
-    const insertSecretText: ShieldRelease = (text, chips) => {
-      if (!editor || editor.isDestroyed) return;
-      dispatchPlainTextPaste(editor.view, text, hasChipExtensions ? chips : []);
-      editor.view.focus();
-    };
+    // Stable, so that a save that ends later still reaches the editor of that moment.
+    const insertSecretText: ShieldRelease = useStableCallback((text, chips, asPlainText) =>
+      editor !== null && !editor.isDestroyed && insertDecidedText(editor.view, callbacksRef.current, text, chips, asPlainText));
 
     useImperativeHandle(
       ref,
@@ -889,6 +886,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
       >
         <ComposerSecretTraySlot
           scopeKey={secretScopeKey}
+          disabled={disabled}
           onInsertText={insertSecretText}
         />
         {(largePastes.length > 0 || value.length >= COMPOSER_DRAFT_NEAR_LIMIT_CHARS) && onRemoveLargePaste ? (
