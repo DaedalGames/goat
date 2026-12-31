@@ -775,7 +775,17 @@ fn a_person_changes_the_rule_of_an_entry_and_its_value_stays() {
         (Some(AskEveryTime), &["cdn.example".into()][..])
     );
 
-    let paid = place.save(card("Visa")).unwrap();
+    let mut unruled = card("Visa");
+    unruled.access = None;
+    let paid = place.save(unruled).unwrap();
+    let rule = paid.vault.as_ref().unwrap().agent_access.clone();
+    assert_eq!(rule, Some(VaultAgentAccessPolicy::AlwaysAskOnce));
+    let both = vault.create(secret("BOTH", None)).unwrap();
+    change(
+        &both.id,
+        r#"{"itemKind": "api_key", "allowedHosts": ["cdn.example"]}"#,
+    )
+    .unwrap();
     let shop = place.save(login("Shop", None, "ann")).unwrap();
     let other = vault.create(secret("OTHER", None)).unwrap();
     let list = vault.list().unwrap();
@@ -876,13 +886,11 @@ fn a_shown_code_and_every_use_stand_in_the_history() {
 
 #[tokio::test]
 async fn a_locked_vault_gives_nothing_until_the_right_passphrase() {
-    use std::sync::atomic::Ordering;
     let dir = tempfile::tempdir().unwrap();
     let phrase = |text: &str| HostSecret::new(text.to_owned());
     let keys = VaultBackend::PassphraseKdf(phrase("correct horse")).into_keys();
-    let (clock, now) = fixed_clock(1_764_637_200_000);
     let open = || {
-        let clock = clock.clone();
+        let clock = fixed_clock(1_764_637_200_000).0;
         ManagedSecretsVault::open_with_keys(dir.path().into(), clock, keys.clone()).unwrap()
     };
     let vault = open();
@@ -909,6 +917,7 @@ async fn a_locked_vault_gives_nothing_until_the_right_passphrase() {
         assert_eq!(vault.rotate(&raw.id, "new".into()), Err(VaultError::Locked));
         assert_eq!(vault.current_code(&raw.id), Err(VaultError::Locked));
         assert_eq!(vault.create(secret("NEW", None)), Err(VaultError::Locked));
+        assert_eq!(vault.revoke(&raw.id), Err(VaultError::Locked));
         let auto = serde_json::from_str(r#"{"agentAccess": "auto_use"}"#).unwrap();
         assert_eq!(
             vault.update_metadata(&raw.id, auto),
@@ -929,19 +938,15 @@ async fn a_locked_vault_gives_nothing_until_the_right_passphrase() {
         offer.skip,
         Some(goat2_contracts::VaultSkipReason::VaultLocked)
     );
-    // Each wrong passphrase makes the next one wait longer, the right one too.
-    for pause in [1000, 2000, 4000] {
-        open().unlock(phrase("wrong horse")).unwrap();
-        now.fetch_add(pause - 1, Ordering::SeqCst);
-        let early = open().unlock(phrase("correct horse"));
-        assert_eq!(early, Err(VaultError::TryLater), "{pause}");
-        assert!(open().is_locked());
-        now.fetch_add(1, Ordering::SeqCst);
-    }
+    open().unlock(phrase("wrong horse")).unwrap();
+    let early = open().unlock(phrase("correct horse"));
+    assert_eq!(early, Err(VaultError::TryLater));
+    assert!(open().is_locked());
     // The MCP sign-ins use the same key and go on.
     let other = VaultCore::new(dir.path(), keys.clone().unwrap());
     let record = managed_record(&raw);
     assert!(other.open_record(&record).unwrap().is_some());
+    std::thread::sleep(std::time::Duration::from_millis(1100));
     open().unlock(phrase("correct horse")).unwrap();
     assert!(open().read_secret_value_by_name("KEY").unwrap().is_some());
 

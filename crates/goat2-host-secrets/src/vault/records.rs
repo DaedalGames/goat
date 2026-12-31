@@ -262,13 +262,11 @@ impl VaultCore {
         Ok(())
     }
 
-    pub(crate) fn open_lock(
-        &self,
-        now: i64,
-        passphrase: HostSecret<String>,
-    ) -> Result<(), VaultError> {
+    pub(crate) fn open_lock(&self, passphrase: HostSecret<String>) -> Result<(), VaultError> {
         let is_right = || self.verify_passphrase(passphrase);
-        self.keys.person_lock.open(now, is_right)
+        self.keys
+            .person_lock
+            .open(std::time::Instant::now, is_right)
     }
 
     pub(crate) fn dir(&self) -> &Path {

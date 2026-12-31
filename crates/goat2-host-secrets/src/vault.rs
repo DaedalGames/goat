@@ -482,7 +482,11 @@ impl ManagedSecretsVault {
     /// Whether `candidate` is the passphrase of this vault. It is tried on the vault's own key file: neither a key already
     /// in memory nor the configured passphrase answers for it, and asking unlocks, locks and records nothing. Unavailable
     /// when the vault has no passphrase or its key file cannot be read.
-    pub fn verify_passphrase(&self, candidate: HostSecret<String>) -> Result<bool, VaultError> {
+    #[cfg(test)]
+    pub(crate) fn verify_passphrase(
+        &self,
+        candidate: HostSecret<String>,
+    ) -> Result<bool, VaultError> {
         self.core.verify_passphrase(candidate)
     }
 
@@ -499,7 +503,7 @@ impl ManagedSecretsVault {
 
     /// A wrong passphrase leaves it as it is, and the next one has to wait.
     pub fn unlock(&self, passphrase: HostSecret<String>) -> Result<(), VaultError> {
-        self.core.open_lock((self.clock)(), passphrase)
+        self.core.open_lock(passphrase)
     }
 
     /// The rule the list gives for this name, for display. [Self::agent_access] reads the sealed one.
@@ -710,6 +714,10 @@ impl ManagedSecretsVault {
         let _dir_guard = self.dir_lock.lock().unwrap_or_else(|p| p.into_inner());
         // Waiting for another process may block.
         let held = blocking(|| self.core.hold())?;
+        // The key counts the removal, so that an older copy of the folder does not bring the value back.
+        if self.is_locked() {
+            return Err(VaultError::Locked);
+        }
         let mut index = self.read_index()?;
 
         let pos = index

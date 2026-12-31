@@ -22,8 +22,10 @@ site, the kind and the owner's rule together with the value.
   description alone changes nothing about the record. A card can never be used without asking.
 - **The rule and the history line share one lock.** The rule is read again under the lock that writes the line, so nobody can
   change or delete the entry in between.
-- **A lock needs a passphrase.** A locked Vault gives no value until the passphrase is entered. The MCP sign-ins, which share its
-  key, go on. With the system keychain nothing could unlock it before the next start, so it cannot be locked there.
+- **A lock needs a passphrase.** A locked Vault gives no value until the passphrase is entered. After a wrong one the
+  next try waits 1 second, then twice as long each time, up to a minute. The MCP sign-ins, which share its key, go on. With the
+  system keychain nothing could unlock it before the next start, so it cannot be locked there.
+- **An item can have no rule.** Then nobody has chosen one, as for every raw value. A card always gets one that asks.
 
 ## Known limits
 
