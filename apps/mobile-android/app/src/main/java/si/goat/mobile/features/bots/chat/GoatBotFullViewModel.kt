@@ -196,7 +196,9 @@ class GoatBotFullViewModel(
                 if (!nextSnap.isReachable) wasAwayWhileBusy = true
                 editWithPrebuilt(prebuilt) { it.withConversationOf(nextSnap, isWriting) }
                 val relayChanged = prevSnap != null && prevSnap.attachmentRelayUnavailable != nextSnap.attachmentRelayUnavailable
-                if (relayChanged || wasAwayWhileBusy || (isWriting && prevSnap?.isReachable == false && nextSnap.isReachable)) catchUpOnceIdle()
+                if (relayChanged || wasAwayWhileBusy || prevSnap?.chatTabs != nextSnap.chatTabs ||
+                    (isWriting && prevSnap?.isReachable == false && nextSnap.isReachable)
+                ) catchUpOnceIdle()
                 return
             }
             val becameRecoverable = nextSnap.isReachable && (wasAwayWhileBusy || current.loadState is GoatBotLoadState.Failed || prevSnap == null || !prevSnap.isReachable || (prevSnap.activeThreadId.isNullOrBlank() && !nextSnap.activeThreadId.isNullOrBlank()))

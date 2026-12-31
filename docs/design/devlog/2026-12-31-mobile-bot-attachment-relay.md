@@ -37,6 +37,13 @@ on `ebfcb0ba2d80` (same mobile sources) showed only the routine and two reset ac
   invalidates image work that was already running. Both apps show when a paste is being prepared.
   Android uses the common relative dates so a Korean chat shows 어제 and 오늘.
 
+## Batch 18 integration
+
+Merging `24877dd4b5f1` into `044b6f35fc56` touched the same busy update in
+`GoatBotFullViewModel.kt:195–202`. The single catch-up after a load or write now covers tab title changes,
+attachment relay transitions and reconnects. The host-scoped tab projection and iOS tab rename handling
+from #8130 remain intact. The PR records the merged commit, focused checks and refreshed native captures.
+
 ## Verification
 
 - The Android routing regression failed on the original menu. On the candidate,
