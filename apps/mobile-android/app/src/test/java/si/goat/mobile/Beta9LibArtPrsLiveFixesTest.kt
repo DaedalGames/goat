@@ -621,25 +621,42 @@ class Beta9LibArtPrsLiveFixesTest {
 
         workspaceFlow.value = ws(online = true)
         assertEquals("Mid-session reconnect must establish a fresh preview subscription", listOf("sub-1", "sub-2"), subscribedIds)
-        listeners["sub-2"]?.invoke(JSONObject().put("event", JSONObject().put("type", "frame").put("seq", 7L).put("width", 640).put("height", 360).put("mime", "image/jpeg").put("data", "AQIDBA==")))
+        fun frame(seq: Long) = JSONObject().put("event", JSONObject().put("type", "frame").put("seq", seq).put("width", 640).put("height", 360).put("mime", "image/jpeg").put("data", "AQIDBA=="))
+        fun unavailable(reason: String) = JSONObject().put("event", JSONObject().put("type", "unavailable").put("reason", reason))
+        listeners.getValue("sub-2")(frame(7L))
         assertEquals(7L, vm.uiState.value.frame?.seq)
         assertNull(vm.uiState.value.unavailableReason)
 
-        // The socket goes and another comes, so fast that the machine never shows as away.
-        hasSocket = false
-        listeners.getValue("sub-2")(JSONObject().put("event", JSONObject().put("type", "unavailable").put("reason", "disconnected")))
-        runCurrent()
-        assertTrue(running.isEmpty())
-        hasSocket = true
-        advanceTimeBy(1_100)
-        assertEquals(mapOf("sub-3" to "tab-1"), running)
-        // The person picks another tab while the stream of this one is asked for again.
-        vm.onTabs(listOf("tab-1", "tab-2").map { RemoteBrowserTab(it, RemoteBrowserTabOwner.AGENT) }, ownersReady = true)
-        onSubscribe = { onSubscribe = {}; vm.selectTab("tab-2") }
-        listeners.getValue("sub-3")(JSONObject().put("event", JSONObject().put("type", "unavailable").put("reason", "disconnected")))
-        runCurrent()
-        assertEquals(mapOf("sub-5" to "tab-2"), running)
-        handle.close()
+        try { // An open view without a stream asks for one again and again, so it has to close also when this fails.
+            // The socket goes and another comes, so fast that the machine never shows as away.
+            hasSocket = false
+            val old = listeners.getValue("sub-2")
+            old(unavailable("disconnected"))
+            runCurrent()
+            assertTrue(running.isEmpty())
+            // What the old stream was still working on comes to nothing, before the next stream is there and after.
+            fun shown() = vm.uiState.value.run { frame?.seq to unavailableReason }
+            fun late(expected: Pair<Long?, String?>) = listOf(frame(8L), unavailable("privacy_curtain"), unavailable("disconnected")).forEach {
+                old(it)
+                runCurrent()
+                assertEquals("$it", expected, shown())
+            }
+            late(null to "disconnected")
+            hasSocket = true
+            advanceTimeBy(1_100)
+            late(null to "disconnected")
+            listeners.getValue("sub-3")(frame(9L))
+            late(9L to null)
+            assertEquals(mapOf("sub-3" to "tab-1"), running)
+            // The person picks another tab while the stream of this one is asked for again.
+            vm.onTabs(listOf("tab-1", "tab-2").map { RemoteBrowserTab(it, RemoteBrowserTabOwner.AGENT) }, ownersReady = true)
+            onSubscribe = { onSubscribe = {}; vm.selectTab("tab-2") }
+            listeners.getValue("sub-3")(unavailable("disconnected"))
+            runCurrent()
+            assertEquals(mapOf("sub-5" to "tab-2"), running)
+        } finally {
+            handle.close()
+        }
         assertTrue(running.isEmpty())
     }
 

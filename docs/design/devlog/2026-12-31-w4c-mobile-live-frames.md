@@ -58,6 +58,11 @@ The tests have a socket that is replaced unseen, and a takeover between the requ
 second also fails with only the check at the registration taken out. A tab picked during a request is covered too, but that case passes on
 `2ed041812d`: the overlap needs two threads, and the test has one.
 
+Round 5 at `4c1725d40a`: GO. It named as minor that a picture which was still being read when its stream ended could come back after it. The
+design audit made that blocking, and rightly: it is the same stale picture that looks live. Every stream has a number now. A picture is read
+outside the lock, and whether its stream is still the current one is checked under the same lock that ends a stream. The test plays late
+events of the old stream before the next one has its first picture and after. On `4c1725d40a` the old picture shows again.
+
 ## Verification Proofs
 
 Linux x86_64.

@@ -166,11 +166,7 @@ class LiveTF4AndroidTermPreviewAuthPushTest {
         assertNotNull("CutoverGatedGoatCoreClient must implement LiveTerminalStreamClient", gated as? LiveTerminalStreamClient)
 
         bridge.emitInboundFrame("env-1", "sock-1", """{"type":"phone_hello","environmentId":"env-1","label":"Mac"}""")
-        bridge.emitInboundFrame(
-            "env-1",
-            "sock-1",
-            """{"type":"card_changed","card":{"id":"t-1","title":"Build","canOpenTerminal":true,"status":"idle"}}""",
-        )
+        bridge.emitInboundFrame("env-1", "sock-1", """{"type":"card_changed","card":{"id":"t-1","title":"Build","canOpenTerminal":true,"status":"idle"}}""")
         advanceUntilIdle()
 
         val result = (gated as ThreadsTerminalClient).loadThreadsTerminals()
@@ -282,30 +278,18 @@ class LiveTF4AndroidTermPreviewAuthPushTest {
         assertEquals(36, vm.uiState.value.activeSession?.dimensions?.rows)
 
         // 3) terminal_resized frame from host
-        bridge.emitInboundFrame(
-            "env-1",
-            "sock-1",
-            """{"type":"terminal_resized","subId":"sub-t","terminalId":"term-1","cols":132,"rows":40,"leads":true}""",
-        )
+        bridge.emitInboundFrame("env-1", "sock-1", """{"type":"terminal_resized","subId":"sub-t","terminalId":"term-1","cols":132,"rows":40,"leads":true}""")
         runCurrent()
         assertEquals(132, vm.uiState.value.activeSession?.dimensions?.cols)
         assertEquals(40, vm.uiState.value.activeSession?.dimensions?.rows)
 
         // 4) terminal_status frame
-        bridge.emitInboundFrame(
-            "env-1",
-            "sock-1",
-            """{"type":"terminal_status","subId":"sub-t","terminalId":"term-1","status":"reconnecting","live":false}""",
-        )
+        bridge.emitInboundFrame("env-1", "sock-1", """{"type":"terminal_status","subId":"sub-t","terminalId":"term-1","status":"reconnecting","live":false}""")
         runCurrent()
         assertEquals(TerminalStatus.RECONNECTING, vm.uiState.value.activeSession?.status)
 
         // 5) terminal_exited frame
-        bridge.emitInboundFrame(
-            "env-1",
-            "sock-1",
-            """{"type":"terminal_exited","subId":"sub-t","terminalId":"term-1","reason":"exited","exitCode":0}""",
-        )
+        bridge.emitInboundFrame("env-1", "sock-1", """{"type":"terminal_exited","subId":"sub-t","terminalId":"term-1","reason":"exited","exitCode":0}""")
         runCurrent()
         assertEquals(TerminalStatus.EXITED, vm.uiState.value.activeSession?.status)
         assertEquals(0, vm.uiState.value.activeSession?.exitCode)
@@ -999,11 +983,7 @@ class LiveTF4AndroidTermPreviewAuthPushTest {
             "sock-1",
             """{"type":"phone_hello","environmentId":"env-1","label":"Mac","phoneId":"phone-42","push":{"baseUrl":"https://push.trygoat.ai","accountId":"acct-push-1"}}""",
         )
-        bridge.emitInboundFrame(
-            "env-1",
-            "sock-1",
-            """{"type":"card_changed","card":{"id":"t-1","title":"Deploy","unread":true,"openAsks":1,"status":"needs_you"}}""",
-        )
+        bridge.emitInboundFrame("env-1", "sock-1", """{"type":"card_changed","card":{"id":"t-1","title":"Deploy","unread":true,"openAsks":1,"status":"needs_you"}}""")
         runCurrent()
 
         // Observing a thread publishes activeThreadIds; leaving clears it via ClientPresenceClient
@@ -1038,11 +1018,7 @@ class LiveTF4AndroidTermPreviewAuthPushTest {
         )
 
         live.didEnterBackground()
-        bridge.emitInboundFrame(
-            "env-1",
-            "sock-1",
-            """{"type":"phone_alert","eventId":"ev-push-1","threadId":"t-1","kind":"bot_reply","preview":"Hi","viaPush":true}""",
-        )
+        bridge.emitInboundFrame("env-1", "sock-1", """{"type":"phone_alert","eventId":"ev-push-1","threadId":"t-1","kind":"bot_reply","preview":"Hi","viaPush":true}""")
         assertTrue("viaPush=true alert must be suppressed while FCM push is registered", manager.activeNotifications.isEmpty())
 
         // Unregister FCM token via PenPairingService.unregisterPushDevice: local WS alert resumes

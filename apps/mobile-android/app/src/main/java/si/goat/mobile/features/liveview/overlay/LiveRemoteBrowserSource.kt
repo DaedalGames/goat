@@ -309,6 +309,8 @@ internal class LiveRemoteBrowserSource(
         var frameListener: AutoCloseable? = null
         var subscribedTab: String? = null
         var wantedTab = viewModel.uiState.value.selectedTabId ?: viewModel.uiState.value.control.tabId
+        /** Counts the streams, and moves on when one ends. What an older one still brings must not touch the view any more. */
+        var generation = 0L
         /** The stream ended with its socket, or its machine went away. */
         var isCut = false
         var closed = false
@@ -321,6 +323,7 @@ internal class LiveRemoteBrowserSource(
         fun endStream(isClosing: Boolean = false): Boolean {
             val (listener, subId) = synchronized(subscriptionLock) {
                 if (isClosing) closed = true
+                generation += 1
                 (frameListener to currentSubId).also { frameListener = null; currentSubId = null }
             }
             listener?.close()
@@ -331,10 +334,11 @@ internal class LiveRemoteBrowserSource(
         /** Only one call at a time: first the opening of the view, then [keepStream]. */
         fun subscribeForTab(cleanTabId: String?): Boolean {
             endStream()
-            synchronized(subscriptionLock) {
+            val ownGeneration = synchronized(subscriptionLock) {
                 if (closed) return false
                 isCut = false
                 subscribedTab = cleanTabId
+                generation
             }
             val tabSuffix = cleanTabId?.let { ":$it" }.orEmpty()
             // The full view and the thread's card can show one tab. Each has its own stream, at its own rate.
@@ -355,8 +359,12 @@ internal class LiveRemoteBrowserSource(
                 params = params,
             ) ?: return false
             val newListener = liveRpc?.registerPreviewFrameListener(assignedSubId) { root ->
-                // The person chose another tab, and its own stream has not started yet.
-                fun isOtherTab(): Boolean = viewModel.uiState.value.selectedTabId.let { cleanTabId != null && it != null && it != cleanTabId }
+                /** Under one lock with the end of the stream, so a picture that was still being read cannot come after it. */
+                fun show(frame: RemoteBrowserFrame) = synchronized(subscriptionLock) {
+                    // The person can have chosen another tab whose own stream has not started yet.
+                    val selected = viewModel.uiState.value.selectedTabId
+                    if (generation == ownGeneration && (cleanTabId == null || selected == null || selected == cleanTabId)) viewModel.onFrame(frame)
+                }
                 val event = root.optJSONObject("event") ?: root
                 when (event.optString("type", "").lowercase(Locale.US)) {
                     "frame" -> {
@@ -396,8 +404,7 @@ internal class LiveRemoteBrowserSource(
                                 null
                             }
                         }
-                        if (isOtherTab()) return@registerPreviewFrameListener
-                        viewModel.onFrame(
+                        show(
                             RemoteBrowserFrame.Image(
                                 seq = event.optLong("seq", 0L),
                                 width = width,
@@ -414,11 +421,15 @@ internal class LiveRemoteBrowserSource(
                     "unavailable" -> {
                         val reason = event.optString("reason", "unavailable").ifBlank { "unavailable" }
                         if (reason == "disconnected") {
-                            synchronized(subscriptionLock) { isCut = true }
-                            viewModel.onDisconnected()
+                            synchronized(subscriptionLock) {
+                                if (generation != ownGeneration) return@registerPreviewFrameListener
+                                generation += 1
+                                isCut = true
+                                viewModel.onDisconnected()
+                            }
                             wake.trySend(Unit)
-                        } else if (!isOtherTab()) {
-                            viewModel.onFrame(RemoteBrowserFrame.Unavailable(reason))
+                        } else {
+                            show(RemoteBrowserFrame.Unavailable(reason))
                         }
                     }
                 }
