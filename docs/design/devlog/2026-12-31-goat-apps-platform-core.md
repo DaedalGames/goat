@@ -81,7 +81,35 @@ registry tests of `goat2-host-mcp`.
 
 ## Verification Proofs
 
-PROOFS
+All on macOS, 2026-12-31. Tests ran on `bbb36c79219`; the commits after it change only
+`goat2-host-ws/tests/route_wire_classification.rs` and this entry.
+
+| Check | Result |
+|---|---|
+| `cargo clippy --locked --all-targets -- -D warnings`, the nine crates with changed production code outside the generated regions | exit 0 |
+| `cargo test --locked`, 13 crates (contracts, store, assets, ports, catalog, mcp, dispatch, ws, core, host, three engines) | 10488 passed, 173 failed, 30 ignored |
+| the 173 again with `TMPDIR` outside `/private/var`, as CI does (`/tmp/t`) | 135 pass |
+| 2 of the remaining 38: the app routes had no wire class | fixed, `route_wire_classification` 5 of 5 |
+| 6 of them, run again without other load | pass |
+| the other 30 | fail the same way on the baseline `c848569e7cc` |
+| failures only on this branch | 0 |
+| `.dSYM` bundles in `target/debug/deps` | 0 |
+| ratchets, layers, catalog codegen | clean |
+| `scripts/check-discipline.ts` | one finding: PR size, +4248 production lines |
+
+The 30 are ten `stdio_pool::teardown_tests` (they wait for the end of a FIFO, while the app runner's own test asks the
+kernel for the process and passes), nine engine launch and probe tests, and eleven host tests about bots, fenced threads,
+setup scripts and the workflow sandbox.
+
+By hand, in GOAT's browser against a scratch host: an app page with a script, a style and WebAssembly stored data with
+revisions, got a conflict and its copy, saw its own changes, attached a chip and answered a tool call from the hub. The
+real GitHub download, a wrong commit and an unknown commit were tried once through the production fetcher.
+
+Independent review: plan audit, then three rounds on the code. The last round had no blockers. Its remaining points
+were fixed, except those under Open Gaps.
+
+NOT RUN: Linux and Windows, `cargo test --workspace`, the packaged app, the real window of Track A-Web, a phone.
+NOT RUN: a level 2 app from GitHub end to end. Its runner was tested with a shell program that keeps the MCP handshake.
 
 ## Open Gaps
 
@@ -94,4 +122,5 @@ PROOFS
 6. A program (level 2) runs with the person's own rights. Consent names its command, and PATH decides which program that is.
 7. The hosted web page for frames has a fixed policy without WebAssembly, so apps with `runtime.wasm` will not run there.
 8. A tool call whose event is lost with its connection ends after 15 seconds as `app_tool_timeout`.
-9. Contracts of `goat_app.rs` are not exported to TypeScript, because `packages/` was outside this lane.
+9. An app tool named `wait` or ending in `_wait` is refused in Code Mode cells, like every blocking wait.
+10. Contracts of `goat_app.rs` are not exported to TypeScript, because `packages/` was outside this lane.
