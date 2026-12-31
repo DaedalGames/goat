@@ -1,0 +1,35 @@
+# Bot attachments through a paired computer
+
+## Goal and baseline
+
+For #7758 a phone paired to A can add photos, camera shots, files and pasted images to a bot chat on B.
+On `fdf5020d277546f37dc11bd88f3a2c9fbf56e843`, Android's `LiveGoatBotFullService.kt:449` hid the actions
+and `LiveGoatBotSendAndProactive.kt:73–89` required a direct socket to B. The headless Android reproduction
+on `ebfcb0ba2d80` (same mobile sources) showed only the routine and two reset actions. Paste added zero images.
+
+## Decisions and review
+
+- GOAT 1 `bd37d35b333b`, `apps/mobile/src/features/goat-bot/goatBotAttachments.ts:17–34`, required stored uploads.
+  GOAT 2 already forwards drafts on the sender's peer stream in
+  `crates/goat2-host-core/src/mcp/remote_dispatch/ui_control.rs:42–100`. No new protocol or permission was needed.
+- `goat/c6f3371d` at `5d1fcbc3850` uses the existing Android uploader on A, omitting the machine and thread
+  when signing. Only the send names B, its chat and expected owner. A missing route explains the disabled
+  actions and image paste. Both clients can read the owner's resulting attachment before fleet discovery.
+- Independent review found that cached rosters could disappear during a transition and a stale upload could
+  survive an owner change. The corrections through `9c527ad41e8` use pairing state for unavailable relays,
+  retain paired-home recovery, scope iOS upload retries to the chat and owner, and refresh Android after busy writes.
+
+## Verification
+
+- The Android routing regression failed on the original menu. On the candidate,
+  `./gradlew :app:testPreviewDebugUnitTest` passed the two routing, three direct or relayed service and three
+  paste/keyboard cases. The text paste case uses a 16 ms Robolectric frame clock to keep face animation bounded.
+- Rust-linked `swift test -j 4` passed seven focused cases on the review patch, including roster removal,
+  direct and relayed sends, offline recovery, paste and retry. Headless native renders on `5d1fcbc3850`
+  confirmed the populated menu and one pasted image on Android and the pasted image on iOS in both themes.
+- The Rust test runner reported 10 passes for `cargo test --locked -p goat2-host --test remote_attachments_pen2`
+  and two for `cargo test --locked -p goat2-host-ws --lib` filtered to the phone owner and scope checks
+  on `fdf5020d2775`. Rust inputs are unchanged.
+- Final head, native captures and Stage 1 checks are recorded on the PR.
+
+NOT RUN: physical phone to two live desktops, camera hardware, full workspace tests or release builds.
