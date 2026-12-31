@@ -66,8 +66,8 @@ fn phone_hello_serializes_with_exact_wire_rules() {
     assert_eq!(value["hello"]["protocolVersion"], PHONE_PROTOCOL);
     assert_eq!(value["hello"]["minProtocolVersion"], PHONE_MIN_PROTOCOL);
     assert_eq!(value["hello"]["capabilities"], json!([]));
-    let got = value["hello"]["hostVersion"];
-    assert_eq!(got, goat2_host_kit::build_info::version());
+    let got = &value["hello"]["hostVersion"];
+    assert_eq!(*got, goat2_host_kit::build_info::version());
 
     let decoded: HostFrame =
         serde_json::from_value(value).expect("PhoneHello must round-trip cleanly");
