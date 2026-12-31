@@ -98,6 +98,7 @@ export class ProjectCardPager {
   getSnapshot = () => this.pages;
 
   getLaunchSnapshot = () => this.launches;
+  getSubagentSnapshot = () => this.subagents;
 
   getSearchSnapshot = () => this.searchWindow;
 
@@ -149,7 +150,8 @@ export class ProjectCardPager {
     // project window: nothing in it can be paged with a project read.
     const projects = pages.filter(page => page.parentThreadId === undefined && !page.archived);
     const launches = pages.filter(page => page.parentThreadId !== undefined && !page.subagents);
-    this.subagents = pages.filter(page => page.subagents);
+    const subagents = pages.filter(page => page.subagents);
+    if (!sameEntries(subagents, this.subagents)) this.subagents = subagents;
     if (!sameEntries(projects, this.pages)) this.pages = projects;
     if (!sameEntries(launches, this.launches)) this.launches = launches;
     for (const listener of this.listeners) listener();
@@ -304,9 +306,7 @@ export class ProjectCardPager {
     const page = this.launchPage(parentThreadId, nodeId);
     if (!page || page.remaining <= 0 || !this.ready) return Promise.resolve(false);
     const request: ProjectCardRequest = {
-      kind: "children", parentThreadId,
-      ...(nodeId === undefined ? {} : { nodeId }),
-      before: page.before,
+      kind: "children", parentThreadId, ...(nodeId === undefined ? {} : { nodeId }), before: page.before,
     };
     if (page.loading) return this.flights.get(JSON.stringify(request))?.result ?? Promise.resolve(false);
     return this.read(request, page, page.sort);

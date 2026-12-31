@@ -1,0 +1,17 @@
+# Active workers in the right Agents panel
+
+The approved panel opens with the current thread and active workers. A searchable list keeps older results, including failure details. The Details popover stays separate.
+
+## Sources and plan
+
+- Inspected `ebfcb0ba2d80caa34db1fedb7242155d744b4a15`, fast-forwarded base to `fdf5020d277546f37dc11bd88f3a2c9fbf56e843`. The panel at `apps/web/src/threads/thread-mode/agentsPanel.tsx:23` mounted the list from `apps/web/src/agents/AgentsSurface.tsx:131` on every open.
+- GOAT 1 `bd37d35b333`, `apps/web/src/components/chat/ThreadRelationshipsControl.tsx:123–145,709–748` separates scoped navigation and subagent relationships. Preserve scope and keyboard navigation.
+- Carries #8051 by @jkf87 at `423d2fdb798af3064aea6316f9f27a5e61f2d64e`. The horizontal connector in its earlier revision `9ac20c02e45` is at `apps/web/src/agents/WorkerGraph.tsx:82–94`.
+- The first branch shares native recovery and lineage with existing consumers. The second will put the graph inside the right panel. Use the existing host cards, detached history pages and provider icons. No new transport or host action.
+
+## Data and recovery
+
+- `feat/agents-live-graph-data` replaces the parallel workflow projection with one fold and resolves parent task and item ids per driver and run. Both visible readers share a page walk until the last reader closes. Detached responses must match the machine, thread and supplied epoch.
+- Compared with the previous production modules, the candidate tests reproduced duplicate reads, mixed run identities and missing recovered workflow members. Further regressions reproduced a snapshot keeping a recovered worker live after run completion and a different run hiding a terminal call. Match driver, run and item in both the live list and the workflow card.
+- During development 219 web tests, 17 client live-work and paging tests and 19 Chromium tests passed. Both type checks, discipline, parity, frontend layers, i18n and ratchets passed locally. Browser tests use the installed headless shell via the repository override. The separate cxc absolute limits flag pre-existing sizes in ThreadMode and projectAgents. Measured against the base, both shrink.
+- NOT RUN: train and release checks belong to the coordinator.

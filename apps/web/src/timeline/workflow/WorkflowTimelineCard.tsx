@@ -1,3 +1,4 @@
+import { isItemOfWork } from "@goat2/client/ending-work";
 import { liveWorkDriver } from "@goat2/client/runtime/state/liveWork";
 import { projectWorkflowRun, type WorkflowAgentView } from "@goat2/client/runtime/state/workflowRun";
 import { isKnownTurnItem, type LiveWorkItem, type WorkflowRunSnapshot } from "@goat2/contracts-rs";
@@ -28,25 +29,26 @@ const agentStartsCache = new WeakMap<object, Map<string, ReadonlyMap<string, str
 const STOP_RETRY_MS = 15_000;
 
 /** The live row of a task, which names the run a stop is fenced on. */
-function useLiveWorkItem(client: HostClient | null, threadId: string | null, taskId: string, enabled: boolean): LiveWorkItem | null {
+function useLiveWorkItem(client: HostClient | null, threadId: string | null, item: SubagentItem, enabled: boolean): LiveWorkItem | null {
   const subscribe = enabled && client ? client.subscribe : NEVER;
   const read = enabled && client && threadId
-    ? () => client.getSnapshot().state.threads[threadId]?.liveWork?.items.find((work) => work.taskId === taskId) ?? null
+    ? () => client.getSnapshot().state.threads[threadId]?.liveWork?.items.find((work) => work.taskId === item.subagentId && isItemOfWork(work, item)) ?? null
     : READ_NULL;
   return useSyncExternalStore(subscribe, read, READ_NULL);
 }
 
 function agentStartsOf(
   liveWork: { readonly items: ReadonlyArray<LiveWorkItem> } | null,
-  taskId: string,
+  item: SubagentItem,
 ): ReadonlyMap<string, string> {
   if (!liveWork || liveWork.items.length === 0) return EMPTY_STARTS;
   let byTask = agentStartsCache.get(liveWork);
-  const hit = byTask?.get(taskId);
+  const scope = JSON.stringify([item.driver, item.runId, item.subagentId]);
+  const hit = byTask?.get(scope);
   if (hit !== undefined) return hit;
   let map: Map<string, string> | null = null;
   for (const work of liveWork.items) {
-    if (work.parentTaskId === taskId) {
+    if (work.parentTaskId === item.subagentId && liveWorkDriver(work) === item.driver && (work.runId ?? null) === item.runId) {
       if (map === null) map = new Map();
       map.set(work.taskId, work.startedAt);
     }
@@ -56,25 +58,25 @@ function agentStartsOf(
     byTask = new Map();
     agentStartsCache.set(liveWork, byTask);
   }
-  byTask.set(taskId, result);
+  byTask.set(scope, result);
   return result;
 }
 
 /** When the agents a workflow runs now began. Its snapshot has only how long they had run by then. */
-function useAgentStarts(client: HostClient | null, threadId: string | null, taskId: string, enabled: boolean): ReadonlyMap<string, string> {
+function useAgentStarts(client: HostClient | null, threadId: string | null, item: SubagentItem, enabled: boolean): ReadonlyMap<string, string> {
   const subscribe = enabled && client ? client.subscribe : NEVER;
   const read = enabled && client && threadId
     ? () => client.getSnapshot().state.threads[threadId]?.liveWork ?? null
     : READ_NULL;
   const liveWork = useSyncExternalStore(subscribe, read, READ_NULL);
-  return agentStartsOf(liveWork, taskId);
+  return agentStartsOf(liveWork, item);
 }
 
 /** Whether a task ended and its stored item is still to come. */
-function useEndingWork(client: HostClient | null, threadId: string | null, taskId: string, enabled: boolean): boolean {
+function useEndingWork(client: HostClient | null, threadId: string | null, item: SubagentItem, enabled: boolean): boolean {
   const subscribe = enabled && client ? client.subscribe : NEVER;
   const read = enabled && client && threadId
-    ? () => client.getSnapshot().state.threads[threadId]?.endingWork?.some((work) => work.taskId === taskId) === true
+    ? () => client.getSnapshot().state.threads[threadId]?.endingWork?.some((work) => work.taskId === item.subagentId && isItemOfWork(work, item)) === true
     : READ_FALSE;
   return useSyncExternalStore(subscribe, read, READ_FALSE);
 }
@@ -148,9 +150,9 @@ export function WorkflowTimelineCard({ item, workflow }: { readonly item: Subage
   const run = projectWorkflowRun(workflow, item.status);
   // Completed workflow cards only need liveWork if the script prompt still has to be loaded on demand.
   const needLiveWork = run.isActive || item.prompt === "";
-  const live = useLiveWorkItem(client, threadId, item.subagentId, needLiveWork);
-  const agentStarts = useAgentStarts(client, threadId, item.subagentId, run.isActive);
-  const finishing = useEndingWork(client, threadId, item.subagentId, run.isActive);
+  const live = useLiveWorkItem(client, threadId, item, needLiveWork);
+  const agentStarts = useAgentStarts(client, threadId, item, run.isActive);
+  const finishing = useEndingWork(client, threadId, item, run.isActive);
   const stop = useWorkflowStop(client, threadId, item.subagentId, live);
   const script = useWorkflowPrompt(client, threadId, item, live);
   // The run a request was sent for, so the next one can be continued too.
