@@ -95,9 +95,11 @@ internal fun DockMessageEffect(
     val sendable by rememberUpdatedState(canSend)
     val send by rememberUpdatedState(onSend)
     LaunchedEffect(dock) {
+        // A page that is leaving is still composed, so a screen only ever takes the message that waited when it opened.
+        val waiting = dock.pending?.takeIf { it.tab == tab } ?: return@LaunchedEffect
         val first = snapshotFlow { place }.filterNotNull().first()
         val (moved, _) = snapshotFlow { (place != null && place != first) to isReady }.first { (moved, ready) -> moved || ready }
-        if (dock.pending?.tab != tab) return@LaunchedEffect
+        if (dock.pending !== waiting) return@LaunchedEffect
         if (moved) return@LaunchedEffect dock.keep()
         val message = dock.take(tab) ?: return@LaunchedEffect
         if (!free || shown.isNotBlank()) return@LaunchedEffect onText(listOf(shown, message.text).filter(String::isNotBlank).joinToString("\n"))

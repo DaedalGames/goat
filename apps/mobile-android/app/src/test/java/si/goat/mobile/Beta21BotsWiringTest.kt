@@ -532,6 +532,21 @@ class Beta21BotsWiringTest {
         assertEquals("ship it" to 0, text to sent)
     }
 
+    /** Its page is still drawn while the next one slides in. */
+    @Test
+    fun aScreenThatIsLeavingNeverTakesTheNextMessageOfTheDock() {
+        handOver("first")
+        var ready by mutableStateOf(false)
+        var text by mutableStateOf("")
+        val ui = Beta25TestScreen { DockMessageEffect(dock, WorkspaceTab.BOTS, "old chat", ready, text, true, emptyList(), true, { text = it }) { text = "sent" } }
+        dock.keep()
+        handOver("second")
+        ready = true
+        ui.settle()
+        ui.close()
+        assertEquals("" to "second", text to dock.pending?.text)
+    }
+
     @Test
     fun findTakesTheComposersPlaceUntilAQuoteGoesOnThere() {
         openChat()
