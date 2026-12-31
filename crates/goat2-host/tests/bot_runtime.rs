@@ -2162,18 +2162,22 @@ async fn child_report_fallback_waits_for_streaming_grace() {
     // A worker's report woke the bot: its live text is held back, but it is still writing.
     eventually("answer streaming", || t.host.is_streaming(&id)).await;
     assert!(t.host.watch_thread(&id).1.is_empty());
-    tokio::time::sleep(Duration::from_millis(2_200)).await;
-    assert!(
-        !notified(&t, &id)
-            .iter()
-            .any(|n| n.source == Some(goat2_contracts::NotificationSource::Fallback))
-    );
-    eventually("fallback after grace", || {
-        notified(&t, &id)
-            .iter()
-            .any(|n| n.source == Some(goat2_contracts::NotificationSource::Fallback))
-    })
-    .await;
+    let logged = |wanted: fn(&LogEvent) -> bool| {
+        let line = t.lines(&id).into_iter().find(|l| wanted(&l.event))?;
+        chrono::DateTime::parse_from_rfc3339(&line.at).ok()
+    };
+    let fallback = || {
+        logged(|event| {
+            matches!(event, LogEvent::UserNotified(n)
+                if n.source == Some(goat2_contracts::NotificationSource::Fallback))
+        })
+    };
+    eventually("fallback after grace", || fallback().is_some()).await;
+    // By the times in the log, which a slow machine only makes longer: the report is held for 2 s and the grace of
+    // 1 s, then the host's wake has 2 s to be answered. Without the grace the line comes after 4 s.
+    let reported = logged(|event| matches!(event, LogEvent::ChildReported(_))).unwrap();
+    let waited = fallback().unwrap() - reported;
+    assert!(waited >= chrono::Duration::seconds(5), "{waited}");
 }
 
 #[tokio::test]
