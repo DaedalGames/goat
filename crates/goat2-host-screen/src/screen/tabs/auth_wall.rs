@@ -225,6 +225,7 @@ fn reads_or_leaves(method: TabMethod) -> bool {
         TabMethod::Click
         | TabMethod::RightClick
         | TabMethod::TypeText
+        | TabMethod::Paste
         | TabMethod::PressKey
         | TabMethod::SetValue
         | TabMethod::Select
@@ -250,6 +251,7 @@ pub(super) fn may_navigate(method: TabMethod) -> bool {
             | TabMethod::Click
             | TabMethod::RightClick
             | TabMethod::TypeText
+            | TabMethod::Paste
             | TabMethod::PressKey
             | TabMethod::SetValue
             | TabMethod::Drag

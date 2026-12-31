@@ -4,9 +4,6 @@
 use super::super::tab::TabHandle;
 use serde_json::Value;
 
-const PROBE_FN: &str =
-    include_str!("../../../../packages/browser-core/src/page-scripts/challenge_probe.js");
-
 /// Ops that could act on the page, so also on a challenge. Reading, leaving the page and the person's own input stay
 /// possible, and a saved login or secret keeps its own checks.
 pub(super) fn could_act(op: &str) -> bool {
@@ -30,7 +27,11 @@ pub(super) fn could_act(op: &str) -> bool {
 /// The challenge a person sees on the page now. A page that cannot be read has none: a dialog blocks its scripts, and an op
 /// that acts on it fails the same way.
 pub(super) async fn visible(handle: &TabHandle) -> Option<Value> {
-    let looked = super::race_with_dialog(handle, handle.call_world(PROBE_FN, &[])).await;
+    let looked = super::race_with_dialog(
+        handle,
+        handle.call_world(super::super::scripts::CHALLENGE_PROBE_FN, &[]),
+    )
+    .await;
     looked
         .ok()
         .flatten()
