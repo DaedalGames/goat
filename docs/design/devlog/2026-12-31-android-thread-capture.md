@@ -100,3 +100,9 @@ child attachment both appeared internal when their provider echoes were on a sep
 - Observed 38 focused Android tests passing with Rust bindings, including both new cases.
   The existing capture harness has a file-scoped test line allowance for real Android surface
   setup, multi-tile checks and theme captures shared by the activity and thread components.
+
+The review on `9b4a14fdaf6` found that the removal of a short approval also ended a capture of
+the feed above it. The test in `3f9e7484e50` got an empty second rectangle while the original feed
+bounds remained unchanged. The scoped modifier in `db97d720fd4` uses the removed view's window
+bounds to distinguish a sibling from the captured region. All five tile scenarios passed in the
+targeted `:app:testPreviewDebugUnitTest` run with the region check.
