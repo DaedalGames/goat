@@ -489,15 +489,16 @@ export class NativePortManager {
       if (msg["running"] === false) {
         this.stopHeartbeat();
         this.clearHandshakeTimer();
+        // The port stays open, but nobody waits for an answer any more.
+        if (this.authenticated) this.handlers.onDisconnected?.("host_stopped");
         this.authenticated = false;
         if (!this.helloSent) this.handshake = null;
         this.reassembler.clear();
         this.setStatus("connecting");
       } else if (msg["running"] === true && !this.authenticated && this.port !== null) {
-        const port = this.port;
         this.clearHandshakeTimer();
         this.handshakeTimer = this.clock.setTimeout(() => this.disconnectInternal("handshake_timeout", true), CHALLENGE_TTL_MS);
-        if (!this.helloSent) await this.beginHelloHandshake(port);
+        if (!this.helloSent) await this.beginHelloHandshake(this.port);
       }
       return;
     }

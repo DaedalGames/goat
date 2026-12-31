@@ -38,6 +38,7 @@ function makeDebuggerHarness(options: {
   readonly attachImpl?: () => Promise<void>;
   readonly mitigateImpl?: (tabId: number) => Promise<number>;
   readonly restoreImpl?: (tabId: number) => Promise<void>;
+  readonly onCdpNetworkInspect?: () => boolean;
   readonly sendCommandImpl?: (target: ChromeDebuggee, method: string, params?: Record<string, unknown>) => Promise<Record<string, unknown>>;
 } = {}) {
   const clock = new FakeClock();
@@ -59,6 +60,7 @@ function makeDebuggerHarness(options: {
       if (options.sendCommandImpl) return options.sendCommandImpl(target, method, params);
       if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "main" } } };
       if (method === "Page.createIsolatedWorld") return { executionContextId: 1 };
+      if (method === "Runtime.evaluate") return { result: { value: { pageKind: null, targetKind: null, hasSecretInputs: false } } };
       return {};
     }),
     getTargets: async () => options.targets ?? [],
@@ -91,6 +93,7 @@ function makeDebuggerHarness(options: {
       emitCdpDetach: () => {},
       emitHumanYield: () => {},
       emitTabRemoved: () => {},
+      ...(options.onCdpNetworkInspect ? { onCdpNetworkInspect: options.onCdpNetworkInspect } : {}),
     },
     clock,
     options.vaultGate,
@@ -142,7 +145,7 @@ describe("C4 Round-1 Regressions: P0 #1 (Target.*, sessionId, history navigation
     const entries = ["https://app.example.com/a", "chrome://settings/", `chrome-extension://${FOREIGN_EXT_ID}/a.html`, "http://169.254.169.254/", "about:srcdoc"].map((url, id) => ({ id, url }));
     const h = makeDebuggerHarness({
       sendCommandImpl: async (_target, method) =>
-        method === "Page.getNavigationHistory" ? { currentIndex: 0, entries } : method === "Page.createIsolatedWorld" ? { executionContextId: 1 } : { frameTree: { frame: { id: "main" } } },
+        method === "Page.getNavigationHistory" ? { currentIndex: 0, entries: entries.map((entry) => ({ ...entry, title: "Inbox", userTypedURL: "in" })) } : method === "Page.createIsolatedWorld" ? { executionContextId: 1 } : { frameTree: { frame: { id: "main" } } },
     });
     await h.dbg.attachTab(10);
     const went = () => h.sent.filter(({ method }) => method === "Page.navigateToHistoryEntry").map(({ params }) => params?.["entryId"]);
@@ -152,6 +155,8 @@ describe("C4 Round-1 Regressions: P0 #1 (Target.*, sessionId, history navigation
     expect(went()).toEqual([]);
     await h.dbg.sendCommand(10, "Page.navigateToHistoryEntry", { entryId: 0 });
     expect(went()).toEqual([0]);
+    // What the host sees of the history names no page by its title.
+    await expect(h.dbg.sendCommand(10, "Page.getNavigationHistory")).resolves.toEqual({ currentIndex: 0, entries });
 
     // The page the agent asked for needs no second look; one that comes back later was the person's doing.
     const restored = () => h.dbg.handleDebuggerEvent({ tabId: 10 }, "Page.frameNavigated", { type: "BackForwardCacheRestore", frame: { id: "main", url: "https://app.example.com/a" } });
@@ -161,6 +166,143 @@ describe("C4 Round-1 Regressions: P0 #1 (Target.*, sessionId, history navigation
     await h.clock.advanceAsync(6_000);
     restored();
     expect(h.humanYield.isMustLookAgain(10)).toBe(true);
+  });
+});
+
+describe("Input and pictures of the page the agent looked at", () => {
+  const goTo = (h: ReturnType<typeof makeDebuggerHarness>, loaderId: string) =>
+    h.dbg.handleDebuggerEvent({ tabId: 10 }, "Page.frameNavigated", { frame: { id: "main", loaderId, url: "https://app.example.com/" + loaderId } });
+  const press = { type: "mousePressed", x: 1, y: 1, button: "left" };
+
+  it("refuses input meant for a page that was replaced, and lets a press end on any page", async () => {
+    const h = makeDebuggerHarness();
+    const send = (method: string, params: Record<string, unknown>, loaderId?: string) => h.dbg.sendCommand(10, method, params, undefined, undefined, loaderId === undefined ? {} : { loaderId });
+    await h.dbg.attachTab(10);
+    // Until the main frame navigates while attached, the extension does not know which page this is.
+    await expect(send("Input.dispatchMouseEvent", press, "A")).resolves.toEqual({});
+    goTo(h, "B");
+    const sent = h.sent.length;
+    const stale = { code: "stale_generation", nothingSent: true };
+    await expect(send("Input.dispatchMouseEvent", press, "A")).rejects.toMatchObject(stale);
+    await expect(send("Input.insertText", { text: "a" }, "A")).rejects.toMatchObject(stale);
+    expect(h.sent.slice(sent).filter(({ method, params }) => method === "Input.insertText" || params?.["button"] === "left")).toEqual([]);
+    for (const loaderId of ["B", undefined]) await expect(send("Input.dispatchMouseEvent", press, loaderId)).resolves.toEqual({});
+    await expect(send("Input.dispatchMouseEvent", { ...press, type: "mouseReleased" }, "A")).resolves.toEqual({});
+    await expect(send("Input.setInterceptDrags", { enabled: false }, "A")).resolves.toEqual({});
+  });
+
+  it("hands over no picture that a navigation overtook, and keeps the wait for a new look", async () => {
+    let during = (): void => {};
+    const h = makeDebuggerHarness({
+      sendCommandImpl: async (_target, method) => {
+        if (method === "Page.captureScreenshot") during();
+        return method === "Page.createIsolatedWorld" ? { executionContextId: 1 } : { frameTree: { frame: { id: "main" } }, data: "png" };
+      },
+    });
+    await h.dbg.attachTab(10);
+    goTo(h, "A");
+    h.humanYield.markMustLookAgain(10);
+    during = () => goTo(h, "B");
+    await expect(h.dbg.sendCommand(10, "Page.captureScreenshot")).rejects.toMatchObject({ code: "stale_generation" });
+    expect(h.humanYield.isMustLookAgain(10)).toBe(true);
+    during = () => {};
+    await expect(h.dbg.sendCommand(10, "Page.captureScreenshot")).resolves.toMatchObject({ data: "png" });
+    expect(h.humanYield.isMustLookAgain(10)).toBe(false);
+  });
+
+  it("keeps the agent off the clipboard and middle clicks, and a person or an older host free", async () => {
+    const h = makeDebuggerHarness();
+    await h.dbg.attachTab(10);
+    const key = (params: Record<string, unknown>) => ["Input.dispatchKeyEvent", { type: "keyDown", ...params }] as const;
+    const mouse = (params: Record<string, unknown>) => ["Input.dispatchMouseEvent", { ...press, ...params }] as const;
+    const clipboard = [
+      key({ key: "c", modifiers: 4 }), key({ key: "V", modifiers: 10 }), key({ type: "rawKeyDown", code: "KeyX", modifiers: 2 }), key({ key: "ㅊ", windowsVirtualKeyCode: 67, modifiers: 2 }),
+      key({ key: "Insert", modifiers: 8 }), key({ key: "Insert", modifiers: 2 }), key({ key: "Delete", modifiers: 8 }), key({ key: "a", commands: ["PasteAndMatchStyle"] }), mouse({ button: "middle" }), mouse({ buttons: 5 }),
+    ];
+    for (const [method, params] of clipboard) {
+      await expect(h.dbg.sendCommand(10, method, params, undefined, undefined, { actor: "agent" }), JSON.stringify(params)).rejects.toMatchObject({ code: "clipboard_blocked", nothingSent: true });
+      for (const terms of [{ actor: "person" as const }, {}]) await expect(h.dbg.sendCommand(10, method, params, undefined, undefined, terms)).resolves.toEqual({});
+    }
+    for (const [method, params] of [key({ key: "c" }), key({ key: "a", modifiers: 4, commands: ["selectAll"] }), key({ key: "Delete" }), key({ type: "keyUp", key: "c", modifiers: 4 }), mouse({})]) {
+      await expect(h.dbg.sendCommand(10, method, params, undefined, undefined, { actor: "agent" }), JSON.stringify(params)).resolves.toEqual({});
+    }
+  });
+
+  it("answers Page.bringToFront without touching the tab, once the usual checks pass", async () => {
+    const h = makeDebuggerHarness();
+    await expect(h.dbg.sendCommand(10, "Page.bringToFront")).resolves.toEqual({});
+    expect(h.sent.some(({ method }) => method === "Page.bringToFront")).toBe(false);
+    await h.humanYield.triggerYield(10, "take_over_button");
+    await expect(h.dbg.sendCommand(10, "Page.bringToFront")).rejects.toMatchObject({ code: "user_in_control" });
+  });
+
+  it("takes a tab back twice, and after a third loss only when the agent acts again", async () => {
+    const h = makeDebuggerHarness();
+    await h.dbg.attachTab(10);
+    const lose = async () => {
+      const handled = h.dbg.handleDebuggerDetach({ tabId: 10 }, "target_closed");
+      await h.clock.advanceAsync(1_000);
+      await handled;
+    };
+    await lose();
+    await lose();
+    expect(h.dbg.isAttached(10)).toBe(true);
+    h.humanYield.recordObservationCompleted(10, "Page.captureScreenshot");
+    await lose();
+    expect([h.dbg.isAttached(10), h.dbg.getTabState(10), h.humanYield.isMustLookAgain(10)]).toEqual([false, "detached_idle", true]);
+    await h.dbg.sendCommand(10, "Page.getLayoutMetrics");
+    await h.clock.advanceAsync(10_000);
+    await lose();
+    expect(h.dbg.isAttached(10)).toBe(true);
+  });
+});
+
+describe("A tab that is lost again while it is being taken back, or found after a restart", () => {
+  it("leaves the tab alone when a third loss overtakes a reattach, and does not say the person took it", async () => {
+    let hold: Promise<void> | undefined;
+    let release = (): void => {};
+    const h = makeDebuggerHarness({
+      sendCommandImpl: async (_target, method) => {
+        if (method === "Page.enable") await hold;
+        return method === "Page.createIsolatedWorld" ? { executionContextId: 1 } : { frameTree: { frame: { id: "main" } } };
+      },
+    });
+    await h.dbg.attachTab(10);
+    const first = h.dbg.handleDebuggerDetach({ tabId: 10 }, "target_closed");
+    await h.clock.advanceAsync(1_000);
+    await first;
+    hold = new Promise((resolve) => { release = resolve; });
+    const second = h.dbg.handleDebuggerDetach({ tabId: 10 }, "target_closed");
+    await h.clock.advanceAsync(60);
+    await h.dbg.handleDebuggerDetach({ tabId: 10 }, "target_closed");
+    release();
+    for (let step = 0; step < 20; step += 1) await h.clock.advanceAsync(100);
+    await second;
+    expect([h.dbg.isAttached(10), h.dbg.getTabState(10)]).toEqual([false, "detached_idle"]);
+  });
+
+  it("holds the live frames of a page the network guard blocked, and of a payment page found after a restart", async () => {
+    let blocks = false;
+    const frame = (h: ReturnType<typeof makeDebuggerHarness>) => {
+      h.events.length = 0;
+      h.dbg.handleDebuggerEvent({ tabId: 10 }, "Page.screencastFrame", {});
+      return h.events.length;
+    };
+    const guarded = makeDebuggerHarness({ onCdpNetworkInspect: () => blocks });
+    await guarded.dbg.attachTab(10);
+    expect(frame(guarded)).toBe(1);
+    blocks = true;
+    guarded.dbg.handleDebuggerEvent({ tabId: 10 }, "Page.frameNavigated", { frame: { id: "main", url: "https://app.example.com/" } });
+    blocks = false;
+    guarded.dbg.handleDebuggerEvent({ tabId: 10 }, "Page.navigatedWithinDocument", { frameId: "main", url: "https://app.example.com/b" });
+    expect(frame(guarded)).toBe(0);
+
+    const target = { id: "t", type: "page", attached: true, tabId: 10, title: "", url: "" };
+    const found = makeDebuggerHarness({ targets: [target], tabs: new Map([[10, { ...makeTab(10, "https://app.example.com/checkout"), pendingUrl: "https://app.example.com/cart" }]]) });
+    const adopting = found.dbg.reconcileOrphanAttachments(new Set([10]), () => true, 0);
+    await found.clock.advanceAsync(2_000);
+    expect((await adopting).adopted).toEqual([10]);
+    expect(frame(found)).toBe(0);
   });
 });
 

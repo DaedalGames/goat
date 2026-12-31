@@ -484,6 +484,7 @@ describe("nativePort: heartbeat, sleep-wake grace, LRU dedupe, budget margin, an
     const clock = new FakeClock();
     const storage = new MemoryStorage();
     const identityStore = new PersistentIdentityStore(storage);
+    const disconnects: string[] = [];
     const ports: MockPort[] = [];
 
     let resolveAuthenticated: () => void = () => {};
@@ -512,6 +513,7 @@ describe("nativePort: heartbeat, sleep-wake grace, LRU dedupe, budget margin, an
           }),
         getAttachedTabIds: () => [],
         onAuthenticated: () => resolveAuthenticated(),
+        onDisconnected: (reason) => disconnects.push(reason),
       },
     );
 
@@ -631,8 +633,10 @@ describe("nativePort: heartbeat, sleep-wake grace, LRU dedupe, budget margin, an
 
     // host_status running: false resets auth & stops heartbeat; running: true re-sends hello
     const sentBeforeHostDrop = p4.sent.length;
-    p4.emitMessage({ v: 1, t: "host_status", running: false });
+    disconnects.length = 0;
+    for (let i = 0; i < 2; i += 1) p4.emitMessage({ v: 1, t: "host_status", running: false });
     await clock.advanceAsync(0);
+    expect(disconnects).toEqual(["host_stopped"]);
     expect(mgr.isAuthenticated()).toBe(false);
     expect(mgr.getStatus()).toBe("connecting");
     p4.emitMessage({ v: 1, t: "host_status", running: true });

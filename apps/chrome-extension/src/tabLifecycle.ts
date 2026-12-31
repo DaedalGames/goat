@@ -13,25 +13,34 @@
 import {
   BridgeOperationError,
   PROTOCOL_VERSION,
+  toErrorMessage,
   type ExternalTabSummary,
   type TabRemovedFrame,
   type TabUpdatedFrame,
 } from "./protocol.ts";
-import { activateTabWithoutFocusSteal } from "./debuggerPolicy.ts";
 import type { UrlGuard } from "./urlGuard.ts";
 
 export const AGENT_TAB_GROUP_TITLE = "GOAT";
 export const AGENT_TAB_GROUP_COLOR: chrome.tabGroups.ColorEnum = "blue";
 const TAB_GROUP_ID_NONE = -1;
+/** How long a person's drag may hold a tab before Chrome lets it be edited again. */
+const DRAG_RETRY_MS = 300;
+
+/** Tries once more when Chrome refuses because the person is dragging the tab. */
+async function onceDropped<T>(op: () => Promise<T>): Promise<T> {
+  try {
+    return await op();
+  } catch (err) {
+    if (!/cannot be edited right now/iu.test(toErrorMessage(err))) throw err;
+    await new Promise((resolve) => setTimeout(resolve, DRAG_RETRY_MS));
+    return op();
+  }
+}
 
 export interface TabLifecycleChromeApi {
   readonly getTab: (tabId: number) => Promise<chrome.tabs.Tab | null>;
   readonly queryTabs: (query: chrome.tabs.QueryInfo) => Promise<chrome.tabs.Tab[]>;
   readonly createTab: (props: chrome.tabs.CreateProperties) => Promise<chrome.tabs.Tab>;
-  readonly updateTab?: (
-    tabId: number,
-    props: { readonly active?: boolean },
-  ) => Promise<chrome.tabs.Tab | null | undefined>;
   readonly removeTab: (tabId: number) => Promise<void>;
   readonly discardTab?: (tabId: number) => Promise<chrome.tabs.Tab | undefined>;
   readonly groupTabs: (options: chrome.tabs.GroupOptions) => Promise<number>;
@@ -71,6 +80,9 @@ export class TabLifecycleManager {
   private readonly threadByTabId = new Map<number, string>();
   private readonly expectedGroupByTabId = new Map<number, number>();
   private groupQueue: Promise<void> = Promise.resolve();
+  private readonly making = new Set<Promise<unknown>>();
+  /** Counts the host's connections, so a tab being made knows that nobody waits for it any more. */
+  private connection = 0;
 
   constructor(
     api: TabLifecycleChromeApi,
@@ -165,6 +177,28 @@ export class TabLifecycleManager {
    * (skipping pinned tabs).
    */
   async openTab(threadKey: string, url: string): Promise<ExternalTabSummary> {
+    const made = this.makeTab(threadKey, url, this.connection);
+    this.making.add(made);
+    return made.finally(() => this.making.delete(made));
+  }
+
+  isMakingTab(): boolean {
+    return this.making.size > 0;
+  }
+
+  /** The host went away: tabs it asked for a moment ago go too, and then the groups left empty. */
+  async handleHostGone(): Promise<void> {
+    this.connection += 1;
+    await Promise.allSettled(this.making);
+    await this.dissolveEmptyAgentGroups();
+  }
+
+  private assertStillWanted(connection: number, nothingSent: boolean): void {
+    if (connection === this.connection) return;
+    throw new BridgeOperationError({ code: "disconnected", message: "The host went away while the tab was being opened.", nothingSent });
+  }
+
+  private async makeTab(threadKey: string, url: string, connection: number): Promise<ExternalTabSummary> {
     const allowFileScheme = await this.api.isAllowedFileSchemeAccess().catch(() => false);
     const check = this.urlGuard.checkUrl(url, { allowFileScheme, allowAboutBlank: true });
     if (!check.allowed) {
@@ -175,6 +209,7 @@ export class TabLifecycleManager {
       });
     }
 
+    this.assertStillWanted(connection, true);
     const created = await this.api.createTab({ url, active: false });
     const tabId = created.id;
     if (tabId === undefined) {
@@ -200,6 +235,11 @@ export class TabLifecycleManager {
 
     this.notifyStateChanged();
     const refreshed = (await this.api.getTab(tabId)) ?? created;
+    if (connection !== this.connection) {
+      // A tab the person went to is theirs to keep, and one another thread took over belongs to that thread.
+      if (!refreshed.active && this.threadByTabId.get(tabId) === threadKey) await this.closeTab(tabId);
+      this.assertStillWanted(connection, false);
+    }
     return this.buildSummary(refreshed, check.normalizedOrigin, assignedGroupId);
   }
 
@@ -324,43 +364,6 @@ export class TabLifecycleManager {
   }
 
   /**
-   * Activate a tab inside its current browser window via `chrome.tabs.update(tabId, { active: true })`
-   * without calling `chrome.windows.update({ focused: true })` so background automation never steals OS focus.
-   */
-  async activateTab(externalTabId: number): Promise<void> {
-    const tab = await this.api.getTab(externalTabId);
-    if (!tab || tab.id === undefined) {
-      throw new BridgeOperationError({
-        code: "tab_closed",
-        message: `Tab ${externalTabId} no longer exists.`,
-        nothingSent: true,
-      });
-    }
-    if (tab.discarded === true) {
-      throw new BridgeOperationError({
-        code: "tab_discarded",
-        message: `Tab ${externalTabId} is discarded. Reload or navigate before activating.`,
-        nothingSent: true,
-      });
-    }
-    const allowFileScheme = await this.api.isAllowedFileSchemeAccess().catch(() => false);
-    const decision = this.urlGuard.checkTab(tab, { allowFileScheme, allowAboutBlank: true });
-    if (!decision.allowed) {
-      throw new BridgeOperationError({
-        code: decision.code,
-        message: decision.message,
-        nothingSent: true,
-      });
-    }
-    try {
-      await activateTabWithoutFocusSteal(externalTabId, this.api.updateTab);
-    } catch (err) {
-      if (err instanceof BridgeOperationError) throw err;
-      throw new BridgeOperationError({ code: "cdp_error", message: err instanceof Error ? err.message : String(err), nothingSent: false });
-    }
-  }
-
-  /**
    * Fail-closed ownership gate checked BEFORE detaching or removing a tab.
    * Agent-owned tabs may always be closed; claimed user tabs require explicit `allowUserOwned: true`;
    * arbitrary untracked user tabs are ALWAYS refused.
@@ -410,13 +413,13 @@ export class TabLifecycleManager {
       if (tab.groupId !== undefined && tab.groupId !== TAB_GROUP_ID_NONE) {
         // Clear expected group before ungrouping so our own ungroup does not look like a user drag-out.
         this.expectedGroupByTabId.delete(externalTabId);
-        await this.api.ungroupTab(externalTabId).catch(() => {});
+        await onceDropped(() => this.api.ungroupTab(externalTabId)).catch(() => {});
       }
     });
     // Unloading skips "leave this page?". A page a person may have used keeps asking, without holding up other tabs.
     const skipsQuestion = this.isAgentOwned(externalTabId) && options.unusedByPerson === true;
     const unloaded = skipsQuestion ? await this.api.discardTab?.(externalTabId).catch(() => undefined) : undefined;
-    await this.api.removeTab(unloaded?.id ?? externalTabId);
+    await onceDropped(() => this.api.removeTab(unloaded?.id ?? externalTabId));
 
     this.cleanupTrackedTab(externalTabId);
   }
@@ -531,18 +534,10 @@ export class TabLifecycleManager {
     }
 
     try {
-      const assigned =
-        groupId !== undefined
-          ? await this.api.groupTabs({ groupId, tabIds: tabId })
-          : await this.api.groupTabs({
-              tabIds: tabId,
-              createProperties: { windowId },
-            });
-      await this.api.updateTabGroup(assigned, {
-        title: AGENT_TAB_GROUP_TITLE,
-        color: AGENT_TAB_GROUP_COLOR,
-        collapsed: false,
-      });
+      const place = groupId !== undefined ? { groupId, tabIds: tabId } : { tabIds: tabId, createProperties: { windowId } };
+      const assigned = await onceDropped(() => this.api.groupTabs(place));
+      const look = { title: AGENT_TAB_GROUP_TITLE, color: AGENT_TAB_GROUP_COLOR, collapsed: false };
+      await onceDropped(() => this.api.updateTabGroup(assigned, look));
       this.groupIdByThread.set(threadKey, assigned);
       return assigned;
     } catch {

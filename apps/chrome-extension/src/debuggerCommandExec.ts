@@ -2,9 +2,8 @@
 // extracted from DebuggerManager to keep each module focused and <= 550 lines.
 
 import { redactAxTreePasswords } from "@goat2/browser-core/passwordAxMask";
-import { isAllowedCdpMethod } from "./cdpAllowlist.ts";
+import { isAllowedCdpMethod, isForReplacedPage, touchesClipboard } from "./cdpAllowlist.ts";
 import {
-  activateTabWithoutFocusSteal,
   mapCdpCommandError,
   type AttachedTabRuntime,
   type DebuggerChromeApi,
@@ -21,7 +20,7 @@ import {
 } from "./extensionOriginBarrier.ts";
 import { passHitTestThroughOverlay } from "./controlBar.ts";
 import type { HumanYieldManager } from "./humanYield.ts";
-import { BridgeOperationError, toErrorMessage, type CommandEffect } from "./protocol.ts";
+import { BridgeOperationError, toErrorMessage, isRecord, type CallTerms, type CommandEffect } from "./protocol.ts";
 import { assertSensitiveSurfaceAllowed } from "./sensitiveSurface.ts";
 import type { ClockAdapter } from "./nativePort.ts";
 import type { AssertWanted } from "./tabCommandQueue.ts";
@@ -274,6 +273,12 @@ async function assertTargetInfoOfTab(ctx: CommandExecContext, tabId: number, tar
   });
 }
 
+/** The tab's history without the titles and typed addresses of pages the person visited. */
+function withoutTitles(history: Record<string, unknown> | undefined): Record<string, unknown> {
+  const entries = Array.isArray(history?.["entries"]) ? history["entries"].filter(isRecord) : [];
+  return { currentIndex: history?.["currentIndex"], entries: entries.map(({ id, url }) => ({ id, url })) };
+}
+
 /** The command as it goes to Chrome: a hit test runs with the control bar out of the way. */
 function commandParams(params: Record<string, unknown> | undefined, effect: CommandEffect): Record<string, unknown> | undefined {
   const source = params?.["functionDeclaration"];
@@ -288,13 +293,21 @@ export async function executeSendCommandLocked(
   params?: Record<string, unknown>,
   sessionId?: string,
   effectiveBudgetMs?: number,
-  effect: CommandEffect = "act",
+  { effect = "act", actor, loaderId }: CallTerms = {},
   assertWanted: AssertWanted = () => {},
 ): Promise<Record<string, unknown>> {
   if (!isAllowedCdpMethod(method, params)) {
     throw new BridgeOperationError({
       code: "restricted_cdp_method",
       message: `CDP method "${method}" is blocked by extension firewall.`,
+      nothingSent: true,
+    });
+  }
+
+  if (actor === "agent" && touchesClipboard(method, params)) {
+    throw new BridgeOperationError({
+      code: "clipboard_blocked",
+      message: "The agent may not copy, cut, paste or middle-click in the person's browser, because that uses their clipboard.",
       nothingSent: true,
     });
   }
@@ -456,14 +469,8 @@ export async function executeSendCommandLocked(
     });
   }
 
-  if (method === "Page.bringToFront") {
-    try {
-      await activateTabWithoutFocusSteal(tabId, ctx.api.updateTab);
-      return {};
-    } catch (err) {
-      throw mapCdpCommandError(method, err);
-    }
-  }
+  // The person keeps the tab they look at. A tab in the background takes input and pictures as well.
+  if (method === "Page.bringToFront") return {};
 
   if (method === "Page.captureScreenshot") {
     return executeCaptureScreenshotHelper(
@@ -499,6 +506,10 @@ export async function executeSendCommandLocked(
     // Everything above may have waited for the page while the person took the tab.
     assertWanted();
     ctx.humanYield.assertCommandAllowed(tabId, method, params, effect);
+    if (ctx.attachedTabs.get(tabId) !== runtime || isForReplacedPage(runtime, method, params, loaderId)) {
+      const message = "The page changed before the command could be sent. Observe it again.";
+      throw new BridgeOperationError({ code: "stale_generation", message, nothingSent: true });
+    }
     const result = await ctx.api.sendCommand(target, method, commandParams(params, effect));
     if (method === "Network.enable") {
       runtime.hostEnabledNetwork = true;
@@ -506,6 +517,7 @@ export async function executeSendCommandLocked(
     if (!sessionId && result?.["exceptionDetails"] === undefined) {
       ctx.humanYield.recordObservationCompleted(tabId, method, effect);
     }
+    if (method === "Page.getNavigationHistory") return withoutTitles(result);
     return method.startsWith("Accessibility.") ? redactAxTreePasswords(result ?? {}) : (result ?? {});
   } catch (err) {
     if (

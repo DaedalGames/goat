@@ -43,7 +43,7 @@ import { SYSTEM_CLOCK, type ClockAdapter } from "./nativePort.ts";
 import {
   BridgeOperationError,
   toErrorMessage,
-  type CommandEffect,
+  type CallTerms,
   type DetachReason,
 } from "./protocol.ts";
 import { TabCommandQueue, answerDialog } from "./tabCommandQueue.ts";
@@ -85,6 +85,7 @@ export class DebuggerManager {
     number,
     { readonly promise: Promise<boolean>; readonly resolve: (ok: boolean) => void }
   >();
+  private readonly recentLosses = new Map<number, readonly number[]>();
   private nextDialogSeq = 1;
 
   constructor(
@@ -185,6 +186,7 @@ export class DebuggerManager {
     const canceledChanged = this.userCanceledTabs.delete(tabId);
     const withheldChanged = this.withheldTabs.delete(tabId);
     this.withheldUrlByTab.delete(tabId);
+    this.recentLosses.delete(tabId);
     this.tabStates.delete(tabId);
     this.vaultGate?.revokeForTab(tabId);
     if (canceledChanged) {
@@ -270,7 +272,7 @@ export class DebuggerManager {
     params?: Record<string, unknown>,
     sessionId?: string,
     effectiveBudgetMs?: number,
-    effect?: CommandEffect,
+    terms?: CallTerms,
   ): Promise<Record<string, unknown>> {
     if (method === "Page.handleJavaScriptDialog") {
       return answerDialog(this.commandContext(), tabId, params, sessionId);
@@ -283,7 +285,7 @@ export class DebuggerManager {
         params,
         sessionId,
         effectiveBudgetMs,
-        effect,
+        terms,
         assertWanted,
       ),
       effectiveBudgetMs,
@@ -464,6 +466,7 @@ export class DebuggerManager {
       clock: this.clock,
       attachedTabs: this.attachedTabs,
       reattachWaiters: this.reattachWaiters,
+      recentLosses: this.recentLosses,
       getTabState: (id) => this.getTabState(id),
       isUserCanceled: (id) => this.userCanceledTabs.has(id),
       recordUserCancel: (id) => this.recordUserCancel(id),
