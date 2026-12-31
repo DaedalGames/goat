@@ -1022,14 +1022,11 @@ fn v1_app_observed_elements_window_points_and_keyboard() {
         r#"return await (async () => {
       const app = await screen.app();
       await app.observe();
-      await app.press('Enter',1);
-      await app.press('Enter','Apply',{send:true});
+      await app.press('Enter',1); await app.press('Enter','Apply',{send:true});
       await app.scroll(2,'down',4);
-      await app.click({window:[12,14]});
-      await app.drag(1,{window:[40,30]});
+      await app.click({window:[12,14]}); await app.drag(1,{window:[40,30]});
       await app.setValue(3,'https://example.com');
-      await app.type('draft');
-      await app.press('cmd+a');
+      await app.type('draft'); await app.press('cmd+a');
       return true;
     })()"#,
     );
