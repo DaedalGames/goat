@@ -6,11 +6,9 @@ import { useWebT } from "../i18n/index.ts";
 import { composerDraftKeyForThread } from "../composer/composerDraftStore.ts";
 import { AppPermissionsPanel } from "./AppPermissionsPanel.tsx";
 import { OFFICIAL_APPS_CATALOG } from "./catalog.ts";
-import { ConflictResolverDrawer } from "./ConflictResolverDrawer.tsx";
 import { GoatAppFrame } from "./GoatAppFrame.tsx";
 import { goatAppsStore, useGoatAppsState } from "./GoatAppsStore.ts";
 import { openGoatAppsHub } from "./navigation.ts";
-import type { StorageExecutor } from "./outbox.ts";
 import "./goatApps.css";
 
 export function GoatAppDockSurface(props: {
@@ -21,7 +19,6 @@ export function GoatAppDockSurface(props: {
   const t = useWebT();
   const snap = useGoatAppsState();
   const [showPermissions, setShowPermissions] = useState(false);
-  const [conflictExecutor, setConflictExecutor] = useState<StorageExecutor | null | undefined>(undefined);
 
   goatAppsStore.ensureLoaded();
 
@@ -35,7 +32,7 @@ export function GoatAppDockSurface(props: {
         <p className="goat-app-dock-empty-title">{props.title}</p>
         <p className="goat-app-dock-empty-body">{installedApp ? t("goatApps.headless") : t("goatApps.dock.notInstalled")}</p>
         <div className="goat-app-dock-empty-actions">
-          {catalogFallback && catalogFallback.category !== "bridge" && catalogFallback.manifest.level === 1 ? (
+          {catalogFallback ? (
             <button
               type="button"
               className="goat-app-btn-primary"
@@ -68,7 +65,6 @@ export function GoatAppDockSurface(props: {
         slot="right_dock"
         targetDraftKey={targetDraftKey}
         onOpenPermissions={() => setShowPermissions((prev) => !prev)}
-        onOpenConflicts={(exec) => setConflictExecutor(exec)}
         onOpenFullTab={() => {
           goatAppsStore.openTab(installedApp.manifest.id);
           openGoatAppsHub(installedApp.manifest.id);
@@ -81,13 +77,6 @@ export function GoatAppDockSurface(props: {
             onClose={() => setShowPermissions(false)}
           />
         </div>
-      ) : null}
-      {conflictExecutor !== undefined ? (
-        <ConflictResolverDrawer
-          appId={installedApp.manifest.id}
-          executor={conflictExecutor ?? undefined}
-          onClose={() => setConflictExecutor(undefined)}
-        />
       ) : null}
     </div>
   );

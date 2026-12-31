@@ -2,19 +2,18 @@ import { useState, type ReactNode } from "react";
 import "../i18n/groups/goatApps.ts";
 import { useWebT } from "../i18n/index.ts";
 import * as P from "../paper/parts.tsx";
+import { confirmWithDialogFallback } from "../confirmDialog.ts";
 import type { UiState } from "../ui-state/uiState.ts";
 import { AppPermissionsPanel } from "./AppPermissionsPanel.tsx";
 import { AppsCatalog } from "./AppsCatalog.tsx";
-import { ConflictResolverDrawer } from "./ConflictResolverDrawer.tsx";
 import { GitHubImportModal } from "./GitHubImportModal.tsx";
 import { GoatAppFrame } from "./GoatAppFrame.tsx";
-import { ConflictSplitIcon, GitBranchIcon } from "./GoatAppsIcons.tsx";
+import { GitBranchIcon } from "./GoatAppsIcons.tsx";
 import { GoatAppsSidebar } from "./GoatAppsSidebar.tsx";
 import { goatAppsStore, useGoatAppsState } from "./GoatAppsStore.ts";
 import { GoatAppsTabBar } from "./GoatAppsTabBar.tsx";
 import { InstalledAppCard } from "./InstalledAppCard.tsx";
 import { openGoatAppInRightPanel } from "./navigation.ts";
-import { sharedGoatAppsOutbox, useGoatAppsOutbox, type StorageExecutor } from "./outbox.ts";
 import { PublishRemixDrawer } from "./PublishRemixDrawer.tsx";
 import { isValidCommitSha, type InstalledGoatApp } from "./types.ts";
 import "./goatApps.css";
@@ -30,13 +29,11 @@ export interface GoatAppsModeProps {
 export function GoatAppsMode(props: GoatAppsModeProps) {
   const t = useWebT();
   const snap = useGoatAppsState();
-  const outboxSnap = useGoatAppsOutbox(sharedGoatAppsOutbox);
 
   goatAppsStore.ensureLoaded();
 
   const [importSeed, setImportSeed] = useState<{
     readonly repoUrl?: string;
-    readonly templateId?: string;
     readonly commitSha?: string;
   } | null>(null);
   const [permissionsAppId, setPermissionsAppId] = useState<string | null>(null);
@@ -44,13 +41,10 @@ export function GoatAppsMode(props: GoatAppsModeProps) {
     readonly appId: string;
     readonly tab: "publish" | "remix";
   } | null>(null);
-  const [showConflicts, setShowConflicts] = useState(false);
-  const [conflictExecutor, setConflictExecutor] = useState<StorageExecutor | undefined>(undefined);
   const [shaEdit, setShaEdit] = useState<{ readonly appId: string; readonly value: string } | null>(null);
   const [busyAppId, setBusyAppId] = useState<string | null>(null);
 
   const installedById = new Map(snap.installed.map((item) => [item.manifest.id, item]));
-  const unresolvedConflicts = outboxSnap.conflicts.filter((c) => !c.resolved);
   const activeTabApp = snap.activeTabId ? installedById.get(snap.activeTabId) : undefined;
   const permissionsApp = permissionsAppId ? (installedById.get(permissionsAppId) ?? null) : null;
   const drawerApp = drawerState ? (installedById.get(drawerState.appId) ?? null) : null;
@@ -68,16 +62,24 @@ export function GoatAppsMode(props: GoatAppsModeProps) {
     if (res.ok) setShaEdit(null);
   };
 
+  const uninstall = async (app: InstalledGoatApp) => {
+    const { id, name } = app.manifest;
+    setBusyAppId(id);
+    const sure = await confirmWithDialogFallback(t("goatApps.uninstall.confirm", { name }), {
+      variant: "destructive", initialFocus: "cancel", labels: { confirm: t("goatApps.actions.uninstall") },
+    });
+    if (sure) await goatAppsStore.uninstall(id);
+    setBusyAppId(null);
+  };
+
   const metrics = [
     ["installed", snap.installed.length],
     ["mcpTools", snap.installed.reduce((sum, app) => sum + app.manifest.mcp.tools.length, 0)],
-    ["outboxPending", outboxSnap.pending.length],
-    ["conflicts", unresolvedConflicts.length],
   ] as const;
 
   const sidebarContent = (
-    <GoatAppsSidebar installed={snap.installed} activeTabId={snap.activeTabId} conflictCount={unresolvedConflicts.length}
-      onImport={() => setImportSeed({})} onShowConflicts={() => setShowConflicts(true)} />
+    <GoatAppsSidebar installed={snap.installed} activeTabId={snap.activeTabId}
+      onImport={() => setImportSeed({})} />
   );
 
   const main = (
@@ -90,10 +92,6 @@ export function GoatAppsMode(props: GoatAppsModeProps) {
             app={activeTabApp}
             slot="tab"
             onOpenPermissions={() => setPermissionsAppId(activeTabApp.manifest.id)}
-            onOpenConflicts={(exec) => {
-              setConflictExecutor(exec ?? undefined);
-              setShowConflicts(true);
-            }}
             onOpenInRightDock={() => openInRightDock(activeTabApp)}
           />
           {permissionsApp && permissionsApp.manifest.id === activeTabApp.manifest.id ? (
@@ -111,13 +109,6 @@ export function GoatAppsMode(props: GoatAppsModeProps) {
                 <p className="goat-apps-hub-subtitle">{t("goatApps.hub.subtitle")}</p>
               </div>
               <div className="goat-apps-hub-head-actions">
-                {unresolvedConflicts.length > 0 ? (
-                  <button type="button" className="goat-app-btn-secondary" data-open-conflicts-hub=""
-                    onClick={() => setShowConflicts(true)}>
-                    <ConflictSplitIcon size={14} />
-                    <span>{t("goatApps.conflicts.badge", { count: unresolvedConflicts.length })}</span>
-                  </button>
-                ) : null}
                 <button type="button" className="goat-app-btn-primary" data-open-github-import-main=""
                   onClick={() => setImportSeed({})}>
                   <GitBranchIcon size={14} />
@@ -156,39 +147,26 @@ export function GoatAppsMode(props: GoatAppsModeProps) {
                         onTogglePermissions={() => setPermissionsAppId(showingPerms ? null : appId)}
                         onOpenDrawer={(tab) => setDrawerState({ appId, tab })}
                         onOpenInDock={() => openInRightDock(app)}
-                        onUninstall={() => {
-                          setBusyAppId(appId);
-                          void goatAppsStore.uninstall(appId).finally(() => setBusyAppId(null));
-                        }} />
+                        onUninstall={() => void uninstall(app)} />
                     );
                   })}
                 </div>
               </section>
             ) : null}
 
-            <AppsCatalog installed={installedById} onImport={setImportSeed} onManage={setPermissionsAppId} />
+            <AppsCatalog installed={installedById} />
           </div>
         </div>
       )}
 
       {importSeed !== null ? (
-        <GitHubImportModal templateId={importSeed.templateId} initialRepoUrl={importSeed.repoUrl}
+        <GitHubImportModal initialRepoUrl={importSeed.repoUrl}
           initialCommitSha={importSeed.commitSha} onClose={() => setImportSeed(null)}/>
       ) : null}
 
       {drawerApp && drawerState ? (
         <PublishRemixDrawer app={drawerApp} initialTab={drawerState.tab}
           onClose={() => setDrawerState(null)}/>
-      ) : null}
-
-      {showConflicts ? (
-        <ConflictResolverDrawer
-          executor={conflictExecutor}
-          onClose={() => {
-            setShowConflicts(false);
-            setConflictExecutor(undefined);
-          }}
-        />
       ) : null}
     </main>
   );

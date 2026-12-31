@@ -1,16 +1,14 @@
 import { useWebT } from "../i18n/index.ts";
 import * as P from "../paper/parts.tsx";
 import { OFFICIAL_APPS_CATALOG } from "./catalog.ts";
-import { AppKindIcon, AppsGridIcon, ConflictSplitIcon, GitBranchIcon } from "./GoatAppsIcons.tsx";
+import { AppKindIcon, AppsGridIcon, GitBranchIcon } from "./GoatAppsIcons.tsx";
 import { goatAppsStore } from "./GoatAppsStore.ts";
 import type { InstalledGoatApp } from "./types.ts";
 
-export function GoatAppsSidebar({ installed, activeTabId, conflictCount, onImport, onShowConflicts }: {
+export function GoatAppsSidebar({ installed, activeTabId, onImport }: {
   readonly installed: readonly InstalledGoatApp[];
   readonly activeTabId: string | null;
-  readonly conflictCount: number;
   readonly onImport: () => void;
-  readonly onShowConflicts: () => void;
 }) {
   const t = useWebT();
   const visualApps = installed.filter(app => app.manifest.ui);
@@ -34,16 +32,6 @@ export function GoatAppsSidebar({ installed, activeTabId, conflictCount, onImpor
             <span className="goat-apps-side-row-label">{t("goatApps.hub.title")}</span>
             <span className="goat-app-meta-quiet">{OFFICIAL_APPS_CATALOG.length}</span>
           </button>
-
-          {conflictCount > 0 ? (
-            <button type="button" className="goat-apps-side-row goat-apps-side-row-warn"
-              data-apps-nav-conflicts=""
-              onClick={onShowConflicts}>
-              <ConflictSplitIcon size={14} />
-              <span className="goat-apps-side-row-label">{t("goatApps.conflicts.title")}</span>
-              <span className="goat-app-signal-tag goat-app-signal-warn">{conflictCount}</span>
-            </button>
-          ) : null}
         </div>
 
         {visualApps.length > 0 && <div className="goat-apps-sidebar-section-label">{t("goatApps.installed.heading")}</div>}

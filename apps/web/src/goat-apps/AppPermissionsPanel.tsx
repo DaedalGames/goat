@@ -1,5 +1,6 @@
 import { useState } from "react";
 import "../i18n/groups/goatApps.ts";
+import { confirmWithDialogFallback } from "../confirmDialog.ts";
 import { useWebT } from "../i18n/index.ts";
 import { goatAppsStore } from "./GoatAppsStore.ts";
 import { CloseGlyph, ShieldCheckIcon } from "./GoatAppsIcons.tsx";
@@ -7,7 +8,8 @@ import { BridgeSettings } from "./BridgeSettings.tsx";
 import { isLevel2Runtime, type InstalledGoatApp } from "./types.ts";
 
 const OWNER_KEYS = ["localAgent", "bots"] as const;
-const PERMISSION_ROWS = ["owner", "externalAcp", "network"] as const;
+const APP_KEYS = ["storage", "composerChip"] as const;
+type PermissionRow = "owner" | "externalAcp" | "network" | typeof APP_KEYS[number];
 
 function isSidecarNotGrantedItem(item: string): boolean {
   const norm = item.trim().toLowerCase();
@@ -35,11 +37,16 @@ export function AppPermissionsPanel(props: {
     (props.app.sidecarConsentAccepted === false || notGranted.some(isSidecarNotGrantedItem));
   const sidecarSpec = isLevel2Runtime(props.app.manifest.runtime) ? props.app.manifest.runtime.sidecar : null;
 
-  const save = async (request: Promise<{ readonly ok: boolean }>) => {
+  /** An open page of the app has to load again when it gets other rights, and keeps only what it saved. */
+  const save = async (request: () => Promise<{ readonly ok: boolean }>, reloads: boolean) => {
     setBusy(true);
     setFailed(false);
     try {
-      const result = await request;
+      const isOpen = document.querySelector(`iframe[data-goat-app-frame="${CSS.escape(app.manifest.id)}"]`) !== null;
+      if (reloads && isOpen && !await confirmWithDialogFallback(t("goatApps.permissions.confirmReload", { name: app.manifest.name }), { initialFocus: "cancel" })) {
+        return setBusy(false);
+      }
+      const result = await request();
       setFailed(!result.ok);
     } catch {
       setFailed(true);
@@ -47,15 +54,15 @@ export function AppPermissionsPanel(props: {
     setBusy(false);
   };
 
-  const toggle = (key: typeof PERMISSION_ROWS[number]) => {
+  const rows: PermissionRow[] = ["owner", "externalAcp", "network", ...APP_KEYS.filter(key => app.manifest.permissions[key])];
+
+  const toggle = (key: PermissionRow) => {
     // A mixed legacy grant can be revoked without first granting the other caller.
     const enable = !localAgent && !bots;
     const patch = key === "owner"
       ? { localAgent: enable, bots: enable }
-      : key === "externalAcp"
-        ? { externalAcp: !app.permissions.externalAcp }
-        : { network: !app.permissions.network };
-    return save(goatAppsStore.updatePermissions(app.manifest.id, patch));
+      : { [key]: !app.permissions[key] };
+    return save(() => goatAppsStore.updatePermissions(app.manifest.id, patch), key !== "owner" && key !== "externalAcp");
   };
 
   return (
@@ -117,7 +124,7 @@ export function AppPermissionsPanel(props: {
           <div>
             <button type="button" className="goat-app-btn-primary" data-approve-sidecar-consent=""
               disabled={busy || !app.bundleId}
-              onClick={() => void save(goatAppsStore.approveSidecarConsent(app.manifest.id, app.bundleId))}>
+              onClick={() => void save(() => goatAppsStore.approveSidecarConsent(app.manifest.id, app.bundleId), true)}>
               {t("goatApps.permissions.approveSidecarAction")}
             </button>
           </div>
@@ -125,15 +132,15 @@ export function AppPermissionsPanel(props: {
       ) : null}
 
       <div className="goat-app-perm-list" role="group" aria-label={t("goatApps.permissions.title")}>
-        {PERMISSION_ROWS.map((key) => {
+        {rows.map((key) => {
           const owner = key === "owner";
-          const checked = owner ? localAgent && bots : key === "externalAcp" ? app.permissions.externalAcp : app.permissions.network;
+          const checked = owner ? localAgent && bots : app.permissions[key];
           const keys = owner ? OWNER_KEYS : [key];
           const pending = keys.filter((grant) => notGranted.some((item) => matchesPermissionKey(item, grant)));
           const label = owner ? t("goatApps.bridge.owner") :
-            key === "externalAcp" ? t("goatApps.bridge.external") : t("goatApps.permissions.network.label");
+            key === "externalAcp" ? t("goatApps.bridge.external") : t(`goatApps.permissions.${key}.label`);
           const description = owner ? t("goatApps.bridge.ownerHint") :
-            key === "externalAcp" ? t("goatApps.bridge.externalHint") : t("goatApps.permissions.network.description");
+            key === "externalAcp" ? t("goatApps.bridge.externalHint") : t(`goatApps.permissions.${key}.description`);
           return (
             <div key={key} className="goat-app-perm-row" data-permission-row={key}>
               <div className="goat-app-perm-copy">

@@ -5,28 +5,26 @@ import { useWebT } from "../i18n/index.ts";
 import { useStableCallback } from "../lib/useLatest.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { previewGitHubApp, previewLocalApp, type LocalImportPreview } from "./appsApi.ts";
-import { OFFICIAL_APPS_CATALOG } from "./catalog.ts";
 import { goatAppsStore } from "./GoatAppsStore.ts";
 import { CloseGlyph, GitBranchIcon, ShieldCheckIcon } from "./GoatAppsIcons.tsx";
-import { isLevel2Runtime, isValidCommitSha, type GitHubImportPreview } from "./types.ts";
+import { asksForSecrets, isLevel2Runtime, isValidCommitSha, type GitHubImportPreview } from "./types.ts";
 
 type ImportMode = "github" | "local_dir";
 interface ImportProps {
   readonly initialRepoUrl?: string | undefined;
   readonly initialCommitSha?: string | undefined;
-  readonly templateId?: string | undefined;
   readonly onClose: () => void;
   readonly onInstalled?: ((appId: string) => void) | undefined;
 }
 
 export function GitHubImportModal(props: ImportProps) {
-  return <ImportForm key={JSON.stringify([props.templateId, props.initialRepoUrl, props.initialCommitSha])} {...props} />;
+  return <ImportForm key={JSON.stringify([props.initialRepoUrl, props.initialCommitSha])} {...props} />;
 }
 
 function ImportForm(props: ImportProps) {
   const t = useWebT();
   const { mode, repoUrl, commitSha, path, preview, previewing, sidecarConsent, error, installing, local, shaValid,
-    templateName, clearPreview, chooseFolder, fetchPreview, attachModalLifecycle, sidecarSpec, handleInstall,
+    clearPreview, chooseFolder, fetchPreview, attachModalLifecycle, sidecarSpec, handleInstall,
     onInputKeyDown, setPath, setMode, setRepoUrl, setCommitSha, setSidecarConsent } = useImportSource(props);
   return (
     <div className="goat-app-modal-backdrop" role="presentation" onClick={props.onClose}>
@@ -49,7 +47,6 @@ function ImportForm(props: ImportProps) {
           </button>
         </header>
 
-        {templateName ? <strong data-import-template={props.templateId}>{templateName}</strong> : null}
         <div className="goat-app-segment self-start" role="group" aria-label={t("goatApps.import.source")}>
           {(["github", "local_dir"] as const).map(source => (
             <button
@@ -88,7 +85,7 @@ function ImportForm(props: ImportProps) {
                 setRepoUrl(e.target.value);
               }}
               onKeyDown={onInputKeyDown}
-              placeholder={props.templateId ? undefined : t("goatApps.import.urlPlaceholder")}
+              placeholder={t("goatApps.import.urlPlaceholder")}
             />
           </div>
         ) : null}
@@ -222,6 +219,7 @@ function ImportPreview({ preview, sidecarConsent, setSidecarConsent, installing 
           </div>
         ) : null}
       </dl>
+      {asksForSecrets(preview.manifest) ? <p role="note" data-secrets-unsupported="">{t("goatApps.bridge.unsupported")}</p> : null}
 
       {sidecarSpec ? (
         <div className="goat-app-sidecar-consent" data-sidecar-consent-card="" role="region" aria-label={t("goatApps.import.sidecarTitle")}>
@@ -252,8 +250,8 @@ function useImportSource(props: ImportProps) {
   const [owner] = useState(() => goatAppsStore.generation);
   const t = useWebT();
   const [mode, setMode] = useState<ImportMode>("github");
-  const [repoUrl, setRepoUrl] = useState(props.templateId ? "" : props.initialRepoUrl ?? "https://github.com/goat-si/goat-canvas");
-  const [commitSha, setCommitSha] = useState(props.templateId ? "" : props.initialCommitSha ?? "");
+  const [repoUrl, setRepoUrl] = useState(props.initialRepoUrl ?? "");
+  const [commitSha, setCommitSha] = useState(props.initialCommitSha ?? "");
   const [path, setPath] = useState("");
   const [preview, setPreview] = useState<GitHubImportPreview | LocalImportPreview | null>(null);
   const [previewing, setPreviewing] = useState(false);
@@ -263,7 +261,6 @@ function useImportSource(props: ImportProps) {
   const previewAbortRef = useRef<AbortController | null>(null);
   const local = mode === "local_dir";
   const shaValid = isValidCommitSha(commitSha);
-  const templateName = OFFICIAL_APPS_CATALOG.find(entry => entry.id === props.templateId)?.manifest.name ?? props.templateId;
 
   const clearPreview = () => {
     previewAbortRef.current?.abort();
@@ -294,8 +291,6 @@ function useImportSource(props: ImportProps) {
     setPreviewing(false);
     if (!res.ok) {
       setError(res.code === "invalid_local_path" ? t("goatApps.import.localHint") : res.message);
-    } else if (props.templateId && res.value.manifest.id !== props.templateId) {
-      setError(t("goatApps.import.templateMismatch"));
     } else {
       setPreview(res.value);
     }
@@ -303,7 +298,7 @@ function useImportSource(props: ImportProps) {
 
   const attachModalLifecycle = useStableCallback((node: HTMLDivElement | null) => {
     if (!node) return;
-    if (!props.templateId && props.initialRepoUrl && props.initialCommitSha && shaValid) void fetchPreview();
+    if (props.initialRepoUrl && props.initialCommitSha && shaValid) void fetchPreview();
     const unsubscribe = goatAppsStore.subscribe(() => {
       if (goatAppsStore.generation === owner) return;
       clearPreview();
@@ -354,6 +349,6 @@ function useImportSource(props: ImportProps) {
   };
 
   return { mode, repoUrl, commitSha, path, preview, previewing, sidecarConsent, error, installing, local, shaValid,
-    templateName, clearPreview, chooseFolder, fetchPreview, attachModalLifecycle, sidecarSpec, handleInstall,
+    clearPreview, chooseFolder, fetchPreview, attachModalLifecycle, sidecarSpec, handleInstall,
     onInputKeyDown, setPath, setMode, setRepoUrl, setCommitSha, setSidecarConsent };
 }

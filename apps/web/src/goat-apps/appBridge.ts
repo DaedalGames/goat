@@ -1,10 +1,9 @@
 // The shell's side of a sandboxed GOAT App frame (M0 Contracts 2 and 2.3): storage calls with their conflicts, the
 // storage events long-poll that marks a Level 1 frame as open on the host, and the relay of its tool calls.
 import type { ArtifactRender } from "@goat2/contracts-rs";
-import { attachArtifactBridge, forwardStorageCall, type ArtifactBridgeOptions } from "../artifacts/ArtifactFrame.tsx";
+import { attachArtifactBridge, type ArtifactBridgeOptions } from "../artifacts/ArtifactFrame.tsx";
 import { submitAppToolResult, type AppsHttpTransport } from "./appsApi.ts";
 import { attachAppComposerChip } from "./composerAppChips.ts";
-import { sharedGoatAppsOutbox, type GoatAppsOutbox, type StorageExecutor } from "./outbox.ts";
 import {
   readHostAppToolCall,
   sharedGoatAppToolRelay,
@@ -12,76 +11,6 @@ import {
   type ToolResultSubmitter,
 } from "./toolRelay.ts";
 import type { AppToolCallEvent, ComposerAppChip, KvChangedEvent } from "./types.ts";
-
-/** Real HTTP StorageExecutor backed by `/api/artifacts/storage/{op}` (treats HTTP 409 as `conflict`). */
-export function createHostStorageExecutor(options: {
-  readonly base: string;
-  readonly bridgeHandle: string;
-  readonly frameGeneration: number;
-  readonly fetcher?: typeof fetch | undefined;
-}): StorageExecutor {
-  const fetcher = options.fetcher ?? fetch.bind(globalThis);
-  return {
-    async getWithRev(_appId, key) {
-      const reply = await forwardStorageCall(fetcher, options.base, options.bridgeHandle, options.frameGeneration, {
-        type: "goat.storage",
-        id: 0,
-        op: "getWithRev",
-        args: { key },
-      });
-      if (!reply.ok || !reply.value || typeof reply.value !== "object") return null;
-      const obj = reply.value as Record<string, unknown>;
-      if (typeof obj.value !== "string" || typeof obj.rev !== "number") return null;
-      return { value: obj.value, rev: obj.rev };
-    },
-    async set(_appId, key, value, opts) {
-      const args: Record<string, unknown> = { key, value };
-      if (typeof opts?.expectedRev === "number" && Number.isSafeInteger(opts.expectedRev)) {
-        args.expectedRev = opts.expectedRev;
-      }
-      if (typeof opts?.keepConflict === "boolean") {
-        args.keepConflict = opts.keepConflict;
-      }
-      const reply = await forwardStorageCall(fetcher, options.base, options.bridgeHandle, options.frameGeneration, {
-        type: "goat.storage",
-        id: 0,
-        op: "set",
-        args,
-      });
-      if (!reply.ok) {
-        return {
-          ok: false,
-          code: reply.code ?? "storage_failed",
-          ...(reply.currentRev !== undefined ? { currentRev: reply.currentRev } : {}),
-          ...(reply.conflictKey !== undefined ? { conflictKey: reply.conflictKey } : {}),
-        };
-      }
-      const valObj = reply.value && typeof reply.value === "object" ? (reply.value as Record<string, unknown>) : null;
-      const rev = typeof reply.rev === "number" ? reply.rev : typeof valObj?.rev === "number" ? valObj.rev : 1;
-      return { ok: true, rev };
-    },
-    async delete(_appId, key, opts) {
-      const args: Record<string, unknown> = { key };
-      if (typeof opts?.expectedRev === "number" && Number.isSafeInteger(opts.expectedRev)) {
-        args.expectedRev = opts.expectedRev;
-      }
-      const reply = await forwardStorageCall(fetcher, options.base, options.bridgeHandle, options.frameGeneration, {
-        type: "goat.storage",
-        id: 0,
-        op: "delete",
-        args,
-      });
-      if (!reply.ok) {
-        return {
-          ok: false,
-          code: reply.code ?? "storage_failed",
-          ...(reply.currentRev !== undefined ? { currentRev: reply.currentRev } : {}),
-        };
-      }
-      return { ok: true, deleted: reply.value === true };
-    },
-  };
-}
 
 function readKvChangedEvent(raw: unknown): KvChangedEvent | null {
   if (!raw || typeof raw !== "object") return null;
@@ -203,7 +132,6 @@ export interface AttachGoatAppBridgeOptions {
   readonly fetcher?: typeof fetch | undefined;
   readonly rpcTransport?: AppsHttpTransport | null | undefined;
   readonly documentLoads?: number | undefined;
-  readonly outbox?: GoatAppsOutbox | undefined;
   readonly toolRelay?: GoatAppToolRelay | undefined;
   readonly onToolResultSubmit?: ToolResultSubmitter | undefined;
   readonly onComposerChip?: ((chip: ComposerAppChip) => void | Promise<void>) | undefined;
@@ -222,7 +150,6 @@ export function attachGoatAppBridge(
   options: AttachGoatAppBridgeOptions,
 ): () => void {
   const relay = options.toolRelay ?? sharedGoatAppToolRelay;
-  const outbox = options.outbox ?? sharedGoatAppsOutbox;
   const fetcher = options.fetcher ?? fetch.bind(globalThis);
   const submitToolResult: ToolResultSubmitter =
     options.onToolResultSubmit ??
@@ -271,7 +198,6 @@ export function attachGoatAppBridge(
   const bridgeOptions: ArtifactBridgeOptions = {
     appId: options.appId,
     composerChipAllowed: options.composerChipAllowed,
-    offlineOutbox: outbox,
     subscribeKvChanged: (listener) => {
       kvListeners.add(listener);
       return () => {

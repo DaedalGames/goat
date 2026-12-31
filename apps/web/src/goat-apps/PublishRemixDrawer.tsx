@@ -3,6 +3,7 @@
 import { useState } from "react";
 import "../i18n/groups/goatApps.ts";
 import { useWebT } from "../i18n/index.ts";
+import { confirmWithDialogFallback } from "../confirmDialog.ts";
 import { goatAppsStore } from "./GoatAppsStore.ts";
 import { CloseGlyph, GitBranchIcon, PublishUpIcon, ShieldCheckIcon } from "./GoatAppsIcons.tsx";
 import type { InstalledGoatApp, PublishPrepareResult } from "./types.ts";
@@ -41,6 +42,9 @@ export function PublishRemixDrawer(props: {
   const handleRemixAction = async (action: "enable" | "reset") => {
     setError(null);
     setBusy(true);
+    if (action === "reset" && !await confirmWithDialogFallback(t("goatApps.remix.confirmReset", { name: props.app.manifest.name }), {
+      variant: "destructive", initialFocus: "cancel", labels: { confirm: t("goatApps.remix.resetAction") },
+    })) return setBusy(false);
     const res = await goatAppsStore.toggleRemix(props.app.manifest.id, action);
     setBusy(false);
     if (!res.ok) setError(res.message);

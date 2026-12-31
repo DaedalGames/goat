@@ -1,5 +1,5 @@
 // discipline-allow: test-no-duplicate-sibling-file These jsdom checks of the store, RPC and consent UI cannot run in the Chromium bridge suite.
-// discipline-allow: test-bloat-ratio One suite covers the store, RPC client, outbox, import, permissions, publish and dock modules.
+// discipline-allow: test-bloat-ratio One suite covers the store, RPC client, import, permissions, publish and dock modules.
 // @vitest-environment jsdom
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
@@ -12,23 +12,20 @@ import {
 } from "./appsApi.ts";
 import { AppPermissionsPanel } from "./AppPermissionsPanel.tsx";
 import { OFFICIAL_APPS_CATALOG } from "./catalog.ts";
-import { ConflictResolverDrawer } from "./ConflictResolverDrawer.tsx";
 import { GitHubImportModal } from "./GitHubImportModal.tsx";
 import { GoatAppDockSurface } from "./GoatAppDockSurface.tsx";
 import { goatAppsStore } from "./GoatAppsStore.ts";
-import { GoatAppsOutbox, type OutboxStorageBackend, type StorageExecutor } from "./outbox.ts";
 import { PublishRemixDrawer } from "./PublishRemixDrawer.tsx";
-import type { InstalledGoatApp } from "./types.ts";
+import type { GoatAppManifest, InstalledGoatApp } from "./types.ts";
 
-function createMemoryStorageBackend(): OutboxStorageBackend {
-  const map = new Map<string, string>();
-  return {
-    getItem: (key) => map.get(key) ?? null,
-    setItem: (key, value) => {
-      map.set(key, value);
-    },
-  };
-}
+/** An app with a program, which no catalog entry has. */
+const SIDECAR = {
+  id: "bridge-kit", repoUrl: "https://github.com/example/bridge-kit", pinnedSha: "d".repeat(40),
+  manifest: { ...OFFICIAL_APPS_CATALOG[0].manifest, id: "bridge-kit", slug: "bridge_kit", name: "Bridge Kit", level: 2,
+    runtime: { sidecar: { command: "bridge-kit", args: ["--stdio"], idleTimeoutSecs: 300 } },
+    mcp: { namespace: "app.bridge_kit", tools: [{ name: "inspect_workspace", description: "Look around." }] },
+  } satisfies GoatAppManifest,
+};
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -99,102 +96,21 @@ describe("appsApi pure HTTP RPC contract (zero localStorage fake fallback)", () 
   });
 });
 
-describe("GoatAppsOutbox offline buffering & INV-07 conflict copy preservation", () => {
-  it("preserves conflict/<key>/<ts> on expectedRev mismatch and resolves cleanly via ConflictResolverDrawer", async () => {
-    let clock = 1735600000000;
-    const outbox = new GoatAppsOutbox({
-      backend: createMemoryStorageBackend(),
-      now: () => clock,
-      initialOffline: true,
-    });
-
-    const remote = new Map<string, { value: string; rev: number }>([
-      ["pages/home", { value: '{"title":"Remote v2"}', rev: 2 }],
-    ]);
-
-    const executor: StorageExecutor = {
-      async getWithRev(_appId, key) {
-        return remote.get(key) ?? null;
-      },
-      async set(_appId, key, value, opts) {
-        const cur = remote.get(key);
-        const curRev = cur?.rev ?? 0;
-        if (opts?.expectedRev !== undefined && opts.expectedRev !== curRev) {
-          return { ok: false, code: "conflict", currentRev: curRev };
-        }
-        const nextRev = curRev + 1;
-        remote.set(key, { value, rev: nextRev });
-        return { ok: true, rev: nextRev };
-      },
-      async delete(_appId, key, opts) {
-        const cur = remote.get(key);
-        const curRev = cur?.rev ?? 0;
-        if (opts?.expectedRev !== undefined && opts.expectedRev !== curRev) {
-          return { ok: false, code: "conflict", currentRev: curRev };
-        }
-        return { ok: true, deleted: remote.delete(key) };
-      },
-    };
-
-    outbox.enqueue({
-      appId: "goat-canvas",
-      key: "pages/home",
-      op: "set",
-      value: '{"title":"Offline v1 edit"}',
-      expectedRev: 1,
-    });
-    expect(outbox.getSnapshot().pending).toHaveLength(1);
-
-    clock = 1735600001234;
-    const report = await outbox.flush(executor);
-    expect(report.applied).toBe(0);
-    expect(report.remaining).toBe(0);
-    expect(report.conflicts).toHaveLength(1);
-
-    const conflict = report.conflicts[0];
-    expect(conflict?.conflictKey).toBe("conflict/pages/home/1735600001234");
-    expect(remote.get("pages/home")?.value).toBe('{"title":"Remote v2"}');
-    expect(remote.get("conflict/pages/home/1735600001234")?.value).toBe('{"title":"Offline v1 edit"}');
-
-    const host = mount(
-      createElement(ConflictResolverDrawer, {
-        outbox,
-        executor,
-        onClose: vi.fn(),
-      }),
-    );
-    expect(host.querySelector("[data-conflict-local]")?.textContent).toContain("Offline v1 edit");
-    expect(host.querySelector("[data-conflict-remote]")?.textContent).toContain("Remote v2");
-
-    const keepLocalBtn = host.querySelector<HTMLButtonElement>(`[data-resolve-keep-local="${conflict?.id}"]`);
-    expect(keepLocalBtn).not.toBeNull();
-    await act(async () => {
-      keepLocalBtn?.click();
-      await Promise.resolve();
-    });
-
-    expect(remote.get("pages/home")?.value).toBe('{"title":"Offline v1 edit"}');
-    expect(remote.has("conflict/pages/home/1735600001234")).toBe(false);
-    expect(host.querySelector("[data-conflicts-empty]")).not.toBeNull();
-  });
-});
-
 describe("GitHub Import Modal (INV-03), preview_github, Level 2 Sidecar consent + bundleId, Permissions (INV-05), Publish (INV-02) & Right Dock open/close", () => {
   it("rejects non-40-char SHAs, fetches real manifest via preview_github, and follows install_github with set_permissions { sidecarConsent: true, bundleId }", async () => {
     const badSha = await previewGitHubApp({ repoUrl: "https://github.com/goat-si/goat-canvas", commitSha: "main" });
     expect(badSha.ok).toBe(false);
 
-    const openPeach = OFFICIAL_APPS_CATALOG.find((c) => c.id === "openpeach")!;
-    expect(openPeach.manifest.level).toBe(2);
+    const sidecar = SIDECAR;
 
     const rpcCalls: Array<{ path: string; body: Record<string, unknown> }> = [];
-    const installedOpenPeach: InstalledGoatApp = {
-      manifest: openPeach.manifest,
-      permissions: { ...openPeach.manifest.permissions },
-      source: { kind: "github", repoUrl: openPeach.repoUrl, commitSha: openPeach.pinnedSha },
+    const installed: InstalledGoatApp = {
+      manifest: sidecar.manifest,
+      permissions: { ...sidecar.manifest.permissions },
+      source: { kind: "github", repoUrl: sidecar.repoUrl, commitSha: sidecar.pinnedSha },
       installedAtMs: 1735600000000,
       updatedAtMs: 1735600000000,
-      bundleId: "bundle_openpeach_v1_sha256",
+      bundleId: "bundle_v1",
       notGranted: ["sidecar"],
       sidecarConsentAccepted: false,
     };
@@ -210,20 +126,20 @@ describe("GitHub Import Modal (INV-03), preview_github, Level 2 Sidecar consent 
         if (path === "/api/apps/rpc/preview_github") {
           return Response.json({
             preview: {
-              repoUrl: openPeach.repoUrl,
-              commitSha: openPeach.pinnedSha,
-              manifest: openPeach.manifest,
-              bundleId: "bundle_openpeach_v1_sha256",
+              repoUrl: sidecar.repoUrl,
+              commitSha: sidecar.pinnedSha,
+              manifest: sidecar.manifest,
+              bundleId: "bundle_v1",
               shaVerified: true,
             },
           });
         }
         if (path === "/api/apps/rpc/install_github") {
-          return Response.json({ app: installedOpenPeach });
+          return Response.json({ app: installed });
         }
         if (path === "/api/apps/rpc/set_permissions") {
           return Response.json({
-            app: { ...installedOpenPeach, sidecarConsentAccepted: true, notGranted: [] },
+            app: { ...installed, sidecarConsentAccepted: true, notGranted: [] },
           });
         }
         return Response.json({ code: "not_found", message: url }, { status: 404 });
@@ -234,8 +150,8 @@ describe("GitHub Import Modal (INV-03), preview_github, Level 2 Sidecar consent 
     const onClose = vi.fn();
     const host = mount(
       createElement(GitHubImportModal, {
-        initialRepoUrl: openPeach.repoUrl,
-        initialCommitSha: openPeach.pinnedSha,
+        initialRepoUrl: sidecar.repoUrl,
+        initialCommitSha: sidecar.pinnedSha,
         onInstalled,
         onClose,
       }),
@@ -249,10 +165,10 @@ describe("GitHub Import Modal (INV-03), preview_github, Level 2 Sidecar consent 
 
     expect(rpcCalls[0]).toEqual({
       path: "/api/apps/rpc/preview_github",
-      body: { repoUrl: openPeach.repoUrl, commitSha: openPeach.pinnedSha },
+      body: { repoUrl: sidecar.repoUrl, commitSha: sidecar.pinnedSha },
     });
     expect(host.querySelector("[data-preview-tools]")?.textContent).toContain("inspect_workspace");
-    expect(host.querySelector("[data-preview-bundle-id]")?.textContent).toBe("bundle_openpeach_v1_sha256");
+    expect(host.querySelector("[data-preview-bundle-id]")?.textContent).toBe("bundle_v1");
     expect(host.querySelector("[data-sidecar-consent-card]")).not.toBeNull();
 
     const confirmBtn = host.querySelector<HTMLButtonElement>("[data-confirm-import]");
@@ -272,17 +188,17 @@ describe("GitHub Import Modal (INV-03), preview_github, Level 2 Sidecar consent 
 
     expect(rpcCalls[1]).toEqual({
       path: "/api/apps/rpc/install_github",
-      body: { repoUrl: openPeach.repoUrl, commitSha: openPeach.pinnedSha },
+      body: { repoUrl: sidecar.repoUrl, commitSha: sidecar.pinnedSha },
     });
     expect(rpcCalls[2]).toEqual({
       path: "/api/apps/rpc/set_permissions",
       body: {
-        appId: "openpeach",
+        appId: SIDECAR.id,
         sidecarConsent: true,
-        bundleId: "bundle_openpeach_v1_sha256",
+        bundleId: "bundle_v1",
       },
     });
-    expect(onInstalled).toHaveBeenCalledWith("openpeach");
+    expect(onInstalled).toHaveBeenCalledWith(SIDECAR.id);
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
@@ -471,8 +387,7 @@ describe("GitHub Import Modal (INV-03), preview_github, Level 2 Sidecar consent 
 });
 
 it("drops an installation completed after an owner switch before sidecar consent", async () => {
-  const sidecar = OFFICIAL_APPS_CATALOG.find((entry) => entry.id === "openpeach");
-  if (!sidecar) throw new Error("OpenPeach missing");
+  const sidecar = SIDECAR;
   const pending = Promise.withResolvers<Response>();
   const calls: string[] = [];
   const request = goatAppsStore.install({
@@ -533,7 +448,7 @@ it("keeps a concurrent publication without losing a host install or removal", as
 });
 
 it("never reflects a sidecar refusal body in the import result or store", async () => {
-  const sidecar = OFFICIAL_APPS_CATALOG[3];
+  const sidecar = SIDECAR;
   const denied = "private-refusal-canary";
   const response = await goatAppsStore.install({
     repoUrl: sidecar.repoUrl, commitSha: sidecar.pinnedSha, acceptSidecarConsent: true, bundleId: "show",

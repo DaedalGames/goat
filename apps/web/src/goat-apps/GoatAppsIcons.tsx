@@ -121,14 +121,6 @@ export function PublishUpIcon({ size = 14 }: { readonly size?: number }) {
   );
 }
 
-export function ConflictSplitIcon({ size = 14 }: { readonly size?: number }) {
-  return (
-    <IconFrame size={size}>
-      <path d="M4 5h4.5l1.5 2.5L11.5 5H16M4 15h4.5l1.5-2.5L11.5 15H16M10 7.5v5" {...MICRO} />
-    </IconFrame>
-  );
-}
-
 export function SearchGlyph({ size = 14 }: { readonly size?: number }) {
   return (
     <IconFrame size={size}>

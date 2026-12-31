@@ -453,17 +453,15 @@ it("refuses generic and over-granted panels then recovers from an app error with
   }
 });
 
-it("imports the headless template, configures exact origins, binds only a Vault id and targets a live bot", async () => {
+it("imports a headless app from a folder, configures exact origins and offers no secret or webhook", async () => {
   const fake = new FakeHost(demoWorld());
   const sentinel = "must-stay-out-of-dom";
-  const key = { id: "vault-ref", name: "Webhook", value: sentinel, createdAt: "2026-01-01", scope: "webhook", source: "local_vault" } as const;
-  fake.enableSecretsScene([key]);
   const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
   const host = document.createElement("div");
   host.style.cssText = "width:100%;height:720px";
   document.body.append(host);
   const root = createRoot(host);
-  const appId = "speedwagon-fedi";
+  const appId = "relay-kit";
   const manifest = { ...OFFICIAL_APPS_CATALOG[0].manifest, id: appId, name: "Fedi", ui: undefined,
     runtime: { remoteMcp: { url: "https://relay.test/mcp", auth: "oauth2" } },
     network: { allowlist: ["https://relay.test"] },
@@ -482,11 +480,6 @@ it("imports the headless template, configures exact origins, binds only a Vault 
     return el;
   });
   const click = async (selector: string) => (await find(selector)).click();
-  const select = async (selector: string, value: string) => {
-    const el = await find(selector);
-    el.value = value;
-    el.dispatchEvent(new Event("change", { bubbles: true }));
-  };
   let supported = false;
   try {
     setAppsHttpTransportForTest({ base: "https://host.test", token: null, fetcher: async (url, options) => {
@@ -497,13 +490,11 @@ it("imports the headless template, configures exact origins, binds only a Vault 
       if (method === "preview_local") return supported ? Response.json({ manifest, bundleId: app.bundleId })
         : Response.json({ code: "unsupported", message: "Local import unavailable" }, { status: 404 });
       if (method === "set_permissions") app = { ...app, permissions: { ...app.permissions, ...input.permissions } };
-      if (method === "bind_secret") app = { ...app, secretBindings: { signature: input.vaultKeyRef } };
-      if (method === "bind_webhook") app = { ...app, webhookBindings: { inbox: input.target } };
       return Response.json({ app });
     } });
     root.render(createElement(HostProvider, { value: { client, now: () => new Date(), desktop: false, build: null },
       children: createElement(GoatAppsMode, { top: null, rail: null, activeThreadId: null, setUi: () => {}, wrapSidebar: node => node }) }));
-    await click("[data-catalog-install=speedwagon-fedi]");
+    await click("[data-open-github-import]");
     await click("[data-import-mode=local_dir]");
     await userEvent.fill(await find("[data-import-folder]"), "/demo/relay");
     await click("[data-preview-import]");
@@ -511,6 +502,7 @@ it("imports the headless template, configures exact origins, binds only a Vault 
     expect(host.querySelector("[data-confirm-import]:disabled")).toBeTruthy();
     supported = true;
     await click("[data-preview-import]");
+    expect((await find("[data-import-preview] [data-secrets-unsupported]")).textContent).toContain("does not support Vault secrets or webhooks");
     await click("[data-confirm-import]");
     await click("[data-toggle-permissions]");
     expect(body.get("install_local")).toEqual({ path: "/demo/relay", bundleId: "v2" });
@@ -529,29 +521,9 @@ it("imports the headless template, configures exact origins, binds only a Vault 
     await userEvent.fill(await find("[data-bridge-origins]"), "https://relay.test\nhttps://other.test");
     await click("[data-bridge-save]");
     expect(body.get("set_bridge")).toEqual({ appId, network: { allowlist: ["https://relay.test", "https://other.test"] }, remoteMcp: manifest.runtime.remoteMcp });
-    for (const { slot, target } of manifest.secrets) {
-      expect(host.textContent).toContain(slot + " · " + target);
-    }
-    await select("[data-bridge-auth]", "bearer_secret");
-    await select("[data-bridge-secret-slot]", "auth");
-    await click("[data-bridge-save]");
-    expect(body.get("set_bridge")).toMatchObject({ remoteMcp: { auth: "bearer_secret", secretSlot: "auth", url: manifest.runtime.remoteMcp.url } });
-    await click("[data-vault-load]");
-    await find("[data-secret-slot] option[value=vault-ref]");
-    await select("[data-secret-slot]", key.id);
-    await click("[data-bind-secret]");
-    expect(body.get("bind_secret")).toEqual({ appId, slot: "signature", vaultKeyRef: key.id });
-    await vi.waitFor(() => expect(host.querySelector("[data-hmac-slot]")?.textContent).toContain(key.id));
+    expect(host.querySelector("[data-bridge-settings] [data-secrets-unsupported]")).not.toBeNull();
+    expect(host.querySelector("[data-bridge-settings] select")).toBeNull();
     expect(host.textContent).not.toContain(sentinel);
-    for (const field of host.querySelectorAll<HTMLInputElement>("input,textarea,select,option")) expect(field.value).not.toContain(sentinel);
-    expect(host.textContent).toContain("https://host.test/api/apps/webhooks/speedwagon-fedi/inbox");
-    await find('[data-webhook-target] option[value="bot:reviewer"]');
-    await select("[data-webhook-target]", "bot:reviewer");
-    await click("[data-bind-webhook]");
-    expect(body.get("bind_webhook")).toEqual({ appId, hookId: "inbox", target: { botId: "reviewer" } });
-    await select("[data-webhook-target]", "thread:t-billing");
-    await click("[data-bind-webhook]");
-    expect(body.get("bind_webhook")).toEqual({ appId, hookId: "inbox", target: { threadId: "t-billing" } });
     await click("[data-permission-toggle=network]");
     await vi.waitFor(() => expect(host.querySelector("[data-bridge-network]")?.textContent).toContain("Network: blocked"));
     expect(JSON.stringify([...body])).not.toContain(sentinel);

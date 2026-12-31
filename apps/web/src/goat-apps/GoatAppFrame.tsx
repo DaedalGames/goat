@@ -3,7 +3,7 @@ import { ARTIFACT_IFRAME_PERMISSIONS_POLICY, scheduleDoubleRafReveal } from "@go
 import type { ArtifactRender } from "@goat2/contracts-rs";
 import "../i18n/groups/goatApps.ts";
 import { useWebT } from "../i18n/index.ts";
-import { useStableCallback } from "../lib/useLatest.ts";
+import { useLatestRef, useStableCallback } from "../lib/useLatest.ts";
 import { artifactRenderShell } from "../artifacts/api.ts";
 import {
   ARTIFACT_SHELL_PATH,
@@ -13,14 +13,13 @@ import {
   resolveRenderUrl,
 } from "../artifacts/ArtifactFrame.tsx";
 import { hostedHttp, isHostedWeb } from "../hosted/hostedHttp.ts";
-import { attachGoatAppBridge, createHostStorageExecutor } from "./appBridge.ts";
+import { attachGoatAppBridge } from "./appBridge.ts";
 import { closeGoatAppRender, openGoatAppRender, resolveAppsHttpTransport, submitAppToolResult } from "./appsApi.ts";
 import { attachSidebarDocument } from "./sidebarFrame.ts";
 import { sidebarDeclaration } from "./sidebarItems.ts";
 import { attachAppComposerChip } from "./composerAppChips.ts";
 import { goatAppsStore, useGoatAppSelectionChip } from "./GoatAppsStore.ts";
-import { AppKindIcon, ConflictSplitIcon, DockPanelIcon, FullTabIcon, RefreshGlyph, ShieldCheckIcon } from "./GoatAppsIcons.tsx";
-import { sharedGoatAppsOutbox, useGoatAppsOutbox, type StorageExecutor } from "./outbox.ts";
+import { AppKindIcon, DockPanelIcon, FullTabIcon, RefreshGlyph, ShieldCheckIcon } from "./GoatAppsIcons.tsx";
 import { type AppOpenRender, type ComposerAppChip, type InstalledGoatApp } from "./types.ts";
 
 export interface GoatAppFrameProps {
@@ -28,7 +27,6 @@ export interface GoatAppFrameProps {
   readonly slot: "right_dock" | "tab";
   readonly targetDraftKey?: string | null | undefined;
   readonly onOpenPermissions?: (() => void) | undefined;
-  readonly onOpenConflicts?: ((executor: StorageExecutor | null) => void) | undefined;
   readonly onOpenInRightDock?: (() => void) | undefined;
   readonly onOpenFullTab?: (() => void) | undefined;
   readonly onChipAttached?: ((chip: ComposerAppChip) => void) | undefined;
@@ -36,7 +34,10 @@ export interface GoatAppFrameProps {
 
 export function GoatAppFrame(props: GoatAppFrameProps) {
   const { app } = props;
-  const key = JSON.stringify([app.manifest.id, app.bundleId, app.source.commitSha, props.slot]);
+  const { storage, composerChip, network } = app.permissions;
+  // The host ends a page when one of these changes, and the page keeps the network policy it was loaded with.
+  const key = JSON.stringify([app.manifest.id, app.bundleId, app.source.commitSha, props.slot, storage, composerChip,
+    network, network && app.manifest.network?.allowlist, app.sidecarConsentAccepted]);
   return app.manifest.ui ? <AppSession key={key} {...props} /> : null;
 }
 
@@ -44,8 +45,8 @@ function AppSession(props: GoatAppFrameProps) {
   const { app, slot } = props;
   const t = useWebT();
   const appId = app.manifest.id;
-  const { activeSelection, pendingWrites, unresolvedConflicts, reloadNonce, setReloadNonce, shown, openError,
-    openRender, resolvedRenderSrc, activeStorageExecutor, attachSession, attachFrame } = useAppRender(props);
+  const { activeSelection, reloadNonce, setReloadNonce, shown, openError,
+    openRender, resolvedRenderSrc, attachSession, attachFrame } = useAppRender(props);
   return (
     <section
       className="goat-app-surface"
@@ -74,18 +75,6 @@ function AppSession(props: GoatAppFrameProps) {
             <span className="goat-app-chip-badge" data-live-selection-chip="">
               {t("goatApps.frame.chipAttached", { label: activeSelection.label })}
             </span>
-          ) : null}
-          {pendingWrites.length > 0 ? (
-            <span className="goat-app-signal-tag goat-app-signal-warn" data-outbox-queued={pendingWrites.length}>
-              {t("goatApps.outbox.queuedCount", { count: pendingWrites.length })}
-            </span>
-          ) : null}
-          {unresolvedConflicts.length > 0 ? (
-            <button type="button" className="goat-app-btn-quiet goat-app-btn-warn" data-open-conflicts=""
-              onClick={() => props.onOpenConflicts?.(activeStorageExecutor)}>
-              <ConflictSplitIcon size={13} />
-              <span>{t("goatApps.conflicts.badge", { count: unresolvedConflicts.length })}</span>
-            </button>
           ) : null}
         </div>
 
@@ -151,17 +140,16 @@ function AppSession(props: GoatAppFrameProps) {
 }
 
 function useAppRender(props: GoatAppFrameProps) {
-  const { app, slot, targetDraftKey } = props;
+  const { app, slot } = props;
+  // The panel keeps the frame when another thread comes on screen.
+  const targetDraftKey = useLatestRef(props.targetDraftKey);
   const t = useWebT();
   const appId = app.manifest.id;
   const activeSelection = useGoatAppSelectionChip(appId);
-  const outboxSnap = useGoatAppsOutbox();
   const [reloadNonce, setReloadNonce] = useState(0);
   const [shown, setShown] = useState(false);
   const [openRender, setOpenRender] = useState<AppOpenRender | null>(null);
   const [openError, setOpenError] = useState<string | null>(null);
-  const unresolvedConflicts = outboxSnap.conflicts.filter((c) => c.appId === appId && !c.resolved);
-  const pendingWrites = outboxSnap.pending.filter((p) => p.appId === appId);
 
   const transport = resolveAppsHttpTransport();
   const hosted = isHostedWeb() ? hostedHttp() : null;
@@ -172,16 +160,6 @@ function useAppRender(props: GoatAppFrameProps) {
       : hosted || inject
         ? ARTIFACT_SHELL_PATH
         : resolveRenderUrl(openRender.renderUrl, transport?.base ?? null);
-
-  const activeStorageExecutor: StorageExecutor | null =
-    openRender && openRender.bridgeHandle && transport
-      ? createHostStorageExecutor({
-          base: transport.base,
-          bridgeHandle: openRender.bridgeHandle,
-          frameGeneration: openRender.frameGeneration,
-          fetcher: transport.fetcher,
-        })
-      : null;
 
   // React 19 ref cleanup with stable callback identity: runs once per session key (never re-runs on state updates).
   const attachSession = useStableCallback((container: HTMLDivElement | null) => {
@@ -231,9 +209,8 @@ function useAppRender(props: GoatAppFrameProps) {
       fetcher: currentTransport?.fetcher,
       rpcTransport: currentTransport,
       documentLoads: targetLoads,
-      outbox: sharedGoatAppsOutbox,
       onComposerChip: (chip) => {
-        attachAppComposerChip(chip, targetDraftKey);
+        attachAppComposerChip(chip, targetDraftKey.current);
         goatAppsStore.noteSelectionChip(appId, chip.label, chip.summary);
         props.onChipAttached?.(chip);
       },
@@ -267,6 +244,6 @@ function useAppRender(props: GoatAppFrameProps) {
     };
   });
 
-  return { activeSelection, pendingWrites, unresolvedConflicts, reloadNonce, setReloadNonce, shown, openError,
-    openRender, resolvedRenderSrc, activeStorageExecutor, attachSession, attachFrame };
+  return { activeSelection, reloadNonce, setReloadNonce, shown, openError,
+    openRender, resolvedRenderSrc, attachSession, attachFrame };
 }

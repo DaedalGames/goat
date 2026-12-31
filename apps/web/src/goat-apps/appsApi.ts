@@ -62,7 +62,7 @@ type AppsRpcMethod =
   | "list" | "get" | "update_sha" | "uninstall"
   | "preview_github" | "install_github"
   | "preview_local" | "install_local"
-  | "pin_rail" | "set_permissions" | "set_bridge" | "bind_secret" | "bind_webhook"
+  | "pin_rail" | "set_permissions" | "set_bridge"
   | "remix_local" | "publish_prepare"
   | "open" | "close" | "call_tool" | "tool_result";
 

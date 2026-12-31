@@ -22,11 +22,8 @@ export interface RemoteMcp {
   readonly auth: "bearer_secret" | "oauth2";
   readonly secretSlot?: string | undefined;
 }
-export type WebhookTarget = { readonly botId: string } | { readonly threadId: string };
 export type BridgeChange =
   | { method: "set_bridge"; remoteMcp?: RemoteMcp | undefined; network: { allowlist: readonly string[] } }
-  | { method: "bind_secret"; slot: string; vaultKeyRef: string | null }
-  | { method: "bind_webhook"; hookId: string; target: WebhookTarget | null }
   | { method: "pin_rail"; slot: "rail" | "sidebar"; pinned: boolean };
 
 export interface GoatAppMcpTool {
@@ -106,8 +103,6 @@ export interface InstalledGoatApp {
   readonly railPinned?: boolean;
   readonly sidebarPinned?: boolean;
   readonly sidebarItems?: readonly SidebarItem[];
-  readonly secretBindings?: Readonly<Record<string, string>>;
-  readonly webhookBindings?: Readonly<Record<string, WebhookTarget>>;
   readonly manifest: GoatAppManifest;
   readonly permissions: GoatAppPermissions;
   readonly source: {
@@ -133,23 +128,12 @@ export interface InstalledGoatApp {
   readonly widenedPermissionsReconsent?: readonly string[] | undefined;
 }
 
-export interface CatalogAppEntry {
+export interface CatalogEntry {
   readonly id: string;
-  readonly rank: number;
-  readonly badge: "official" | "wasm" | "sidecar";
   readonly repoUrl: string;
   readonly pinnedSha: string;
   readonly manifest: GoatAppManifest;
-  readonly category: "design" | "documents" | "presentations" | "sidecar";
 }
-
-export type CatalogEntry = CatalogAppEntry | {
-  readonly id: "speedwagon-fedi";
-  readonly rank: number;
-  readonly badge: "official";
-  readonly category: "bridge";
-  readonly manifest: Pick<GoatAppManifest, "id" | "name" | "description">;
-};
 
 export interface ComposerAppChip {
   readonly appId: string;
@@ -165,20 +149,6 @@ export interface KvChangedEvent {
   readonly rev: number;
   readonly op: "set" | "delete";
   readonly source: string;
-}
-
-export interface ConflictCopyRecord {
-  readonly id: string;
-  readonly appId: string;
-  readonly originalKey: string;
-  readonly conflictKey: string;
-  readonly localValue: string | null;
-  readonly remoteValue: string | null;
-  readonly expectedRev: number | null;
-  readonly remoteRev: number | null;
-  readonly op: "set" | "delete";
-  readonly createdAtMs: number;
-  readonly resolved: boolean;
 }
 
 export interface GitHubImportPreview {
@@ -257,6 +227,11 @@ export const PINNED_SHA_PATTERN = /^[0-9a-f]{40}$/i;
 
 export function isValidCommitSha(sha: string): boolean {
   return PINNED_SHA_PATTERN.test(sha.trim());
+}
+
+/** GOAT gives apps no Vault secrets and takes no webhooks for them yet. */
+export function asksForSecrets({ secrets, webhooks }: GoatAppManifest): boolean {
+  return Boolean(secrets?.length || webhooks?.length);
 }
 
 export function isLevel2Runtime(
