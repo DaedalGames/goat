@@ -36,7 +36,8 @@ Baseline `c51068e496c` (2026-12-31).
    reclaimed at all.
 2. The tree is read while the CLI runs and before its input closes. Claude exits at the end of its input, and its
    children then look like any orphan. The read takes no arguments of any process and has no await in it, so a stop the
-   host gives up on cannot lose it (2 to 3 ms with 1,077 processes).
+   host gives up on cannot lose it (2 to 3 ms with 1,077 processes). A CLI that already exited on its own is not a
+   reclaim: it is cleaned up after as in decision 6.
 3. The tree is written into the launch record (`reclaimed`: the boot, then pid and kernel identity). The host drops an
    idle stop after three seconds and can die in the middle; Drop, the reaper and the next host then keep to the same
    tree. If it cannot be written, the record is removed: a leak is better than ending what the agent started.

@@ -243,3 +243,29 @@ async fn a_crash_sweep_of_a_reclaimed_launch_ends_the_engines_tree_only() {
     assert_eq!(launched.records(), 0);
     launched.assert_daemons_untouched(&before);
 }
+
+/// The idle timer can come before the reader's notice that the CLI is gone: a job that holds its stdout keeps that open.
+#[tokio::test]
+async fn a_cli_that_already_exited_is_cleaned_up_after_as_before() {
+    let launched = Launched::new();
+    let (mut cli, _input) = launched.cli().await;
+    let pid = cli.pid();
+    tokio::task::spawn_blocking(move || {
+        // SAFETY: the test's own child; WNOWAIT leaves it to be reaped by its owner, and a zeroed siginfo is a valid
+        // output buffer.
+        unsafe {
+            libc::kill(pid as i32, libc::SIGKILL);
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            let options = libc::WEXITED | libc::WNOWAIT;
+            assert_eq!(libc::waitid(libc::P_PID, pid, &mut info, options), 0);
+        }
+    })
+    .await
+    .unwrap();
+    cli.begin_idle_reclaim();
+    cli.shutdown().await;
+    for name in ["member", "server"] {
+        launched.ended(name).await;
+    }
+    assert_eq!(launched.records(), 0);
+}

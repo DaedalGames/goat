@@ -141,15 +141,14 @@ fn processes() -> Option<HashMap<i32, Info>> {
     Some(procs.collect())
 }
 
-/// The process `cli` and everything that descends from it now. Reads no arguments: a few milliseconds.
-pub(crate) fn tree(cli: i32) -> Scope {
-    let root = identity(cli).map(|identity| Tree::of(cli, identity));
-    let mut scope = Scope::Reclaim(root.unwrap_or_default());
+/// The running process `cli` and everything that descends from it now. Reads no arguments: a few milliseconds.
+pub(crate) fn tree(cli: i32) -> Option<Scope> {
+    let mut scope = Scope::Reclaim(Tree::of(cli, identity(cli)?));
     let procs = processes().unwrap_or_default();
     for pid in procs.keys() {
         scope.owns(*pid, &procs);
     }
-    scope
+    Some(scope)
 }
 
 /// The processes of `searches`: the members of a reclaimed tree, and every process whose arguments or environment match a

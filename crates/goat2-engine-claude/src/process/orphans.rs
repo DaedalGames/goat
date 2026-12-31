@@ -329,12 +329,13 @@ impl LaunchRecord {
         }
     }
 
-    /// Narrows every later sweep of this launch to the process tree of its CLI `cli` (None once reaped), and notes that
-    /// tree in the record for a host that does not live to finish.
-    pub(crate) fn begin_reclaim(&mut self, cli: Option<u32>) {
-        self.scope = cli
-            .and_then(|cli| i32::try_from(cli).ok())
-            .map_or_else(|| Scope::Reclaim(Tree::default()), super::scan::tree);
+    /// Narrows every later sweep of this launch to the process tree of its CLI `cli`, and notes that tree in the record
+    /// for a host that does not live to finish. Does nothing when the CLI no longer runs.
+    pub(crate) fn begin_reclaim(&mut self, cli: u32) {
+        let Some(tree) = i32::try_from(cli).ok().and_then(super::scan::tree) else {
+            return;
+        };
+        self.scope = tree;
         if let (Some(registry), Scope::Reclaim(tree)) = (&self.registry, &self.scope) {
             let file = registry.record_dir(&self.marker).join(RECLAIMED_FILE);
             let text = tree.to_text(&super::scan::boot());

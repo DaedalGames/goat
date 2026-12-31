@@ -422,12 +422,21 @@ impl ChildProcess {
 
     /// Planned reclaim of an idle engine (#8154): from here, however this child ends, only it and its descendants go.
     /// What the agent started and left running stays. Call it before the CLI can see its input close: a CLI that is
-    /// gone has no descendants to tell apart.
+    /// gone has no descendants to tell apart. One that already exited on its own is cleaned up after as such.
     pub(crate) fn begin_idle_reclaim(&mut self) {
         #[cfg(unix)]
-        if let Some(record) = self.launch_record.as_mut() {
-            // A reaped CLI's pid may name another process.
-            record.begin_reclaim(self.reaped.is_none().then_some(self.pid));
+        {
+            if self.reaped.is_none()
+                && let Ok(Some(status)) = self.child.try_wait()
+            {
+                self.reaped = Some(status);
+                self.group_gone = !self.group_alive();
+            }
+            if self.reaped.is_none()
+                && let Some(record) = self.launch_record.as_mut()
+            {
+                record.begin_reclaim(self.pid);
+            }
         }
     }
 
