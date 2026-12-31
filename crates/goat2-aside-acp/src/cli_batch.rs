@@ -194,9 +194,13 @@ impl Start {
     }
 }
 
+/// No key is longer, so a longer word only loses its end.
+const MAX_KEY_BYTES: usize = 4096;
+
 /// A text that was cut, without its last word: a part of a key would not be known as a secret and stay visible.
 pub(crate) fn without_broken_word(text: &str) -> &str {
-    text.trim_end_matches(|c: char| c.is_ascii_alphanumeric() || "_-+/=.~".contains(c))
+    let word = text.trim_end_matches(|c: char| c.is_ascii_graphic()).len();
+    &text[..word.max(text.floor_char_boundary(text.len().saturating_sub(MAX_KEY_BYTES)))]
 }
 
 pub(crate) struct BoundedText {
@@ -221,9 +225,6 @@ impl BoundedText {
         if arguments.cut == 0 {
             return arguments.text;
         }
-        let whole = without_broken_word(&arguments.text).len();
-        arguments.cut += arguments.text.len() - whole;
-        arguments.text.truncate(whole);
         arguments.shown()
     }
 
@@ -244,7 +245,11 @@ impl BoundedText {
     fn shown(&self) -> String {
         match self.cut {
             0 => self.text.trim_end().to_owned(),
-            cut => format!("{}… [{cut} bytes not shown]", self.text),
+            cut => {
+                let whole = without_broken_word(&self.text);
+                let cut = cut + self.text.len() - whole.len();
+                format!("{whole}… [{cut} bytes not shown]")
+            }
         }
     }
 }

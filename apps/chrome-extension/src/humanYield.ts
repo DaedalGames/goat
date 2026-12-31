@@ -10,6 +10,7 @@ import {
   type HumanYieldReason,
 } from "./protocol.ts";
 import {
+  OVERLAY_ASIDE_SCRIPT,
   OVERLAY_RESTORE_SCRIPT,
   buildOverlayInstallScript,
   buildOverlayPassScript,
@@ -94,6 +95,13 @@ export class HumanYieldManager {
   private readonly activeOverlayTabs = new Set<number>();
   private readonly activeWatcherTabs = new Set<number>();
   private readonly unusedTabs = new Set<number>();
+  /** While the agent as a whole is paused, the tabs that pause took from it. */
+  private agentPause: Set<number> | null = null;
+  /** Whether the pause, if there is one, outlives this service worker. */
+  isAgentPauseSaved = true;
+  private pauseChanges: Promise<unknown> = Promise.resolve();
+  /** The tabs handed back one by one while the agent as a whole is paused. */
+  private readonly releasedTabs = new Set<number>();
 
   constructor(callbacks: HumanYieldCallbacks, clock: ClockAdapter = SYSTEM_CLOCK) {
     this.callbacks = callbacks;
@@ -120,6 +128,39 @@ export class HumanYieldManager {
     }
   }
 
+  /** Brings back the pause of an earlier service worker, without the callbacks that would save the state again. */
+  rehydrateAgentPause(takenTabIds: readonly number[] | null): void {
+    this.agentPause = takenTabIds && new Set(takenTabIds);
+    if (takenTabIds === null) this.isAgentPauseSaved = true;
+  }
+
+  /** Whether the person paused the agent as a whole. No tab is the agent's then but those handed back since. */
+  isAgentPaused(): boolean {
+    return this.agentPause !== null;
+  }
+
+  /** The tabs the pause took that are still held for it alone: one handed back, or taken by the person since, is not. */
+  getTabsTakenByPause(): number[] {
+    return [...(this.agentPause ?? [])].filter((tabId) => this.pausedTabs.has(tabId));
+  }
+
+  isHeldByPerson(tabId: number): boolean {
+    return this.pausedTabs.has(tabId) && this.agentPause?.has(tabId) !== true;
+  }
+
+  setAgentPause(takenTabIds: readonly number[] | null): void {
+    this.rehydrateAgentPause(takenTabIds);
+    this.releasedTabs.clear();
+    this.callbacks.onPauseStateChanged?.(this.getPausedTabIds());
+  }
+
+  /** Runs a change of the pause after the ones before it, so the last thing the person asked for is what holds. */
+  changeAgentPause(change: () => Promise<void>): Promise<void> {
+    const changed = this.pauseChanges.then(change);
+    this.pauseChanges = changed.catch(() => {});
+    return changed;
+  }
+
   getPausedTabIds(): number[] {
     return [...this.pausedTabs.keys()];
   }
@@ -133,7 +174,7 @@ export class HumanYieldManager {
   }
 
   isPaused(tabId: number): boolean {
-    return this.pausedTabs.has(tabId);
+    return this.pausedTabs.has(tabId) || (this.isAgentPaused() && !this.releasedTabs.has(tabId));
   }
 
   isMustLookAgain(tabId: number): boolean {
@@ -153,11 +194,10 @@ export class HumanYieldManager {
     params?: Record<string, unknown>,
     effect: CommandEffect = "act",
   ): void {
-    const pause = this.pausedTabs.get(tabId);
-    if (pause !== undefined) {
+    if (this.isPaused(tabId)) {
       throw new BridgeOperationError({
         code: "user_in_control",
-        message: `Tab ${tabId} is under user control (${pause.reason}). Wait for Hand back before continuing.`,
+        message: `Tab ${tabId} is under user control (${this.pausedTabs.get(tabId)?.reason ?? "paused"}). Wait for Hand back before continuing.`,
         nothingSent: true,
       });
     }
@@ -202,6 +242,8 @@ export class HumanYieldManager {
     reason: HumanYieldReason,
     options: { readonly alreadyDetached?: boolean } = {},
   ): Promise<void> {
+    this.releasedTabs.delete(tabId);
+    this.agentPause?.delete(tabId);
     const atMs = this.clock.wallNow();
     this.pausedTabs.set(tabId, { reason, atMs });
     this.frames.stop(tabId);
@@ -231,6 +273,10 @@ export class HumanYieldManager {
     // What they did while they had the tab is no new takeover.
     this.frames.forget([tabId]);
     this.pausedTabs.delete(tabId);
+    if (this.agentPause !== null) {
+      this.agentPause.delete(tabId);
+      this.releasedTabs.add(tabId);
+    }
     this.mustLookAgainTabs.add(tabId);
     this.callbacks.onPauseStateChanged?.(this.getPausedTabIds());
     this.callbacks.onMustLookAgainChanged?.(this.getMustLookAgainTabIds());
@@ -249,6 +295,7 @@ export class HumanYieldManager {
 
   clearTab(tabId: number): void {
     const wasPaused = this.pausedTabs.delete(tabId);
+    this.releasedTabs.delete(tabId);
     const wasLookAgain = this.mustLookAgainTabs.delete(tabId);
     this.frames.stop(tabId);
     this.frames.forget([tabId]);
@@ -332,6 +379,18 @@ export class HumanYieldManager {
   async closeAgentInputWindow(tabId: number): Promise<void> {
     this.frames.agentEnds(tabId);
     await this.evalInputWindow(tabId, OVERLAY_RESTORE_SCRIPT + buildAgentInputWindowScript(false));
+  }
+
+  /** Runs a hit test with the control bar out of its way. */
+  async runThroughOverlay<T>(tabId: number, hitTest: () => Promise<T>): Promise<T> {
+    // Also while the bar is only being put up, right after a navigation.
+    const run = (script: string) => this.callbacks.sendIsolatedEval?.(tabId, script, false).catch(() => {});
+    await run(OVERLAY_ASIDE_SCRIPT);
+    try {
+      return await hitTest();
+    } finally {
+      await run(OVERLAY_RESTORE_SCRIPT);
+    }
   }
 
   private async evalInputWindow(tabId: number, script: string): Promise<void> {

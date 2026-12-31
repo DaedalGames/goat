@@ -464,7 +464,7 @@ impl StderrLineParser {
             Block::Output => self.batch.line(line),
             // Nothing is known to print this. It is kept, but belongs to no call.
             Block::None if self.calls > 0 => self.batch.unmarked(line),
-            Block::None => {}
+            Block::None => return Some(CliStreamEvent::UnknownLine(line.to_owned())),
         }
         None
     }
@@ -998,13 +998,17 @@ mod tests {
         let (title, code) = ("- ".repeat(55), " ".repeat(16_380));
         let key = "AKIA0123456789ABCDEF";
         let events = feed(&format!(
-            "\nrepl(title: '{title}{key}', code: '{code}{key}') [t_4]\n"
+            "\nrepl(title: '{title}{key}', code: '{code}{key}') [t_4]\n\n > {}postgres://me:{key}!\n",
+            "x ".repeat(32_760)
         ));
         let update = crate::cli::cli_event_to_acp_update(&events[0]).expect("update");
-        for cut in [&update["title"], &update["rawInput"]["code"]] {
+        let result = crate::cli::cli_event_to_acp_update(&events[1]).expect("result");
+        let output = &result["content"][0]["content"]["text"];
+        for cut in [&update["title"], &update["rawInput"]["code"], output] {
             assert!(
-                cut.as_str()
-                    .is_some_and(|cut| cut.contains('…') && !cut.contains("AKIA")),
+                cut.as_str().is_some_and(|cut| cut.contains('…')
+                    && !cut.contains("AKIA")
+                    && !cut.contains("me:")),
                 "{cut}"
             );
         }

@@ -124,8 +124,8 @@ Error: test error". All of them stay in the row. `webfetch` and `websearch` erro
 Limits:
 - Hidden characters in the content of a written or edited file are not written out in its diff. A real text "\u{202e}" looks the
   same as the character that is written out so.
-- A cut title or argument loses its last word, so that no part of a key stays visible. An output that Aside or the bridge cut can
-  still end in one.
+- A title, an argument or an output that the bridge cut loses its last word, so that no part of a key stays visible. Of a word
+  over 4,096 bytes only the end goes. An output that Aside itself cut can still end in a part of a key.
 - A GOAT call reads as a call to the other server until it finishes. It stays one when its result was in doubt, its answer was
   short or GOAT refused its `goatTurn`. Aside cuts an output near 16,000 characters and GOAT answers up to 32 KiB, so a long
   answer is not recognised either. The code of such a call stays visible, as for every other server.
@@ -185,6 +185,9 @@ Limits of its numbers: Aside gives only the edited pieces, not the lines around 
 more than the exact number. When a diff would surely be wrong, because an edit joins two lines of the file or one edit adds
 a line that another removes, the row shows the edits as text. Its file is then missing from the changed files of the turn. A
 file change without a diff would lose the texts, and with a diff the opened row counts the lines itself.
+
+Together with the question for the size of the context (2026-12-31-aside-context-and-old-cli.md): it follows only a turn that
+completed, so none is asked about a session that is gone.
 
 NOT RUN for the third to fifth change: Windows, Linux, a real turn after the review.
 
