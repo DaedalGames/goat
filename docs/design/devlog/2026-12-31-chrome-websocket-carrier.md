@@ -22,7 +22,7 @@ Baseline `7e3afcad7e`, 2026-12-31. Read from the code unless marked otherwise.
 - The result is the psk of the Noise handshake that Pen already uses. Later sessions use the paired key alone.
 - Connections use X25519 without ML-KEM until the TypeScript client has it. The host accepts ML-KEM already (coordinator, 2026-12-31: no new third-party package).
 - The carrier enters the broker through the existing local socket, so its handshake, grants and heartbeat are unchanged.
-- The first version listens on loopback only. LAN needs limits per address and a decision on store policy for plain `ws://`.
+- The listener is on loopback only, for good. A listener for the local network over plain `ws://` was considered and declined (owner, 2026-12-31).
 - Remote use gets its own Pen service, `goat2-chrome`, so browser keys never share the phone list (coordinator, 2026-12-31).
 - The settings route refuses to change another machine, and the card says to open GOAT there. The pairing code is a credential and never crosses Pen 2.
 - Remote use has a switch of its own. Turning the port on never opens it (coordinator, 2026-12-31).
@@ -54,7 +54,7 @@ NOT RUN: macOS, where Chrome may ask for access to the local network, Windows, a
 
 ## Open Gaps
 
-1. **Pairing works only on the computer that runs GOAT.** Remote use therefore helps only a browser that was paired there. LAN listening closes this gap. It needs its own switch, limits per address and a decision on store policy for plain `ws://`.
+1. **Pairing works only on the computer that runs GOAT**, by the owner's decision above. Remote use therefore helps only a browser that was paired there.
 2. Remote settings for another machine, without the code.
 3. The store form's answer to "collects user data" needs a decision now that relays carry encrypted data.
 4. A browser removed while it was away keeps trying the relays until its pairing is removed in the extension. The Pen node refuses it.
