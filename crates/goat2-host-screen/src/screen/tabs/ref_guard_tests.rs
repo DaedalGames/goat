@@ -129,6 +129,8 @@ a dropdown; staging -> production; 1 combobox Environment=staging | 9 button Dep
 a shared menu; 20 -> 120; 1@0 text Ann | 2@100 text Bob | 3@20 listitem Open | 9@20 listitem Drop
 too fast for a clock, later; :01 -> :02; 1 text 12:00:01 | 9 button Save
 +a clock half a minute later; :01 -> :31; 1 text 12:00:01 | 9 button Save
++a shift of two pixels; 9@20 -> 9@22; 1 text Home | 9@20 button Save
+a shift without a count; 9@20 -> 9@22; 1 text Desktop | 9@20 button Save
 in a closed shadow root; :01 -> :02; 1000000007 text 12:00:01 | 9 button Save
 no count of changes; :01 -> :02; 1 text Desktop 12:00:01 | 9 button Save
 domGeneration

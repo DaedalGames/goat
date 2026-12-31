@@ -71,16 +71,18 @@
     var el = isText ? change.target.parentElement : change.target;
     if (!tick || !el) return false;
     var way = Math.sign(tick[1] - tick[0]);
-    // The same second drawn again.
-    if (way === 0) return true;
-    // The times in a shadow root or a frame are not in the text of the document.
-    if (!document.contains(el) || isInItem(el) || !showsOneTime()) return false;
     var now = performance.now() / 1000;
     var clock = reg.clock;
-    if (!clock.way) Object.assign(clock, { way: way, start: tick[0], at: now });
-    // It never pauses, unlike the time of the latest event, and goes one way, unlike a timer that starts again.
-    var goesOn = now - clock.last <= 2.5 && way === clock.way &&
-      Math.abs((tick[1] - clock.start) * way - (now - clock.at)) <= 2;
+    var isKnown = Boolean(clock.el) && clock.el.deref() === el;
+    // A clock never pauses, unlike the time of the latest event, and stays in its element.
+    var isRunning = now - clock.last <= 2.5 && (isKnown || !clock.el);
+    // The times in a shadow root or a frame are not in the text of the document.
+    if (!(isKnown && way === 0) && (!document.contains(el) || isInItem(el) || !showsOneTime())) return false;
+    // The same second drawn again.
+    if (way === 0) return isRunning && clock.unsure <= 0;
+    if (!clock.way) Object.assign(clock, { way: way, start: tick[0], at: now, el: new WeakRef(el) });
+    // It goes one way, unlike a timer that starts again, and keeps up with the time that passes.
+    var goesOn = isRunning && way === clock.way && Math.abs((tick[1] - clock.start) * way - (now - clock.at)) <= 2;
     if (!goesOn) reg.clock = { last: now, unsure: 2 };
     if (!goesOn) return false;
     clock.last = now;
@@ -114,18 +116,19 @@
   // What a script sets in a field, and a frame that loads again, change no node that is watched. The ticks of a clock
   // used to cover for that, so it counts on a page where one was left out.
   function countUnseenChanges() {
-    var isChanged = false;
     roots.forEach(function (root) {
       var state = 7;
       root.querySelectorAll("input,textarea,option").forEach(function (field) {
         var said = field.value + (field.checked || field.selected ? "\n+" : "\n");
         for (var i = 0; i < said.length; i += 1) state = (state * 31 + said.charCodeAt(i)) | 0;
       });
-      if (reg.fields.has(root) ? reg.fields.get(root) !== state : reg.isRead) isChanged = true;
+      if (reg.fields.has(root) ? reg.fields.get(root) !== state : reg.isRead) reg.hasUnseen = true;
       reg.fields.set(root, state);
     });
     reg.isRead = true;
-    if (isChanged && reg.hasTicked) reg.generation += 1;
+    if (!reg.hasUnseen || !reg.hasTicked) return;
+    reg.generation += 1;
+    reg.hasUnseen = false;
   }
   function trackDocument(doc) {
     watch(doc);
