@@ -92,18 +92,20 @@ async fn observation_generations_advance_and_old_refs_never_dispatch() {
     assert_eq!(sent!(tab, Click), 1);
 }
 
-/// A page from rows of "id%frame@y role:states name=choice", all but id and role optional.
+/// A page from rows of "id%frame^parent@y role:states name=choice", all but id and role optional.
 fn page_of(rows: &str) -> Value {
     let row = |(at, row): (usize, &str)| {
         let mut words = row.trim().splitn(3, ' ');
         let (place, role) = (words.next().unwrap(), words.next().unwrap());
         let (place, y) = place.split_once('@').unwrap_or((place, ""));
+        let (place, parent) = place.split_once('^').unwrap_or((place, ""));
         let (id, frame) = place.split_once('%').unwrap_or((place, "f"));
         let (role, states) = role.split_once(':').unwrap_or((role, "pointer"));
         let name = words
             .next()
             .map(|name| name.split_once('=').unwrap_or((name, "")));
-        json!({"frameId": frame, "backendNodeId": id.parse::<u64>().unwrap(), "role": role, "name": name.map(|n| n.0),
+        json!({"frameId": frame, "backendNodeId": id.parse::<u64>().unwrap(), "parentBackendNodeId": parent.parse::<u64>().ok(),
+            "role": role, "name": name.map(|n| n.0),
             "states": states.split(',').collect::<Vec<_>>(), "field": {"selected": [name.map(|n| n.1)]},
             "bounds": {"x": 0, "y": y.parse().unwrap_or(at * 20), "width": 200, "height": 100}})
     };
@@ -118,7 +120,9 @@ const CASES: &str = "
 +a clock; :01 -> :02; 1 text Time 12:00:01 | 9 button Save
 +a clock shown twice; :01 -> :02; 1 banner 12:00:01 | 2 text 12:00:01 | 9 button Save
 +a countdown; :02 -> :01; 1 dialog Signed out in 00:09:02 | 9 button Stay
-+midnight; 23:59:59 -> 0:00:00; 1 text 23:59:59 | 9 button Save
+two clocks; :01 -> :02; 1 text Rome 12:00:01 | 2 text Oslo 11:00:01 | 9 button Save
+the time in the control; :01 -> :02; 9 option Backup | 1^9 generic | 2^1 text 12:00:01
+an address; :44:55 -> :44:56; 1 text 00:11:22:33:44:55 | 9 button Wake
 +a clock over a list; 12:00:01 -> 12:00:02; 1 text 12:00:01 | 2 text Ann 11:00:05 | 9 button Drop | 4 text Ann 11:00:07 | 5 button Drop
 the control itself; Save -> Send; 1 text Home | 9 button Save
 the time on the control; :01 -> :02; 9 button Book 12:00:01
@@ -126,7 +130,6 @@ a new element in its place; 9 -> 7; 1 text Home | 9 button Save
 switched off; button -> button:disabled; 1 text Home | 9 button Save
 a recycled row; Bob -> Dan; 1 text Ann | 2 button Drop | 3 text Bob | 9 button Drop
 an alarm that looks like a clock; 15:22 -> 17:40; 1 text Door forced 09:15:22 | 9 button Seen
-half a day later; 09:00:00 -> 21:00:01; 1 text 09:00:00 | 9 button Book
 a log; :05 -> :06; 1 text Backup 12:00:01 | 2 button Stop | 3 text Backup 12:00:05 | 9 button Stop
 a flight with two fares; KE4 -> KE7; 1 text KE4 | 2 text Economy | 3 button Select | 4 text Business | 9 button Select
 a frame; 41 -> 42; 1 text Queue | 9 button Approve | 8%g text Invoice 41

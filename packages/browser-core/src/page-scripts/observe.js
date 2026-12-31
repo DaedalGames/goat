@@ -32,33 +32,51 @@
     return el;
   }
 
-  // Whether only the times in a short text changed, each by one or two seconds: a clock went on or a countdown back.
-  function isTick(was, is) {
-    if (was.length > 200 || is.length > 200) return false;
-    var TIME = /\b(\d{1,2}):([0-5]\d):([0-5]\d)\b/g;
-    var from = Array.from(was.matchAll(TIME));
-    var to = Array.from(is.matchAll(TIME));
-    return was.replace(TIME, "") === is.replace(TIME, "") && from.length === to.length && from.every(function (time, i) {
-      var ahead = (to[i][1] - time[1]) * 3600 + (to[i][2] - time[2]) * 60 + (to[i][3] - time[3]);
-      // Past noon or midnight a clock starts again.
-      return [ahead, -ahead, ahead + 43200, ahead + 86400].some(function (moved) {
-        return moved === 1 || moved === 2 || ahead === 0;
-      });
-    });
+  // The time before and after when nothing else in a short text changed, and that by one or two seconds.
+  function tickOf(was, is) {
+    var TIME = /^(.*?)(?<![\d:])(\d{1,2}):([0-5]\d):([0-5]\d)(?![\d:])(.*)$/s;
+    var from = was.length <= 200 && TIME.exec(was);
+    var to = is.length <= 200 && TIME.exec(is);
+    if (!from || !to || from[1] !== to[1] || from[5] !== to[5]) return null;
+    var seconds = [from, to].map(function (time) { return time[2] * 3600 + time[3] * 60 + Number(time[4]); });
+    var moved = Math.abs(seconds[1] - seconds[0]);
+    return moved === 1 || moved === 2 ? seconds : null;
   }
+  // Whether a text belongs to something to click or to one of many rows. There another time is another item.
+  var ITEMS = "a,button,label,summary,select,textarea,li,tr,article,[tabindex],[onclick],[contenteditable]," +
+    ["article", "button", "gridcell", "link", "listitem", "menuitem", "option", "row", "tab", "treeitem"]
+      .map(function (role) { return '[role="' + role + '"]'; }).join();
+  function isInItem(node) {
+    var el = node.nodeType === 1 ? node : node.parentElement || node.getRootNode().host;
+    if (!el || getComputedStyle(el).cursor === "pointer") return true;
+    for (; el; el = el.getRootNode().host) if (el.closest(ITEMS)) return true;
+    return false;
+  }
+  // Whether a change is the next tick of the one clock of the page, which goes with the time that passes.
   function isClock(change) {
-    if (change.type === "characterData") return isTick(change.oldValue, change.target.data);
     var gone = change.removedNodes;
     var come = change.addedNodes;
-    return gone.length === 1 && come.length === 1 && gone[0].nodeType === 3 && come[0].nodeType === 3 &&
-      isTick(gone[0].data, come[0].data);
+    var isText = change.type === "characterData";
+    if (!isText && !(gone.length === 1 && come.length === 1 && gone[0].nodeType === 3 && come[0].nodeType === 3)) return false;
+    var tick = isText ? tickOf(change.oldValue, change.target.data) : tickOf(gone[0].data, come[0].data);
+    if (!tick || isInItem(change.target)) return false;
+    var now = performance.now() / 1000;
+    var clock = reg.clock;
+    // The same clock may be shown twice.
+    if (clock && clock.was === tick[0] && clock.is === tick[1]) return true;
+    var goesOn = !clock || (clock.is === tick[0] &&
+      Math.abs(Math.abs(tick[1] - clock.start) - (now - clock.at)) <= 2);
+    if (!clock || !goesOn) reg.clock = clock = { start: tick[0], at: now };
+    clock.was = tick[0];
+    clock.is = tick[1];
+    return goesOn;
   }
   // The isolated registry lives for one document. Count even a change that
   // is undone between reads, without keeping detached documents alive.
   if (!reg.mutations) {
     reg.generation = 0;
     reg.mutations = new MutationObserver(function (changes) {
-      if (!changes.every(isClock)) reg.generation += 1;
+      if (changes.filter(isClock).length < changes.length) reg.generation += 1;
     });
     reg.watched = new WeakSet();
   }

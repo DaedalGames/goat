@@ -101,9 +101,10 @@ fn key(item: &Value) -> Option<Node> {
     ))
 }
 
-/// A time of day or a duration, as a clock shows it.
+/// A time of day or a duration, as a clock shows it, and what stands before and after it.
 static CLOCK: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-    regex::Regex::new(r"\b(\d{1,2}):([0-5]\d):([0-5]\d)\b").expect("a valid pattern")
+    regex::Regex::new(r"(^|[^0-9:])([0-9]{1,2}):([0-5][0-9]):([0-5][0-9])($|[^0-9:])")
+        .expect("a valid pattern")
 });
 
 /// What an observation says, with the times in its words set apart.
@@ -115,6 +116,7 @@ struct SeenPage {
 
 struct Row {
     node: Option<Node>,
+    parent: Option<Node>,
     /// The times in its words, in seconds.
     times: Vec<i64>,
     /// No other row says the same words with another time, as the entries of a log do.
@@ -138,7 +140,8 @@ impl SeenPage {
         ] {
             page.get(key).hash(&mut said);
         }
-        let mut times_of: HashMap<String, Vec<Vec<i64>>> = HashMap::new();
+        // The first times seen with the same words, and whether all others are the same.
+        let mut times_of: HashMap<String, (Vec<i64>, bool)> = HashMap::new();
         let mut rows = Vec::new();
         for element in page["elements"].as_array().into_iter().flatten() {
             let mut calm = String::new();
@@ -147,7 +150,7 @@ impl SeenPage {
                 match (name.as_str(), value.as_str()) {
                     ("name" | "text", Some(words)) => {
                         times.extend(times_in(words));
-                        calm.push_str(&CLOCK.replace_all(words, "0:00:00"));
+                        calm.push_str(&CLOCK.replace_all(words, "${1}0:00:00${5}"));
                         name.hash(&mut said);
                     }
                     ("bounds" | "states", _) => {}
@@ -162,14 +165,15 @@ impl SeenPage {
                     flag.hash(&mut said);
                 }
             }
-            times_of
+            let (first, are_equal) = times_of
                 .entry(calm.clone())
-                .or_default()
-                .push(times.clone());
+                .or_insert_with(|| (times.clone(), true));
+            *are_equal &= *first == times;
             let bounds = ["x", "y", "width", "height"]
                 .map(|side| element["bounds"][side].as_f64().unwrap_or_default());
             let row = Row {
-                node: key(element),
+                node: node(element, "backendNodeId"),
+                parent: node(element, "parentBackendNodeId"),
                 times,
                 is_clock: false,
                 bounds,
@@ -177,7 +181,7 @@ impl SeenPage {
             rows.push((calm, row));
         }
         let rows = rows.into_iter().map(|(calm, row)| Row {
-            is_clock: times_of[&calm].iter().all(|times| *times == row.times),
+            is_clock: times_of[&calm].1,
             ..row
         });
         Self {
@@ -186,18 +190,31 @@ impl SeenPage {
         }
     }
 
-    /// Whether nothing but clocks changed some seconds later, and none of them is a target.
+    /// Whether nothing but one clock changed some seconds later, and that clock is no part of a target.
     fn holds(&self, live: &Self, passed: f64, targets: &[Node]) -> bool {
         let is_near = |was: f64, is: f64| (was - is).abs() <= MAX_DRIFT;
+        let mut in_targets: std::collections::HashSet<&Node> = targets.iter().collect();
+        let mut tick = None;
         self.said == live.said
             && self.rows.len() == live.rows.len()
             && self.rows.iter().zip(&live.rows).all(|(was, is)| {
+                // Rows come after the row they are in.
+                if was
+                    .parent
+                    .as_ref()
+                    .is_some_and(|row| in_targets.contains(row))
+                {
+                    in_targets.extend(&was.node);
+                }
                 let [left, top, width, height] =
                     std::array::from_fn(|at| is_near(was.bounds[at], is.bounds[at]));
                 if was.times == is.times {
                     return left && top && width && height;
                 }
-                let is_target = was.node.as_ref().is_some_and(|node| targets.contains(node));
+                let is_target = was
+                    .node
+                    .as_ref()
+                    .is_some_and(|node| in_targets.contains(node));
                 let mut times = was.times.iter().zip(&is.times);
                 // The digits of a clock differ in width, so its box may change sideways.
                 top && height
@@ -205,24 +222,30 @@ impl SeenPage {
                     && is.is_clock
                     && !is_target
                     && was.times.len() == is.times.len()
-                    && times.all(|(was, is)| was == is || has_ticked(*was, *is, passed))
+                    && times.all(|(was, is)| {
+                        was == is
+                            || *tick.get_or_insert((*was, *is)) == (*was, *is)
+                                && has_ticked(*was, *is, passed)
+                    })
             })
     }
+}
+
+fn node(element: &Value, id: &str) -> Option<Node> {
+    let frame = element["frameId"].as_str().map(str::to_owned);
+    Some((frame, element[id].as_u64()?))
 }
 
 fn times_in(words: &str) -> impl Iterator<Item = i64> {
     CLOCK.captures_iter(words).map(|time| {
         let part = |at: usize| time[at].parse::<i64>().unwrap_or_default();
-        part(1) * 3_600 + part(2) * 60 + part(3)
+        part(2) * 3_600 + part(3) * 60 + part(4)
     })
 }
 
-/// Whether a clock went on by the time that passed, also over noon or midnight, or a countdown went back by it.
+/// Whether a clock went on by the time that passed, or a countdown went back by it.
 fn has_ticked(was: i64, is: i64, passed: f64) -> bool {
-    let ahead = is - was;
-    [ahead, ahead + 43_200, ahead + 86_400, -ahead]
-        .into_iter()
-        .any(|moved| moved > 0 && (moved as f64 - passed).abs() <= MAX_CLOCK_ERROR)
+    ((is - was).abs() as f64 - passed).abs() <= MAX_CLOCK_ERROR
 }
 
 impl RefGuard {

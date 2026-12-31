@@ -579,12 +579,15 @@ async fn responsive_capture_respects_disabled_scripts_through_freeze_and_reset()
 const FILES: &str = r##"<!doctype html><p id="clock"></p><time id="react"></time><ul><li id="ann" role="option"
 aria-selected="true"><span>Ann</span><li id="bob" role="option"><span>Bob</span></ul><input id="note" value="yes">
 <div id="photo" style="width:200px;height:200px;background:red"></div><input id="send" type="button" value="Approve">
-<script>
-window.log = [];
+<div><b>12:00:03 Check</b> <button>Drop</button></div><div><b>12:00:01 Check</b> <button>Drop</button></div><script>
+let ticks = 0;
 const node = react.appendChild(document.createTextNode(''));
-const tick = () => { clock.textContent = node.data = new Date().toTimeString().slice(0, 8); };
-tick(); setInterval(tick, 1000);
-send.onclick = () => log.push(send.value);
+const show = (ahead) => { clock.textContent = node.data = new Date(Date.now() + ahead).toTimeString().slice(0, 8); };
+show(0); setInterval(() => { show(0); ticks += 1; }, 1000);
+const nextEntry = () => document.querySelectorAll('b').forEach((b) => {
+  b.textContent = b.textContent.replace(/[0-9](?= )/, (s) => +s + 1);
+});
+const hurry = async () => { for (const s of [1, 2, 3, 4, 5]) { show(s * 1000); await 0; } };
 </script>"##;
 
 #[tokio::test(flavor = "multi_thread")]
@@ -592,30 +595,32 @@ async fn a_ref_outlives_a_ticking_clock_and_no_other_change() {
     let Some(rig) = Rig::page(FILES).await else {
         return;
     };
-    let code = r#"const click = async (read, change) => {
+    let code = r#"const tick = (change) =>
+            t.waitForFunction('(window.at ??= ticks) < ticks && delete window.at && (' + change + ', true)');
+        const click = async (change, read = { interactiveOnly: true }) => {
+            await tick('1');
             const seen = await t.observe(read);
             const button = seen.ref(Number(/\[(\d+)\] button/.exec(seen.text)[1]));
-            const was = await t.evaluate('clock.textContent');
-            await t.waitForFunction('clock.textContent !== ' + JSON.stringify(was));
-            await t.evaluate(change);
+            await tick(change);
             return t.click(button).then(() => 'clicked', (e) => e.code);
         };
-        const held = [await click({}, '1'), await click({ interactiveOnly: true }, '1')];
+        const held = [await click('1', {}), await click('1')];
         const changed = [];
         for (const change of [
             'ann.ariaSelected = null, bob.ariaSelected = true',
             'send.setAttribute("value", "Reject")',
             'note.setAttribute("value", "no")',
             'photo.style.background = "blue"',
-            'bob.firstChild.textContent = "Eve"',
-            'bob.firstChild.textContent = "Dan", bob.firstChild.textContent = "Eve"',
+            'bob.firstChild.textContent = "Dan", bob.firstChild.textContent = "Bob"',
+            'nextEntry()',
+            'hurry()',
             'clock.textContent = "01:02:03"',
-        ]) changed.push(await click({}, change));
-        return { held, changed, log: await log() };"#;
+        ]) changed.push(await click(change));
+        held.push(await click('1'));
+        await t.evaluate('ann.append(clock)');
+        changed.push(await click('1'));
+        return { held, changed };"#;
     let (out, _) = rig.cell((800, 600, 1, false), code).await;
-    let stale = ["stale_ref"; 7];
-    assert_eq!(
-        out,
-        json!({"held": ["clicked", "clicked"], "changed": stale, "log": ["Approve", "Approve"]})
-    );
+    let (held, changed) = (["clicked"; 3], ["stale_ref"; 9]);
+    assert_eq!(out, json!({"held": held, "changed": changed}));
 }
