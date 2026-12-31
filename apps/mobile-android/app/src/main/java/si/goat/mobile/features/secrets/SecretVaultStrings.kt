@@ -136,8 +136,8 @@ class SecretVaultText internal constructor(private val ko: Boolean) {
         "This phone could not confirm it is you with a fingerprint, face or screen lock, so nothing was sent. Check its settings, or enter another card.",
     )
     val cardGone = t(
-        "고른 카드를 이 요청에 더 쓸 수 없어서 보내지 않았어요. 다른 카드를 골라 주세요.",
-        "The card you chose can no longer be used for this request, so nothing was sent. Choose another one.",
+        "고른 카드가 바뀌었거나 이 요청에 더 쓸 수 없어요. 카드를 다시 골라 주세요.",
+        "The card you chose changed or can no longer be used for this request. Choose a card again.",
     )
     val fromThisPhoneTitle = t("이 폰에 있는 값", "On this phone")
     fun useFromPhone(name: String) = t("이 폰의 $name 사용", "Use $name from this phone")

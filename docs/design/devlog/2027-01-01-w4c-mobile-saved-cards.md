@@ -22,8 +22,11 @@ Base `24641117d7`, read from the code.
   what was typed, so that the code of one card cannot go out with another one.
 - Before the answer leaves, Android asks for the fingerprint, face or screen lock. It names the card, the site and the computer. When the phone has no
   such lock, a saved card cannot be used there, and the person can type a card.
-- The way of the answer and the offer are checked before the question and again after it. When the card is no longer offered, or the connection
-  changed, nothing is sent.
+- The way of the answer and the offer are checked before the question and again after it. When the card is no longer offered or has another name, or
+  the connection changed, nothing is sent.
+- The list has only cards that the computer that asks sent itself, over a direct connection, for the address on screen. A hub that the person trusts
+  could otherwise make up a list and get the security code before the computer behind it refuses the answer. A picked card is dropped as soon as a hub
+  is in between. The first version left this to the host, and the review found it.
 - The confirmation is a rule of this phone. The host does not learn of it and does not ask for one.
 - The texts are in Korean and English, like all texts of this sheet.
 
@@ -37,9 +40,10 @@ Base `24641117d7`, read from the code.
 Linux x86_64.
 
 - With the Rust library: `testPreviewDebugRustListUnitTest` 745 passed.
-- Without it: `testPreviewDebugUnitTest` 4,554 run, 22 skipped, 0 failed. `testPreviewDebugComposeUnitTest` 557 run, 4 failed. Those four, three in
+- Without it: `testPreviewDebugUnitTest` 4,553 run, 22 skipped, 0 failed. `testPreviewDebugComposeUnitTest` 557 run, 4 failed. Those four, three in
   `Beta22BotsAndNotesTest` and one in `LiveTF3AndroidGoatBotParityTest`, fail in the same way on the base without this change.
-- The new test in `SecretAnswerFlowTest` fails when any one of these is taken out: the question, the second check of the way, the second check of the
-  offer, the clearing of the code. It also covers a cancelled question, a phone without a lock and a way through a hub.
+- The new test in `SecretAnswerFlowTest` fails when any one of these is taken out: the question, the second check of the way, the comparison of the card
+  after the question, the comparison of its site, the rule for a direct connection, the clearing behind a hub. An earlier run showed the same for the
+  clearing of the code when another card is picked. It also covers a cancelled question and a phone without a lock.
 - `check-discipline`, `check-ratchets`, `check-native-mobile-ratchets` and `check-surface-parity` passed.
 - NOT RUN: the system prompt itself, a real phone and a live host.

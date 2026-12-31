@@ -39,6 +39,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -349,9 +350,12 @@ private fun SecretFields(request: SecretRequestDescription, flow: SecretAnswerFl
             )
         }
         InboxSecretKind.CARD -> if (draft.savedCard != null) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            GoatRecessedSecretField(
-                draft.field("cvc"), text.cvc, enabled = enabled, keyboardType = KeyboardType.NumberPassword, showPaste = false, onFocused = onFocused,
-            )
+            // The code of the next card starts hidden.
+            key(draft.savedCard?.id) {
+                GoatRecessedSecretField(
+                    draft.field("cvc"), text.cvc, enabled = enabled, keyboardType = KeyboardType.NumberPassword, showPaste = false, onFocused = onFocused,
+                )
+            }
             Text(text.savedCardCode, style = GoatTheme.type.caption, color = GoatTheme.colors.foregroundMuted)
         } else Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             GoatRecessedSecretField(

@@ -277,27 +277,15 @@ class SecretAnswerFlowTest {
     }
 
     @Test
-    fun anOfferFromAnotherComputerIsRefused() = runTest {
-        for (sender in listOf(null, Sender())) {
+    fun anUnreadableOfferOrOneFromAnotherComputerIsRefused() = runTest {
+        val claims = listOf(reported(SecretRouteTrustTier.DIRECT_ENCRYPTED, offer = offer(hostId = "other")), reported(SecretRouteTrustTier.LOCAL).copy(offerUnreadable = true))
+        for (claim in claims) for (sender in listOf(null, Sender())) {
             for (throughHub in listOf(false, true)) {
-                val calls = Calls(reported(SecretRouteTrustTier.DIRECT_ENCRYPTED, offer = offer(hostId = "other")))
-                val flow = flow(connections(calls, throughHub, sender)).also { it.check() }
+                val flow = flow(connections(Calls(claim), throughHub, sender)).also { it.check() }
                 assertEquals(SecretRouteTrustTier.UNVERIFIED, flow.context.route.tier)
                 flow.trustHub()
                 flow.submitDraft()
             }
-        }
-        assertTrue(sent.isEmpty())
-    }
-
-    @Test
-    fun anOfferThatCannotBeReadLocksTheInput() = runTest {
-        val unreadable = SecretIntakeResult.Reported(SecretRouteTrust(SecretRouteTrustTier.LOCAL), phoneVaultCreate = false, offerUnreadable = true)
-        for (throughHub in listOf(false, true)) {
-            val flow = flow(connections(Calls(unreadable), throughHub)).also { it.check() }
-            flow.trustHub()
-            flow.submitDraft()
-            assertEquals(SecretRouteTrustTier.UNVERIFIED, flow.context.route.tier)
         }
         assertTrue(sent.isEmpty())
     }
@@ -669,8 +657,9 @@ class SecretAnswerFlowTest {
 
     @Test
     fun aSavedCardGoesOutOnlyWithItsCodeAndAPersonWhoConfirmed() = runTest {
-        val visa = VaultChoiceItem("sec_1", "Work Visa")
-        val offered = reported(SecretRouteTrustTier.LOCAL).copy(choices = listOf(visa, VaultChoiceItem("op", "x", provider = "1password")))
+        val visa = VaultChoiceItem("sec_1", "Work Visa", origin = "https://a.com")
+        val unfit = listOf(visa.copy(id = "op", provider = "1password"), visa.copy(id = "b", origin = "https://b.com"), visa.copy(id = "c", origin = null))
+        val offered = reported(SecretRouteTrustTier.LOCAL).copy(choices = listOf(visa) + unfit)
         val calls = Calls(offered)
         val asked = mutableListOf<String>()
         var answer: () -> BiometricAuthorizationResult = { BiometricAuthorizationResult.Authorized }
@@ -692,10 +681,12 @@ class SecretAnswerFlowTest {
             assertTrue(flow.notice == notice && flow.draft.hasValue && !flow.busy)
         }
         assertEquals(SecretFlowNotice.CARD_NOT_CONFIRMED, chosen(direct.copy(confirmPerson = null)).also { it.submitDraft() }.notice)
-        answer = { calls.intake = offered.copy(choices = emptyList()); BiometricAuthorizationResult.Authorized }
-        val gone = chosen().also { it.submitDraft() }
-        assertTrue(gone.notice == SecretFlowNotice.CARD_GONE && gone.draft.savedCard == null && !gone.draft.hasValue)
-        calls.intake = offered
+        for (now in listOf(emptyList(), listOf(visa.copy(name = "Home Visa")))) {
+            answer = { calls.intake = offered.copy(choices = now); BiometricAuthorizationResult.Authorized }
+            val gone = chosen().also { it.submitDraft() }
+            assertTrue(gone.notice == SecretFlowNotice.CARD_GONE && gone.draft.savedCard == null && !gone.draft.hasValue)
+            calls.intake = offered
+        }
         answer = { calls.intake = offered.copy(route = SecretRouteTrust(SecretRouteTrustTier.HUB_WEB_RELAYED, "Studio")); BiometricAuthorizationResult.Authorized }
         assertTrue(chosen().also { it.submitDraft() }.routeChanged)
         assertTrue(sent.isEmpty())
@@ -706,9 +697,20 @@ class SecretAnswerFlowTest {
         assertEquals("""{"type":"use_saved_card","vaultItemId":"sec_1","cvc":"123"}""", encodeSecretAnswerJson(sent.single()).toString())
         assertTrue(isSecretReplyValid(InboxSecretKind.CARD, sent.single()) && !isSecretReplyValid(InboxSecretKind.LOGIN, sent.single()))
         assertTrue(asked.last().contains("Work Visa") && asked.last().endsWith("|https://a.com · Studio"))
-        // Another computer would refuse it.
-        calls.intake = reported(SecretRouteTrustTier.HUB_FORWARDED_SEALED, offer = offer()).copy(choices = listOf(visa))
-        assertTrue(flow(connections(calls, throughHub = true, sender = Sender()), InboxSecretKind.CARD, null).also { it.check() }.savedCards.isEmpty())
+        // A hub makes up an offer to get the code. Neither its choices nor a card picked before count, also when the person trusts it.
+        var path = SecretAnswerPath(null, studio)
+        for (sender in listOf(null, Sender())) {
+            path = SecretAnswerPath(null, studio)
+            val flow = chosen(direct.copy(path = { path }, envelopeSender = sender))
+            calls.intake = offered.copy(offer = offer())
+            path = SecretAnswerPath(mini, studio, transport = "mini", machine = "{}")
+            flow.check()
+            flow.trustHub()
+            flow.submitDraft()
+            assertTrue(flow.savedCards.isEmpty() && flow.draft.savedCard == null && !flow.draft.hasValue && !flow.context.inputLocked)
+            calls.intake = offered
+        }
+        assertEquals(1, sent.size)
     }
 
     @Test

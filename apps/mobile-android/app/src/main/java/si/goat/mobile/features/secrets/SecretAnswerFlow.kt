@@ -67,11 +67,15 @@ internal class SecretAnswerFlow(
     /** A target refuses a saved item that came through another computer, and the request would be used up by then. */
     val hidesReferences: Boolean get() = context.route.tier == SecretRouteTrustTier.HUB_FORWARDED_SEALED
 
-    /** The cards in the Vault of the computer that asks. */
-    val savedCards: List<VaultChoiceItem>
-        get() = if (draft.kind == InboxSecretKind.CARD && !hidesReferences) context.choices.filter { it.provider == LOCAL_VAULT_PROVIDER } else emptyList()
+    /**
+     * The cards that the computer that asks offered itself, for the address on screen. Never one from a hub: it would get the
+     * security code before that computer refuses the answer.
+     */
+    var savedCards by mutableStateOf(emptyList<VaultChoiceItem>())
+        private set
 
-    private val cardIsOffered: Boolean get() = draft.savedCard?.let { card -> savedCards.any { it.id == card.id } } == true
+    /** The picked card as it was offered last. */
+    private val offeredCard: VaultChoiceItem? get() = savedCards.firstOrNull { it.id == draft.savedCard?.id }
 
     /** Only a single value can be saved, and only when the host says that it takes saves from a phone. */
     val canSaveToVault: Boolean
@@ -130,10 +134,18 @@ internal class SecretAnswerFlow(
         context = resolve(if (refused) asked.at(SecretRouteTrustTier.UNVERIFIED) else asked, path)
         // The source switch is hidden on a sealed way, so a reference could not be taken back there.
         if (hidesReferences) draft.selectProvider("")
-        if (draft.savedCard != null && !context.inputLocked && !cardIsOffered) {
-            draft.selectCard(null)
-            notice = SecretFlowNotice.CARD_GONE
+        val isDirect = path.hub == null && path.machine == null && (result as? SecretIntakeResult.Reported)?.choices != null
+        savedCards = if (draft.kind != InboxSecretKind.CARD || !isDirect || context.inputLocked) emptyList() else {
+            context.choices.filter { it.provider == LOCAL_VAULT_PROVIDER && it.origin != null && it.origin == context.canonicalOrigin }
         }
+        // A locked direct connection can come back with the same card. Behind a hub it has to be typed.
+        if (offeredCard == null && (path.hub != null || !context.inputLocked)) dropCard()
+    }
+
+    private fun dropCard() {
+        if (draft.savedCard == null) return
+        draft.selectCard(null)
+        notice = SecretFlowNotice.CARD_GONE
     }
 
     /** Null unless this phone's own pairing knows the computer the offer is from. */
@@ -200,7 +212,7 @@ internal class SecretAnswerFlow(
         }
     }
 
-    val replyValid: Boolean get() = inboxSecretValid(draft.kind, reply()) && (draft.savedCard == null || cardIsOffered)
+    val replyValid: Boolean get() = inboxSecretValid(draft.kind, reply()) && (draft.savedCard == null || offeredCard != null)
 
     suspend fun submitDraft() {
         if (replyValid) submit(reply(), saveFirst = draft.saveToVault && canSaveToVault)
@@ -214,10 +226,15 @@ internal class SecretAnswerFlow(
         notice = null
         try {
             val agreed = draft.target ?: current
-            val card = draft.savedCard
+            val picked = draft.savedCard
             if (!stillAgreed(agreed)) return
-            // The question can stay open for long, so everything is checked again after it.
-            if (card != null && (draft.savedCard != card || !confirmCard(card) || !stillAgreed(agreed) || draft.savedCard != card)) return
+            if (picked != null) {
+                val card = offeredCard?.takeIf { it.id == picked.id } ?: return
+                // The question can stay open for long, so everything is checked again after it.
+                if (!confirmCard(card) || !stillAgreed(agreed)) return
+                // The person agreed to what the question named.
+                if (offeredCard != card) return dropCard()
+            }
             if (saveFirst) {
                 if (!saveToVault(reply.fields[SecretRequestDraft.FIELD_SECRET].orEmpty())) return
                 // The save can take long enough for the phone to change its connection.
