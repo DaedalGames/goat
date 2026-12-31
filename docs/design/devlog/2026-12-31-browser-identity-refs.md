@@ -18,10 +18,10 @@ ref. A ref now also holds when nothing but one clock changed. Base: `ebfcb0ba2d`
 - A script that sets the value of a field changes no node, so the count never showed it. On a page with a clock the ticks
   covered for that. The page script now compares the values of the fields between two reads and counts a difference when
   it left out a tick.
-- The host (`ref_guard.rs`) compares what both reads delivered, as before. When the page script delivers its count, one time may
-  now differ by the seconds that passed since the observation, within two seconds, but not in the clicked element or in
-  anything inside it, and not in one of several rows that say the same words with different times. An element may then
-  drift by four pixels, and a clock may change its width, because digits differ in width.
+- The host (`ref_guard.rs`) compares what both reads delivered, as before. When the page script delivers its count, one
+  time may now differ by the seconds that passed since the observation, within two seconds, but not in the clicked
+  element or in anything inside it, and not in one of several rows that say the same words with different times. An
+  element may then drift by four pixels, and a clock may change its width, because digits differ in width.
 - Desktop delivers no count. There every rule stays as it was, and a clock still makes refs stale.
 - This works for every kind of read, also `interactiveOnly`, which the guides recommend.
 - Earlier versions left the page script alone and compared only what an observation says. Reviews failed each of them,
@@ -36,7 +36,7 @@ ref. A ref now also holds when nothing but one clock changed. Base: `ebfcb0ba2d`
   two kinds of live log and the next event on a page that shows only the latest one
   (`a_ref_outlives_a_ticking_clock_and_no_other_change`).
 - When the page script counts every change again, as in the base commit, that test fails.
-- Sixteen parts of the rule were broken one at a time, eight in the host and eight in the page script. The tests caught
+- Eighteen parts of the rule were broken one at a time, eight in the host and ten in the page script. The tests caught
   each one.
 
 ## Limits

@@ -245,6 +245,12 @@
   var elements = [];
   var omittedCap = 0;
   var fieldsHash = 0;
+  function readField(el, style) {
+    var info = fieldInfo(el, style);
+    var value = info ? el.value + "\n" : "";
+    for (var i = 0; i < value.length; i += 1) fieldsHash = (fieldsHash * 31 + value.charCodeAt(i)) | 0;
+    return info;
+  }
   var parentIds = new WeakMap();
   // The name each delivered element has, by its id.
   var namesById = new Map();
@@ -397,12 +403,7 @@
       }
 
       var role = computeRole(current);
-      var fInfo = inField ? null : fieldInfo(current, style);
-      if (fInfo) {
-        var typed = String(current.value);
-        for (var ti = 0; ti < typed.length; ti += 1) fieldsHash = (fieldsHash * 31 + typed.charCodeAt(ti)) | 0;
-        fieldsHash = (fieldsHash * 31 + 1) | 0;
-      }
+      var fInfo = inField ? null : readField(current, style);
       var shadow = shadowRootOf(current);
       var hasShadow = Boolean(shadow);
       var ownText = (fInfo || hasShadow) ? "" : directText(current);
