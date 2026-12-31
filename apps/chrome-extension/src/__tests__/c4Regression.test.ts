@@ -208,8 +208,19 @@ describe("Input and pictures of the page the agent looked at", () => {
     await h.dbg.attachTab(10);
     const commands = [["Input.insertText", { text: "a" }], ["Input.dispatchMouseEvent", press], ["Runtime.evaluate", { expression: "x.value = 1" }]] as const;
     const goSub = () => h.dbg.handleDebuggerEvent({ tabId: 10 }, "Page.frameNavigated", { frame: { id: "sub", parentId: "main", loaderId: "S", url: "https://app.example.com/s" } });
+    const emit = (method: string, params: Record<string, unknown>) => () => h.dbg.handleDebuggerEvent({ tabId: 10 }, method, params);
+    const looks = () => h.sent.filter(({ method, params }) => method === "Runtime.evaluate" && params?.["contextId"] === 1).length;
+    // A frame that moves on once, such as an ad, needs another look. One that never stops is refused.
+    for (const move of [goSub, emit("Page.frameDetached", { frameId: "sub", reason: "swap" }), emit("Target.attachedToTarget", { sessionId: "s", targetInfo: { targetId: "sub", type: "iframe", url: "https://b.test/" } })]) {
+      for (const [method, params] of commands) {
+        during = () => { during = () => {}; move(); };
+        const before = looks();
+        await expect(h.dbg.sendCommand(10, method, params), method).resolves.toBeDefined();
+        expect(looks() - before, method).toBeGreaterThanOrEqual(2);
+      }
+    }
     // The first page to arrive has no page before it that the host could name.
-    for (const navigate of [() => goTo(h, "A"), () => goTo(h, "B"), goSub]) {
+    for (const navigate of [() => goTo(h, "A" + h.sent.length), goSub]) {
       for (const [method, params] of commands) {
         during = navigate;
         const sent = h.sent.length;
@@ -221,6 +232,12 @@ describe("Input and pictures of the page the agent looked at", () => {
     }
     during = () => goTo(h, "C");
     await expect(h.dbg.sendCommand(10, "Input.dispatchMouseEvent", { ...press, type: "mouseReleased" })).resolves.toBeDefined();
+    during = () => {};
+    vi.spyOn(h.humanYield, "openAgentInputWindow").mockImplementationOnce(async () => goTo(h, "D")).mockImplementationOnce(async () => goSub());
+    await expect(h.dbg.sendCommand(10, "Input.dispatchMouseEvent", press)).rejects.toMatchObject({ code: "stale_generation", nothingSent: true });
+    const before = looks();
+    await expect(h.dbg.sendCommand(10, "Input.dispatchMouseEvent", press)).resolves.toBeDefined();
+    expect(looks() - before).toBe(2);
   });
 
   it("hands over no picture that a navigation overtook, and keeps the wait for a new look", async () => {
@@ -371,7 +388,7 @@ describe("A tab that is lost again while it is being taken back, or found after 
       if (letGoDuring === "release") vi.spyOn(h.humanYield, "removeOverlay").mockImplementationOnce(async () => { void h.lose(); });
       else void h.lose();
       await h.clock.advanceAsync(letGoDuring === "wait" || letGoDuring === "release" ? 10 : 60);
-      await h.dbg.detachTab(10);
+      await (letGoDuring === "wait" ? h.dbg.detachAll() : h.dbg.detachTab(10));
       const next = sendsNext ? h.dbg.sendCommand(10, "Page.getLayoutMetrics") : Promise.resolve({});
       attached();
       release();
@@ -379,6 +396,24 @@ describe("A tab that is lost again while it is being taken back, or found after 
       await expect(next, letGoDuring).resolves.toBeDefined();
       expect([h.dbg.isAttached(10), h.dbg.getTabState(10), h.humanYield.isMustLookAgain(10)], letGoDuring).toEqual([sendsNext, sendsNext ? "attached" : "detached_idle", true]);
     }
+  });
+
+  it("leaves the newer attachment alone when an attempt still busy with another extension's frames ends", async () => {
+    let refusals = 0;
+    let restored = Promise.resolve();
+    const attachImpl = async () => { if (refusals-- > 0) throw new Error("Cannot access a chrome-extension:// URL of different extension"); };
+    const h = makeDebuggerHarness({ drivenTabs: new Set([10]), attachImpl, mitigateImpl: async () => 1, restoreImpl: () => restored });
+    await h.dbg.attachTab(10);
+    refusals = 1;
+    let release = (): void => {};
+    restored = new Promise((resolve) => { release = resolve; });
+    for (let loss = 0; loss < 2; loss += 1) {
+      void h.dbg.handleDebuggerDetach({ tabId: 10 }, "target_closed");
+      for (let step = 0; step < 4; step += 1) await h.clock.advanceAsync(50);
+    }
+    release();
+    await h.clock.advanceAsync(50);
+    expect([h.dbg.isAttached(10), h.detachSpy.mock.calls.length]).toEqual([true, 0]);
   });
 
   it("gives up a command, and so lets the tab go, when a page never lets it be taken back", async () => {

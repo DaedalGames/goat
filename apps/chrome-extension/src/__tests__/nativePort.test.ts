@@ -105,6 +105,11 @@ function createManager(clock: FakeClock, identityStore: PersistentIdentityStore,
   );
 }
 
+const SERVER_NONCE = "srv_nonce_0123456789abcdef012345";
+const challengeFrame = (clock: FakeClock, overrides: Partial<AuthChallengeFrame> = {}): AuthChallengeFrame => ({
+  v: PROTOCOL_VERSION, t: "auth.challenge", hostVersion: "0.2.0", epoch: "11223344556677889900aabbccddeeff", serverNonce: SERVER_NONCE, issuedAtMs: clock.wallNow(),
+  expiresInMs: 10_000, negotiatedCapabilities: ["cdp_flat_session_125", "tab_groups"], bootstrapPairKey: PAIR_KEY_B64, ...overrides,
+});
 const listTabs = (clock: FakeClock, reqId: string, budgetMs = 5_000) => ({ v: 1, t: "lifecycle.req", reqId, deadlineMs: clock.wallNow() + budgetMs, budgetMs, op: "list_tabs" });
 
 async function performMockHandshake(port: MockPort, clock: FakeClock, authenticatedPromise: Promise<void>, behindOk: readonly unknown[] = [], epoch?: string): Promise<void> {
@@ -120,20 +125,7 @@ async function answerMockHandshake(port: MockPort, clock: FakeClock, behindOk: r
   if (!isRecord(hello)) return;
   const instanceId = String(hello["instanceId"]);
   const clientNonce = String(hello["clientNonce"]);
-  const serverNonce = "srv_nonce_0123456789abcdef012345";
-
-  const challenge: AuthChallengeFrame = {
-    v: PROTOCOL_VERSION,
-    t: "auth.challenge",
-    hostVersion: "0.2.0",
-    epoch,
-    serverNonce,
-    issuedAtMs: clock.wallNow(),
-    expiresInMs: 10_000,
-    negotiatedCapabilities: ["cdp_flat_session_125", "tab_groups"],
-    bootstrapPairKey: PAIR_KEY_B64,
-  };
-  port.emitMessage(challenge);
+  port.emitMessage(challengeFrame(clock, { epoch }));
 
   await port.waitForSentCount(2);
   const authRes = port.sent[1];
@@ -145,7 +137,7 @@ async function answerMockHandshake(port: MockPort, clock: FakeClock, behindOk: r
     extensionId: VALID_EXT_ID,
     instanceId,
     clientNonce,
-    serverNonce,
+    serverNonce: SERVER_NONCE,
     epoch,
   };
   const serverProof = await deriveHmacTag(PAIR_KEY_BYTES, ctx, "server");
@@ -350,17 +342,7 @@ describe("nativePort: heartbeat, sleep-wake grace, LRU dedupe, budget margin, an
 
     // Send challenge with bootstrapPairKey
     const badEpoch = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-    port.emitMessage({
-      v: PROTOCOL_VERSION,
-      t: "auth.challenge",
-      hostVersion: "0.2.0",
-      epoch: badEpoch,
-      serverNonce: "srv_nonce_0123456789abcdef012345",
-      issuedAtMs: clock.wallNow(),
-      expiresInMs: 10_000,
-      negotiatedCapabilities: ["cdp_flat_session_125"],
-      bootstrapPairKey: PAIR_KEY_B64,
-    });
+    port.emitMessage(challengeFrame(clock, { epoch: badEpoch }));
     await port.waitForSentCount(2);
 
     // BEFORE auth.ok: pairKey MUST NOT be persisted yet!
@@ -431,17 +413,7 @@ describe("nativePort: heartbeat, sleep-wake grace, LRU dedupe, budget margin, an
     await mgr.reconnectNow();
     const p2 = ports.at(-1)!;
     await p2.waitForSentCount(1);
-    p2.emitMessage({
-      v: PROTOCOL_VERSION,
-      t: "auth.challenge",
-      hostVersion: "0.2.0",
-      epoch: "11223344556677889900aabbccddeeff",
-      serverNonce: "srv_nonce_0123456789abcdef012345",
-      issuedAtMs: clock.wallNow() - 15_000,
-      expiresInMs: 10_000,
-      negotiatedCapabilities: [],
-      bootstrapPairKey: PAIR_KEY_B64,
-    });
+    p2.emitMessage(challengeFrame(clock, { issuedAtMs: clock.wallNow() - 15_000 }));
     await clock.advanceAsync(0);
     expect(mgr.getLastError().code).toBe("challenge_expired");
 

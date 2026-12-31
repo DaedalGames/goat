@@ -2,9 +2,10 @@
 // The broker checks the same list of names (crates/goat2-host-screen/src/chrome_bridge/broker_allowlist.rs).
 
 import attachedCdpMethods from "@goat2/browser-core/shared/attachedCdpMethods.json" with { type: "json" };
+import type { CommandExecContext } from "./debuggerCommandExec.ts";
 import type { AttachedTabRuntime, TabDebuggerState } from "./debuggerPolicy.ts";
-import { isRecord, type CommandEffect } from "./protocol.ts";
-import { classifySensitivePageUrl, isSensitiveSurfaceMutation } from "./sensitiveSurface.ts";
+import { BridgeOperationError, isRecord, type CommandEffect } from "./protocol.ts";
+import { assertSensitiveSurfaceAllowed, classifySensitivePageUrl, isSensitiveSurfaceMutation } from "./sensitiveSurface.ts";
 
 const ALLOWED_METHODS: ReadonlySet<string> = new Set(attachedCdpMethods);
 
@@ -59,15 +60,50 @@ function startsInput(method: string, params: Record<string, unknown> = {}): bool
   return method.startsWith("Input.dispatch") && type !== "mouseReleased" && type !== "keyUp" && type !== "dragCancel";
 }
 
+/** A command on its way to a page. */
+interface PageCall {
+  readonly method: string;
+  readonly params: Record<string, unknown> | undefined;
+  readonly effect: CommandEffect;
+  /** The document the host meant, if it knew one. */
+  readonly loaderId: string | undefined;
+}
+
+/** How often a page is looked at again when its frames keep moving on. */
+const MAX_PAGE_LOOKS = 3;
+
 /**
- * Whether the page this command was meant for has been replaced. The host names a document, and an unknown one on either
- * side means it has not. A page also counts as replaced once it, or a frame in it, navigated since it was checked for
- * secret fields: that check says nothing about the next page.
+ * Returns a look for secret fields that refuses a command once the page is not the one it was meant for, or not the one
+ * looked at before. The host's document counts only when both sides know one.
  */
-export function isForReplacedPage(runtime: AttachedTabRuntime, method: string, params: Record<string, unknown> | undefined, { effect, loaderId }: { readonly effect: CommandEffect; readonly loaderId: string | undefined }, checkedAt: number): boolean {
+export function guardPage(
+  { api, attachedTabs }: Pick<CommandExecContext, "api" | "attachedTabs">,
+  runtime: AttachedTabRuntime,
+  url: string | undefined,
+  target: ChromeDebuggee,
+  { method, params, effect, loaderId }: PageCall,
+): () => Promise<void> {
+  const documentId = runtime.mainLoaderId;
   const starts = startsInput(method, params);
-  if (starts && loaderId !== undefined && runtime.mainLoaderId !== null && loaderId !== runtime.mainLoaderId) return true;
-  return runtime.navigations !== checkedAt && (starts || (!method.startsWith("Input.") && isSensitiveSurfaceMutation(method, params, effect)));
+  const isJudged = starts || (!method.startsWith("Input.") && isSensitiveSurfaceMutation(method, params, effect));
+  let lookedAt = -1;
+  const assertSame = (): void => {
+    const isNamed = starts && loaderId !== undefined && runtime.mainLoaderId !== null;
+    const isReplaced = (isNamed && loaderId !== runtime.mainLoaderId) || (isJudged && runtime.navigations !== lookedAt);
+    if (attachedTabs.get(runtime.tabId) === runtime && !isReplaced) return;
+    const message = "The page changed before the command could be sent. Observe it again.";
+    throw new BridgeOperationError({ code: "stale_generation", message, nothingSent: true });
+  };
+  return async () => {
+    // A frame that moves on meanwhile, such as an ad, only needs another look.
+    for (let count = 0; count < MAX_PAGE_LOOKS && runtime.navigations !== lookedAt && runtime.mainLoaderId === documentId; count += 1) {
+      lookedAt = runtime.navigations;
+      // An iframe target's id is the id of the frame it holds.
+      const frameId = target.sessionId === undefined ? runtime.mainFrameId : (runtime.childSessions.get(target.sessionId)?.targetId ?? null);
+      await assertSensitiveSurfaceAllowed((probe, probeParams) => api.sendCommand(target, probe, probeParams), url, method, params, frameId, effect);
+    }
+    assertSame();
+  };
 }
 
 /** Whether the host may send this command. Anything not on the list is refused, also methods Chrome adds later. */
@@ -88,7 +124,9 @@ export function isAllowedCdpMethod(method: string, params?: Record<string, unkno
 
 /** Follows the main frame: its document, and whether live frames of it are held back. */
 export function trackMainFrame(runtime: AttachedTabRuntime, sessionId: string | undefined, method: string, params: Record<string, unknown>, isBlocked: boolean): void {
-  if (method === "Page.frameNavigated") runtime.navigations += 1;
+  // A frame that moves to another process sends the last two, and its own navigation may come before anyone listens.
+  const isMove = method === "Page.frameNavigated" || method === "Target.attachedToTarget" || (method === "Page.frameDetached" && params["reason"] === "swap");
+  if (isMove) runtime.navigations += 1;
   // A picture shows every frame, so a blocked one inside the page counts until the page itself is replaced.
   if (isBlocked && method === "Page.frameNavigated") runtime.isPageBlocked = true;
   if (sessionId !== undefined) return;

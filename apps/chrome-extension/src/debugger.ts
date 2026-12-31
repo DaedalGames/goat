@@ -230,15 +230,18 @@ export class DebuggerManager {
     await this.queue.run(tabId, () => this.detachLocked(tabId));
   }
 
+  private isHeld(tabId: number): boolean {
+    return ["attached", "reattaching"].includes(this.tabStates.get(tabId) ?? "");
+  }
+
   private async detachLocked(tabId: number): Promise<void> {
     this.vaultGate?.revokeForTab(tabId);
     // An attempt to take the tab back ends too, one that begins during the wait below as well.
-    const isHeld = (): boolean => ["attached", "reattaching"].includes(this.tabStates.get(tabId) ?? "");
     const isAttached = this.attachedTabs.has(tabId);
-    if (!isAttached && !(isHeld() && this.isReattaching(tabId))) return;
+    if (!isAttached && !(this.isHeld(tabId) && this.isReattaching(tabId))) return;
     if (isAttached && this.getPendingDialogs(tabId).length === 0) await this.humanYield.removeOverlay(tabId);
     this.purgePerTabMaps(tabId);
-    if (isHeld()) this.tabStates.set(tabId, "detached_idle");
+    if (this.isHeld(tabId)) this.tabStates.set(tabId, "detached_idle");
     // The tab may already be detached or closed.
     await this.api.detach({ tabId }).catch(() => {});
     this.notifyAttachedChanged();
@@ -259,8 +262,8 @@ export class DebuggerManager {
   }
 
   async detachAll(): Promise<void> {
-    const tabIds = this.getAttachedTabIds();
-    await Promise.all(tabIds.map((id) => this.detachTab(id)));
+    const tabIds = new Set([...this.attachedTabs.keys(), ...this.reattachWaiters.keys()]);
+    await Promise.all([...tabIds].map((id) => this.detachTab(id)));
   }
 
   async notifyTurnEnded(tabIds?: readonly number[]): Promise<void> {
@@ -345,8 +348,10 @@ export class DebuggerManager {
     }
 
     const isTaken = (): boolean => this.userCanceledTabs.has(tabId) || this.humanYield.isPaused(tabId);
-    if (isTaken() || this.withheldTabs.has(tabId) || this.tabEpoch(tabId) !== wantedAt) {
-      await this.api.detach({ tabId }).catch(() => {});
+    const isStale = this.tabEpoch(tabId) !== wantedAt;
+    if (isTaken() || this.withheldTabs.has(tabId) || isStale) {
+      // Lost once more and held again, the tab is a newer attempt's.
+      if (!isStale || !this.isHeld(tabId)) await this.api.detach({ tabId }).catch(() => {});
       throw new BridgeOperationError({
         code: isTaken() ? "user_in_control" : this.withheldTabs.has(tabId) ? "tab_withheld" : "attach_failed",
         message: "The tab was taken, let go or went to a protected page while attach was in flight.",

@@ -2,7 +2,7 @@
 // extracted from DebuggerManager to keep each module focused and <= 550 lines.
 
 import { redactAxTreePasswords } from "@goat2/browser-core/passwordAxMask";
-import { isAllowedCdpMethod, isForReplacedPage, touchesClipboard } from "./cdpAllowlist.ts";
+import { guardPage, isAllowedCdpMethod, touchesClipboard } from "./cdpAllowlist.ts";
 import {
   mapCdpCommandError,
   type AttachedTabRuntime,
@@ -21,7 +21,6 @@ import {
 import { passHitTestThroughOverlay } from "./controlBar.ts";
 import type { HumanYieldManager } from "./humanYield.ts";
 import { BridgeOperationError, toErrorMessage, isRecord, type CallTerms, type CommandEffect } from "./protocol.ts";
-import { assertSensitiveSurfaceAllowed } from "./sensitiveSurface.ts";
 import type { ClockAdapter } from "./nativePort.ts";
 import type { AssertWanted } from "./tabCommandQueue.ts";
 import type { UrlGuard } from "./urlGuard.ts";
@@ -500,36 +499,19 @@ export async function executeSendCommandLocked(
   const target: ChromeDebuggee =
     sessionId !== undefined && sessionId.length > 0 ? { tabId, sessionId } : { tabId };
 
-  const checkedAt = runtime.navigations;
-  await assertSensitiveSurfaceAllowed(
-    (probeMethod, probeParams) => ctx.api.sendCommand(target, probeMethod, probeParams),
-    tab.url,
-    method,
-    params,
-    // An iframe target's id is the id of the frame it holds.
-    target.sessionId === undefined
-      ? runtime.mainFrameId
-      : (runtime.childSessions.get(target.sessionId)?.targetId ?? null),
-    effect,
-  );
-
-  const assertSamePage = (): void => {
-    if (ctx.attachedTabs.get(tabId) === runtime && !isForReplacedPage(runtime, method, params, { effect, loaderId }, checkedAt)) return;
-    const message = "The page changed before the command could be sent. Observe it again.";
-    throw new BridgeOperationError({ code: "stale_generation", message, nothingSent: true });
-  };
+  const lookAtPage = guardPage(ctx, runtime, tab.url, target, { method, params, effect, loaderId });
   // Before the page is told to expect the agent's press: one that never comes would hide a person's.
-  assertSamePage();
+  await lookAtPage();
   const isInputMethod = method.startsWith("Input.");
   if (isInputMethod) {
     await ctx.humanYield.openAgentInputWindow(tabId, method, params);
   }
 
   try {
+    await lookAtPage();
     // Everything above may have waited for the page while the person took the tab.
     assertWanted();
     ctx.humanYield.assertCommandAllowed(tabId, method, params, effect);
-    assertSamePage();
     const result = await ctx.api.sendCommand(target, method, commandParams(params, effect));
     if (method === "Network.enable") {
       runtime.hostEnabledNetwork = true;

@@ -12,7 +12,8 @@ list](./2026-12-31-attached-chrome-allowlist.md).
   after an attach, does not refuse by itself.
 - What the check for secret fields has judged goes only to that page. Input and scripts that change a page are refused
   when the page or a frame in it navigated since, also where no id is known. Before, text could land in the secret field
-  of a page that came up right after the check.
+  of a page that came up right after the check. When only a frame moved on, such as an ad, the page is checked again, up
+  to three times.
 - A command that finds the debugger attached anew since it started is refused as well, whatever it is. That includes a
   read and the release of a key or a button, because the new attachment knows nothing of the press.
 - A screenshot that a navigation overtook is refused, and does not end the wait for a new look.
@@ -33,13 +34,13 @@ list](./2026-12-31-attached-chrome-allowlist.md).
   overtaken by a newer loss ends quietly. Before, it could record that the person had taken the tab.
 - Taking a tab back and a command never attach side by side: both wait for the same attempt. DevTools, a PDF, a browser
   page or letting go of the tab ends the attempt. After a release the next command takes the tab itself, and input needs
-  a new look first. A command waits ten seconds at most, so a page that never answers cannot hold the tab.
+  a new look first. A command waits ten seconds at most for an attempt under way.
 - An update from before GOAT grouped a tab is not taken for a person dragging the tab out of its group.
 - A blocked frame inside a page holds live frames back until the page itself is replaced or the tab is attached anew.
 
 ## Verification
 Built on `a3ccab19ca`. Each repair was switched off once, and a test failed each time (20 of 20 at `e67fadddc7`, 15 of
-15 at `37a671013e`, 12 of 12 at `b1189e872f`, and 12 of 12 for the repairs after its review). Chrome for Testing 159
+15 at `37a671013e`, 12 of 12 at `b1189e872f`, 12 of 12 at `0b24f6ccc1`, and 9 of 9 for the repairs after its review). Chrome for Testing 159
 through the real broker: 9 of 9 suites. Exact commands are in the pull request.
 - NOT RUN: a tab dragged by hand, and an update delivered by the Chrome Web Store. Both are covered with a faked Chrome
   only.
@@ -59,3 +60,5 @@ through the real broker: 9 of 9 suites. Exact commands are in the pull request.
    addresses of the page's frames have to be checked again.
 6. Chrome may have put a page up before its navigation event reaches the extension, and a script of the page may move
    the focus. Input sent in that moment still lands there. The extension cannot see either in time.
+7. A command that attaches the tab itself waits without a limit when the page never answers, and letting go of the tab
+   waits behind it.
