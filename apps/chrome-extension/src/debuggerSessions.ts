@@ -4,6 +4,7 @@
 import { mayForwardEvent, trackMainFrame } from "./cdpAllowlist.ts";
 import { capConsoleEvent } from "./consoleEventCaps.ts";
 import { ISOLATED_WORLD_NAME } from "./controlBar.ts";
+import { evaluateInFrame, watchAttachedTab, watchFrames, watchNewFrame, type WatchedFrame } from "./takeoverGuards.ts";
 import type { HumanYieldManager } from "./humanYield.ts";
 import type { ClockAdapter } from "./nativePort.ts";
 import { trackDialog } from "./tabCommandQueue.ts";
@@ -64,11 +65,13 @@ export async function evaluateInIsolatedWorldHelper(
   tabId: number,
   expression: string,
   awaitPromise: boolean,
+  frame?: WatchedFrame,
 ): Promise<unknown> {
   const runtime = ctx.attachedTabs.get(tabId);
   if (!runtime) {
     throw new Error(`Tab ${tabId} is not attached`);
   }
+  if (frame) return evaluateInFrame(ctx.api, tabId, frame, expression, awaitPromise);
   let frameId = runtime.mainFrameId;
   if (!frameId) {
     const tree = await ctx.api.sendCommand({ tabId }, "Page.getFrameTree");
@@ -153,7 +156,7 @@ export async function rearmAttachedDomainsAndOverlayHelper(
     .catch(() => {});
 
   await armFlatAutoAttachHelper(ctx.api, { tabId });
-  await ctx.humanYield.mountOverlayAndWatch(tabId);
+  await watchAttachedTab(ctx, tabId);
 }
 
 export function handleChildTargetAttachedHelper(
@@ -206,6 +209,8 @@ export function handleChildTargetAttachedHelper(
   runtime.childSessions.set(childSessionId, { targetId, depth: nextDepth });
   const childTarget: ChromeDebuggee = { tabId: runtime.tabId, sessionId: childSessionId };
   void ctx.api.sendCommand(childTarget, "Page.enable").catch(() => {});
+  // After a release the marks its listeners left are read first.
+  if (!ctx.humanYield.frames.isReleasedIdle(runtime.tabId)) void watchFrames(ctx, runtime.tabId, childSessionId);
   void ctx.api
     .sendCommand(childTarget, "Network.enable", {
       maxTotalBufferSize: 0,
@@ -267,10 +272,13 @@ export async function executeCaptureScreenshotHelper(
       }, timeoutMs);
     });
 
+    ctx.humanYield.assertCommandAllowed(tabId, "Page.captureScreenshot");
     const result = await Promise.race([
       ctx.api.sendCommand(target, "Page.captureScreenshot", params),
       timeoutPromise,
     ]);
+    // What a person who took the tab does is not for the agent to see.
+    ctx.humanYield.assertCommandAllowed(tabId, "Page.captureScreenshot");
     if (ctx.attachedTabs.get(tabId) !== runtime || runtime?.mainLoaderId !== loaderId) {
       const message = "The page changed while its picture was taken. Take it again.";
       throw new BridgeOperationError({ code: "stale_generation", message, nothingSent: true });
@@ -520,10 +528,12 @@ export function handleDebuggerEventHelper(
         ctx.bumpSurfaceGeneration(tabId, { markMustLookAgain: restoredUnasked(ctx, runtime, isBfCacheRestore) });
         ctx.humanYield.resetOverlayForNavigation(tabId);
         void ctx.humanYield.mountOverlayAndWatch(tabId, isBfCacheRestore);
+        void watchFrames(ctx, tabId);
       } else if (isBfCacheRestore) {
         ctx.bumpSurfaceGeneration(tabId, { markMustLookAgain: true });
       }
     }
+    watchNewFrame(ctx, runtime, source.sessionId, method, safeParams);
     const dialogSeq = trackDialog(ctx, runtime, source.sessionId, method, safeParams);
     if (dialogSeq !== undefined) safeParams["dialogSeq"] = dialogSeq;
   }

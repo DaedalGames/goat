@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { OVERLAY_HOST_ID, buildOverlayInstallScript, buildOverlayRemoveScript, buildOverlayVisibilityScript } from "../controlBar.ts";
-import { HumanYieldManager, buildAgentInputWindowScript, buildTrustedInputWatcherScript } from "../humanYield.ts";
+import { HumanYieldManager } from "../humanYield.ts";
+import { buildAgentInputWindowScript, buildTrustedInputWatcherScript } from "../takeoverGuards.ts";
 import type { HumanResumeFrame, HumanYieldFrame } from "../protocol.ts";
 import { FakeClock } from "./testHelpers.ts";
 

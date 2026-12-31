@@ -39,6 +39,7 @@ import {
   type SessionHelperContext,
 } from "./debuggerSessions.ts";
 import type { HumanYieldManager } from "./humanYield.ts";
+import type { WatchedFrame } from "./takeoverGuards.ts";
 import { SYSTEM_CLOCK, type ClockAdapter } from "./nativePort.ts";
 import {
   BridgeOperationError,
@@ -267,6 +268,7 @@ export class DebuggerManager {
   }
 
   async notifyTurnEnded(tabIds?: readonly number[]): Promise<void> {
+    this.humanYield.frames.forget(tabIds);
     await Promise.all((tabIds ?? this.getAttachedTabIds()).map((tabId) => this.releaseTab(tabId)));
   }
 
@@ -305,8 +307,9 @@ export class DebuggerManager {
     tabId: number,
     expression: string,
     awaitPromise: boolean,
+    frame?: WatchedFrame,
   ): Promise<unknown> {
-    return evaluateInIsolatedWorldHelper(this.sessionContext(), tabId, expression, awaitPromise);
+    return evaluateInIsolatedWorldHelper(this.sessionContext(), tabId, expression, awaitPromise, frame);
   }
 
   handleDebuggerEvent(
@@ -528,6 +531,7 @@ export class DebuggerManager {
     this.clearIdleTimer(runtime);
     runtime.idleTimer = this.clock.setTimeout(() => {
       runtime.idleTimer = null;
+      this.humanYield.frames.releasedIdle(runtime.tabId);
       void this.releaseTab(runtime.tabId);
     }, IDLE_DETACH_MS);
   }

@@ -8,7 +8,7 @@ import {
   buildAgentInputWindowScript,
   buildTrustedInputWatcherScript,
   expectedInputEchoes,
-} from "../humanYield.ts";
+} from "../takeoverGuards.ts";
 
 type Listener = (event: Record<string, unknown>) => void;
 

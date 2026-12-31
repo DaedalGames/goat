@@ -2,7 +2,7 @@
 // Korean labels or behind changed DOM functions.
 import * as assert from "node:assert/strict";
 
-import { AGENT_INPUT_ECHO_MS } from "../src/humanYield.ts";
+import { AGENT_INPUT_ECHO_MS } from "../src/takeoverGuards.ts";
 import { OVERLAY_HOST_ID } from "../src/controlBar.ts";
 import { isRecord, type ExternalTabSummary } from "../src/protocol.ts";
 import { waitForCondition, type ChromeExtensionE2EHarness } from "./bridge-harness.ts";
