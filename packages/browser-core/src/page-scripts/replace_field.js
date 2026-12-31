@@ -58,6 +58,19 @@
     return plain(el.ownerDocument.defaultView.getSelection().toString()).trim() === textOf(el).trim();
   }
   function wait(ms) { return new Promise(function(resolve) { setTimeout(resolve, ms); }); }
+  // Every window of the page that this one may read: the focus can move from a frame to its page and back.
+  function windowsAround(win) {
+    var all = [];
+    function isOpen(at) { try { return Boolean(at.document); } catch (_) { return false; } }
+    function add(at) {
+      if (!isOpen(at)) return;
+      all.push(at);
+      for (var i = 0; i < at.length; i += 1) add(at[i]);
+    }
+    while (win.parent !== win && isOpen(win.parent)) win = win.parent;
+    add(win);
+    return all;
+  }
   // A page that is not painted draws no frame.
   function drawn() {
     return Promise.race([new Promise(function(resolve) { requestAnimationFrame(resolve); }), wait(100)]);
@@ -104,19 +117,20 @@
       if (!isAllSelected(el)) return "not_selected";
       // The page or a person may move the focus or the selection before the insert arrives: the text would go beside what
       // is there, or into another field. What a person types meanwhile is not the insert and passes.
-      var view = el.ownerDocument.defaultView;
+      var windows = windowsAround(el.ownerDocument.defaultView);
       var wanted = plain(args.text);
       var guard = function(event) {
         var ours = wanted === "" ? /^delete/.test(event.inputType)
           : event.inputType === "insertText" && (typeof event.data !== "string" || plain(event.data) === wanted);
         if (!ours) return;
-        pin.letGo();
-        if (check() === null && isAllSelected(el)) return;
+        // A frame without the focus still has an active element of its own, so the document has to be the same one.
+        var here = event.target && event.target.ownerDocument === el.ownerDocument;
+        if (here && check() === null && isAllSelected(el)) { pin.letGo(); return; }
         event.preventDefault();
         event.stopImmediatePropagation();
       };
-      pin.letGo = function() { view.removeEventListener("beforeinput", guard, true); };
-      view.addEventListener("beforeinput", guard, true);
+      pin.letGo = function() { windows.forEach(function(at) { at.removeEventListener("beforeinput", guard, true); }); };
+      windows.forEach(function(at) { at.addEventListener("beforeinput", guard, true); });
       setTimeout(pin.letGo, 5000);
       return "ok";
     });

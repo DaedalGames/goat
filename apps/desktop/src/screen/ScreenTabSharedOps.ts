@@ -77,12 +77,15 @@ export async function serveReplaceOp(
   if ("kind" in node) return node;
   const edited = await refuseIfHumanEdited(port, tabRef, node, id);
   if (edited) return edited;
+  let barred = "unavailable";
   const step = async (phase: "looks" | "marks" | "took"): Promise<string | null> => {
     const answer = await port.replaceStep?.(tabRef, node.backendNodeId, { key: id, phase, text, ...(node.frameId !== undefined ? { frameId: node.frameId } : {}) });
-    return answer === undefined || isRefusal(answer) ? null : answer.said;
+    if (answer === undefined || !isRefusal(answer)) return answer?.said ?? null;
+    barred = answer.reason;
+    return null;
   };
   const looks = await step("looks");
-  if (looks !== "ok") return refused(looks === "field_mismatch" || looks === "redaction_refused" ? looks : "unavailable");
+  if (looks !== "ok") return refused(looks === "field_mismatch" || looks === "redaction_refused" ? looks : barred);
   let holds: string | null = null;
   const outcome = await withInput(async ({ click, send }) => {
     const clicked = await click(target, node);

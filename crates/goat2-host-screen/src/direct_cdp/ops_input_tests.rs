@@ -308,15 +308,7 @@ async fn b6_rich_editor_file_chooser_canvas_dpr_and_lit_shadow_dom() {
         .find(|e| e["text"].as_str() == Some("Bare Slotted Text"))
         .expect("bare slotted text element");
     assert!(slotted_text_el.get("bounds").is_some(), "{slotted_text_el}");
-    let slotted_click = send(
-        &port,
-        json!({"op": "click", "tabRef": tab, "target": {"kind": "ref", "elementRef": {"backendNodeId": slotted_text_el["backendNodeId"]}}}),
-    )
-    .await;
-    assert!(
-        matches!(slotted_click, ScreenTabOutcome::Ok { .. }),
-        "{slotted_click:?}"
-    );
+    ok_parts(run_op(&port, &tab, json!({"op": "click", "target": {"kind": "ref", "elementRef": {"backendNodeId": slotted_text_el["backendNodeId"]}}})).await);
 
     // Closed-shadow non-editable button refuses set_value with field_mismatch without mutating.
     let closed_btn = els
@@ -336,14 +328,13 @@ async fn b6_rich_editor_file_chooser_canvas_dpr_and_lit_shadow_dom() {
     // 2. ContentEditable rich editor: set_value clears "old" and replaces via real Enter/Tab + NFC Korean.
     let nfd_korean: String = "한글".nfd().collect();
     let rich_text = format!("alpha\n\t{nfd_korean}");
-    let set_res = send(
-        &port,
-        json!({"op": "set_value", "tabRef": tab, "target": selector("#rich"), "text": rich_text}),
-    )
-    .await;
-    assert!(
-        matches!(set_res, ScreenTabOutcome::Ok { .. }),
-        "{set_res:?}"
+    ok_parts(
+        run_op(
+            &port,
+            &tab,
+            json!({"op": "set_value", "target": selector("#rich"), "text": rich_text}),
+        )
+        .await,
     );
     let after_rich = page_text(&port, &tab).await;
     assert!(after_rich.contains("keys:Enter,Tab"), "{after_rich}");
@@ -409,25 +400,22 @@ async fn b6_rich_editor_file_chooser_canvas_dpr_and_lit_shadow_dom() {
         "scale={scale}, pw={pw}, cw={cw}"
     );
     // Canvas sits at CSS (320..520, 10..110); click CSS (420, 60) via screenshot pixels (420 * scale, 60 * scale).
-    let click_canvas = send(
-        &port,
-        json!({
-            "op": "click",
-            "tabRef": tab,
-            "target": {
-                "kind": "point",
-                "point": {
-                    "x": (420.0 * scale).round() as i32,
-                    "y": (60.0 * scale).round() as i32,
-                    "coordinateSpace": "screenshot"
+    ok_parts(
+        run_op(
+            &port,
+            &tab,
+            json!({
+                "op": "click", "target": {
+                    "kind": "point",
+                    "point": {
+                        "x": (420.0 * scale).round() as i32,
+                        "y": (60.0 * scale).round() as i32,
+                        "coordinateSpace": "screenshot"
+                    }
                 }
-            }
-        }),
-    )
-    .await;
-    assert!(
-        matches!(click_canvas, ScreenTabOutcome::Ok { .. }),
-        "{click_canvas:?}"
+            }),
+        )
+        .await,
     );
     assert!(page_text(&port, &tab).await.contains("canvas:420,60"));
 
@@ -876,11 +864,11 @@ two</textarea><input id="mail" type="email" value="a@b.c"><label id="tag">Name <
 <input id="secret" type="password" value="old"><input id="turns" value="old" onfocus="this.type = 'password'">
 <input id="slips" value="old"><div id="nest" contenteditable>old <b contenteditable="false">x <i contenteditable>y</i></b></div><input id="moves" value="old" onfocus="plain.focus()"><input id="asks" value="old" onclick="confirm('Sure?')">
 <iframe srcdoc="<input id='inner' value='old' oninput='parent.out.textContent += ` inner=` + this.value'><script>addEventListener('beforeinput', () => inner.setSelectionRange(3, 3), true)</script>"></iframe>
-<input id="louds" value="old" oninput="this.value = 'OLD' + this.value.toUpperCase()">
+<div id="slides" contenteditable>old</div><input id="louds" value="old" oninput="this.value = 'OLD' + this.value.toUpperCase()">
 <script>
 // discipline-allow: test-fixed-sleep the page reverts within the 50 ms that the read-back waits
 const soon = (run) => setTimeout(run, 10);
-addEventListener('beforeinput', (e) => { if (e.target === slips) slips.setSelectionRange(3, 3); }, true);
+addEventListener('beforeinput', (e) => { if (e.target === slips) slips.setSelectionRange(3, 3); if (e.target === slides) getSelection().collapseToEnd(); }, true);
 document.addEventListener('input', (e) => out.textContent += ' ' + e.target.id + '=' + (e.target.value ?? e.target.innerText), true);</script>"#;
 
 /// replace says what became of the text: refused before the click, unknown when the page did not take it, and ok only
@@ -907,6 +895,8 @@ async fn replace_writes_the_whole_field_or_says_that_it_did_not() {
         ("#adds", "new", "lost_channel"),
         ("#wipes", "new", "lost_channel"),
         ("#slips", "new", "lost_channel"),
+        ("#slips", "", "lost_channel"),
+        ("#slides", "a\nb", "lost_channel"),
         ("#inner", "new", "lost_channel"),
         ("#louds", "new", "lost_channel"),
         ("#nest", "new", "field_mismatch"),
@@ -951,7 +941,8 @@ async fn replace_writes_the_whole_field_or_says_that_it_did_not() {
         assert!(text.contains(wrote), "{wrote}: {text}");
     }
     for untouched in [
-        "keeps=", "slips=", "inner=", "secret=", "turns=", "moves=", "asks=", "form=", "code=",
+        "keeps=", "slips=", "slides=", "inner=", "secret=", "turns=", "moves=", "asks=", "form=",
+        "code=",
     ] {
         assert!(!text.contains(untouched), "{untouched}: {text}");
     }
