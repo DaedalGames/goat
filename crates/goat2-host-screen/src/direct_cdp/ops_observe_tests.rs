@@ -218,8 +218,21 @@ async fn a_query_never_tells_whether_a_masked_value_holds_the_guess() {
             let found = page.query(json!({key: guess})).await;
             assert!(found.is_empty(), "{key} {guess}: {found:?}");
         }
-        let wait = json!({"op": "wait_for", "condition": {"text": guess}, "timeoutMs": 0});
-        assert_eq!(page.op(wait).await["reason"], "text_not_found", "{guess}");
+        // A wait ends alike for a right and a wrong guess, whatever else it asks for.
+        let broken = json!({"target": {"kind": "selector", "selector": "###"}});
+        for (mut condition, reason) in [
+            (json!({}), json!("text_not_found")),
+            (json!({"urlIncludes": "nomatch"}), Value::Null),
+            (json!({"loadState": "loading"}), Value::Null),
+            (broken, json!("invalid_selector")),
+        ] {
+            condition["text"] = json!(guess);
+            let wait = json!({"op": "wait_for", "condition": condition, "timeoutMs": 900});
+            let said = page.op(wait).await;
+            assert_eq!(said["reason"], reason, "{condition}");
+            let early = said["elapsedMs"].as_u64() < Some(600);
+            assert_eq!(early, reason == "invalid_selector", "{said}");
+        }
     }
     // What is delivered can be searched, in the page and in the closed root alike.
     let names = |found: Vec<Value>| -> Vec<String> {
@@ -523,7 +536,8 @@ async fn text_drawn_as_dots_is_never_read() {
 <select size=3><option class=d>zq7option</option><optgroup class=d label=g><option selected>zq7group</option></optgroup></select>
 <table><tr class=d><td>zq77kx<td>zq78kx</table><p class=d>a<span style="-webkit-text-security:none">Shown</span></p></main>
 <script>o.attachShadow({mode:"open"}).innerHTML="<p class=d style='-webkit-text-security:square'><slot></slot></p>";
-for (const h of [s, n]) h.attachShadow({mode:"closed"}).innerHTML="<b class=e><slot></slot></b><style>.e{-webkit-text-security:disc}</style>";
+const g = document.body.appendChild(document.createElement("iframe")).contentDocument, k = g.body.appendChild(g.createElement("x-s"));
+k.textContent = "zq7inner"; for (const h of [s, n, k]) h.attachShadow({mode:"closed"}).innerHTML="<b class=e><slot></slot></b><style>.e{-webkit-text-security:disc}</style>";
 c.attachShadow({mode:"closed"}).innerHTML="<p style='-webkit-text-security:circle'>zq79kx<button>zq70kx</button></p>";
 if (top !== self) { s.textContent = 'zq6framed'; n.textContent = 'zq7framed' } else { const f = document.createElement("iframe"); f.src = "http://localhost:" + location.port; f.height = 500; document.body.append(f) }</script>"#;
     let Some(page) = page(body).await else { return };

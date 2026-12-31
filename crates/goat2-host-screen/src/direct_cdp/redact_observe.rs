@@ -276,6 +276,8 @@ pub(crate) fn finalize_observation(
     let redactor = DynamicSecretRedactor::strict(secrets);
     let redactor = redactor.as_ref();
     let mut budget = limits.max_text_chars;
+    // Bounds the work. What is delivered is cut after the filters.
+    let mut options_left = 10 * MAX_OPTIONS_TEXT;
     let mut truncated = raw["textCut"] == true;
     let mut reasons: HashMap<String, usize> = HashMap::new();
     let mut add = |reason: &str, n: usize| {
@@ -480,12 +482,16 @@ pub(crate) fn finalize_observation(
             if let Some(options) = f.get("options").and_then(Value::as_array) {
                 let listed = options.iter().take(MAX_OPTIONS);
                 let labels = listed.clone().filter_map(|option| option["label"].as_str());
+                let size: usize = labels.clone().map(|label| label.len() + 10).sum();
+                let fits = size <= options_left;
+                options_left = if fits { options_left - size } else { 0 };
                 // Which labels of a list are hidden would tell what the secret is: "07" of the hours.
-                let hides = labels.clone().any(|label| {
-                    let cleaned = clean(label, redactor, false);
-                    // Cleaning also completes a bare address: https://example.com/.
-                    cleaned != label && cleaned.strip_suffix('/') != Some(label)
-                });
+                let hides = !fits
+                    || labels.clone().any(|label| {
+                        let cleaned = clean(label, redactor, false);
+                        // Cleaning also completes a bare address: https://example.com/.
+                        cleaned != label && cleaned.strip_suffix('/') != Some(label)
+                    });
                 let mut more = f.get("moreOptions").and_then(Value::as_u64).unwrap_or(0);
                 if hides {
                     more += options.len() as u64;
@@ -512,8 +518,6 @@ pub(crate) fn finalize_observation(
         }
         elements.push(v);
     }
-    // Bounds the work. What is delivered is cut after the filters.
-    fit_options(&mut elements, 10 * MAX_OPTIONS_TEXT);
     if let Some(redactor) = redactor {
         let _ =
             redact_cross_frame_fragments(&mut elements, &redactor.secret_values(), "[REDACTED]");

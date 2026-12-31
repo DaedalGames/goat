@@ -116,38 +116,31 @@ fn full_and_diff_snapshots_keep_their_text_with_one_shared_buffer() {
     assert_starts(&third, "no change since ");
 }
 
-#[test]
-fn a_field_that_gets_filled_or_cleared_shows_in_the_row_and_the_diff() {
-    let field = |kind: &str, filled: bool| json!([{"backendNodeId": 1, "role": "textbox", "name": "Email", "field": {"kind": kind, "filled": filled}}]);
-    let empty = page_text(&page(field("email", false)), None);
-    assert_eq!(text_of(&empty), "[1] textbox \"Email\"");
-    let filled = page_text(&page(field("email", true)), Some(&empty.snapshot));
-    assert_eq!(text_of(&filled), "~ [1] textbox [filled] \"Email\"");
-    let cleared = page_text(&page(field("email", false)), Some(&filled.snapshot));
-    assert_eq!(text_of(&cleared), "~ [1] textbox \"Email\"");
-}
-
 /// A change the row's text cannot show still names the row, so "no change" is only said when nothing changed.
 #[test]
-fn a_change_the_row_text_cannot_show_still_names_the_row() {
-    let heading = |level: u64| {
-        page(json!([{"backendNodeId": 1, "role": "heading", "name": "Plan", "level": level}]))
-    };
-    let first = page_text(&heading(2), None);
-    let second = page_text(&heading(3), Some(&first.snapshot));
-    assert_eq!(text_of(&second), "~ [1] heading \"Plan\"");
-}
-
-#[test]
-fn rows_that_only_moved_are_reported_as_an_order_change() {
-    let row =
+fn a_diff_names_every_row_that_changed() {
+    let field = |filled: bool| json!([{"backendNodeId": 1, "role": "textbox", "name": "Email", "field": {"kind": "email", "filled": filled}}]);
+    let heading = |level: u64| json!([{"backendNodeId": 1, "role": "heading", "name": "Plan", "level": level}]);
+    let task =
         |id: u64| json!({"backendNodeId": id, "role": "listitem", "name": format!("Task {id}")});
-    let tasks = |ids: [u64; 3]| page(json!(ids.map(row)));
-    let first = page_text(&tasks([1, 2, 3]), None);
-    let moved = page_text(&tasks([3, 1, 2]), Some(&first.snapshot));
-    assert_eq!(text_of(&moved), "(order changed)");
-    let same = page_text(&tasks([3, 1, 2]), Some(&moved.snapshot));
-    assert_starts(&same, "no change since ");
+    let tasks = |ids: [u64; 3]| json!(ids.map(task));
+    let same = "no change since ";
+    for (from, to, diff) in [
+        (
+            field(false),
+            field(true),
+            "~ [1] textbox [filled] \"Email\"",
+        ),
+        (field(true), field(false), "~ [1] textbox \"Email\""),
+        (heading(2), heading(3), "~ [1] heading \"Plan\""),
+        (tasks([1, 2, 3]), tasks([3, 1, 2]), "(order changed)"),
+        (tasks([3, 1, 2]), tasks([3, 1, 2]), same),
+    ] {
+        let first = page_text(&page(from), None);
+        let second = page_text(&page(to), Some(&first.snapshot));
+        assert_starts(&second, diff);
+        assert!(diff == same || text_of(&second) == diff, "{diff}");
+    }
 }
 
 #[test]
