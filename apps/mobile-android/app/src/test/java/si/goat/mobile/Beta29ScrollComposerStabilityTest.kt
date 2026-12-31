@@ -232,7 +232,7 @@ class Beta29ScrollComposerStabilityTest : Beta23BranchingHarness() {
     }
 
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    @Test fun longScreenshotHandlesFoldingCommandsAndResolvedApprovals() = listOf("during", "before", "approval", "replacement").forEach { scenario ->
+    @Test fun longScreenshotHandlesFoldingCommandsAndResolvedApprovals() = listOf("during", "before", "approval", "replacement", "sibling").forEach { scenario ->
         val early = scenario == "before"
         val detail = "output\n".repeat(60).trimEnd()
         val command = ThreadFeedActivity("test", 1, "r1", kind = ThreadFeedItemKind.COMMAND_EXECUTION,
@@ -252,15 +252,17 @@ class Beta29ScrollComposerStabilityTest : Beta23BranchingHarness() {
                     for (top in listOf(0, tile.height(), -tile.height())) {
                         expanded = !early && top == 0
                         if (scenario == "approval" && top != 0) client.thread.value = snapshot()
+                        if (scenario == "sibling" && top != 0) client.thread.value = client.thread.value!!.let { it.copy(pendingApprovals = it.pendingApprovals.drop(1)) }
                         tile.offsetTo(0, top)
                         frames(4)
                         var result: Rect? = null
                         target.callback.onScrollCaptureImageRequest(session, CancellationSignal(), tile) { result = it }
                         frames(6)
-                        val visible = !early && (scenario == "during" || top == 0)
+                        val visible = !early && (scenario == "during" || top == 0 || scenario == "sibling")
                         if (scenario == "replacement" && top != 0) assertEquals(bounds, captureTarget().scrollBounds)
+                        if (scenario == "sibling") assertEquals(bounds, captureTarget().scrollBounds)
                         assertEquals("$scenario tile at $top", if (visible) tile else Rect(), result)
-                        assertEquals(visible, has(detail))
+                        assertEquals(visible && scenario != "sibling", has(detail))
                     }
                 } finally {
                     target.callback.onScrollCaptureEnd {}
@@ -273,7 +275,10 @@ class Beta29ScrollComposerStabilityTest : Beta23BranchingHarness() {
             val next = PendingApproval("request-$expanded", ProviderRequestKind.COMMAND, detail = if (expanded) detail else detail.replaceFirst("output", "line"))
             key(next.requestId) { ThreadPendingApprovalCard(next, resolveApprovalPresentation(next), true, false, false, {}) }
         }, capture)
-        else if (scenario == "approval") screen(client, capture)
+        else if (scenario == "sibling") {
+            client.thread.value = running().copy(pendingApprovals = List(4) { PendingApproval("request-$it", ProviderRequestKind.COMMAND, detail = "Read $it") })
+            screen(client, capture)
+        } else if (scenario == "approval") screen(client, capture)
         else feed(LazyListState(), { listOf(ThreadFeedRow.WorkRow("work", command, expanded = expanded)) }, capture)
     }
 
