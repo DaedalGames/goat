@@ -167,6 +167,45 @@ const RELEASE_OBJECT = async (found: LiveSession, objectId: string | null): Prom
   await found.send("Runtime.releaseObject", { objectId }).catch(() => undefined);
 };
 
+/** `admit` says whether the call may still act once the page saw the focus. */
+interface OptionChoice { readonly value?: string; readonly label?: string; readonly values?: ReadonlyArray<string>; readonly index?: number; readonly frameId?: string; readonly admit?: () => boolean }
+type OptionStatus = "ok" | "field_mismatch" | "ambiguous_option" | "params_not_allowed" | "unknown_after_effect" | "devtools_open" | "unavailable" | null;
+
+/** Focuses the list, chooses, and reads the choice back. */
+async function chooseOption(found: LiveSession, backendNodeId: number, opts: OptionChoice): Promise<OptionStatus> {
+  const args = { key: randomBytes(8).toString("hex"), value: opts.value ?? null, label: opts.label ?? null, values: opts.values ?? null, index: opts.index ?? null };
+  let node: { readonly world: number; readonly objectId: string } | null = null;
+  let reached: "nothing" | "focus" | "choice" = "nothing";
+  try {
+    node = await resolveInOwnWorld(found, backendNodeId, opts.frameId);
+    if (node === null) return mapSessionError(found);
+    const { world, objectId } = node;
+    const step = async (phase: "focus" | "choose" | "kept"): Promise<unknown> => {
+      const reply = (await found.send("Runtime.callFunctionOn", {
+        executionContextId: world, functionDeclaration: SELECT_OPTION_SCRIPT, arguments: [{ value: { ...args, phase } }, { objectId }],
+        returnByValue: true, awaitPromise: true, userGesture: true,
+      })) as { readonly exceptionDetails?: unknown; readonly result?: { readonly value?: unknown } } | null;
+      return reply?.exceptionDetails === undefined ? reply?.result?.value : undefined;
+    };
+    reached = "focus";
+    const focused = await step("focus");
+    if (focused === "field_mismatch" || focused === "ambiguous_option") return focused;
+    if (focused === "not_found" || focused === "not_multiple") return "params_not_allowed";
+    // The page has seen the focus: from here on nothing may be reported as not sent.
+    if (focused !== "ok" || opts.admit?.() === false || (await step("choose")) !== "ok") return "unknown_after_effect";
+    reached = "choice";
+    const kept = await step("kept");
+    return kept === "ok" || kept === "gone" ? "ok" : "unknown_after_effect";
+  } catch (error) {
+    if (reached === "nothing") return mapSessionError(found);
+    // A menu that navigates takes the list away with the choice.
+    const left = reached === "choice" && !found.isDestroyed() && DOCUMENT_GONE.test(error instanceof Error ? error.message : String(error));
+    return left ? "ok" : "unknown_after_effect";
+  } finally {
+    await RELEASE_OBJECT(found, node?.objectId ?? null);
+  }
+}
+
 export interface DomFetchOk {
   readonly kind: "ok";
   readonly url: string;
@@ -251,45 +290,9 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
       try { return await setSpecializedInputViaCdp(found, backendNodeId, value); } catch { return mapSessionError(found); }
     },
 
-    /** Focuses the list, chooses, and reads the choice back. `admit` says whether the call may still act once the page saw the focus. */
-    async selectOption(
-      tabId: string,
-      backendNodeId: number,
-      opts: { readonly value?: string; readonly label?: string; readonly values?: ReadonlyArray<string>; readonly index?: number; readonly frameId?: string; readonly admit?: () => boolean },
-    ): Promise<"ok" | "field_mismatch" | "ambiguous_option" | "params_not_allowed" | "unknown_after_effect" | "devtools_open" | "unavailable" | null> {
+    async selectOption(tabId: string, backendNodeId: number, opts: OptionChoice): Promise<OptionStatus> {
       const found = await sessionFor(tabId, opts.frameId);
-      if (found === null || typeof found === "string") return found;
-      const args = { key: randomBytes(8).toString("hex"), value: opts.value ?? null, label: opts.label ?? null, values: opts.values ?? null, index: opts.index ?? null };
-      let node: { readonly world: number; readonly objectId: string } | null = null;
-      let reached: "nothing" | "focus" | "choice" = "nothing";
-      try {
-        node = await resolveInOwnWorld(found, backendNodeId, opts.frameId);
-        if (node === null) return mapSessionError(found);
-        const { world, objectId } = node;
-        const step = async (phase: "focus" | "choose" | "kept"): Promise<unknown> => {
-          const reply = (await found.send("Runtime.callFunctionOn", {
-            executionContextId: world, functionDeclaration: SELECT_OPTION_SCRIPT, arguments: [{ value: { ...args, phase } }, { objectId }],
-            returnByValue: true, awaitPromise: true, userGesture: true,
-          })) as { readonly exceptionDetails?: unknown; readonly result?: { readonly value?: unknown } } | null;
-          return reply?.exceptionDetails === undefined ? reply?.result?.value : undefined;
-        };
-        reached = "focus";
-        const focused = await step("focus");
-        if (focused === "field_mismatch" || focused === "ambiguous_option") return focused;
-        if (focused === "not_found" || focused === "not_multiple") return "params_not_allowed";
-        // The page has seen the focus: from here on nothing may be reported as not sent.
-        if (focused !== "ok" || opts.admit?.() === false || (await step("choose")) !== "ok") return "unknown_after_effect";
-        reached = "choice";
-        const kept = await step("kept");
-        return kept === "ok" || kept === "gone" ? "ok" : "unknown_after_effect";
-      } catch (error) {
-        if (reached === "nothing") return mapSessionError(found);
-        // A menu that navigates takes the list away with the choice.
-        const left = reached === "choice" && !found.isDestroyed() && DOCUMENT_GONE.test(error instanceof Error ? error.message : String(error));
-        return left ? "ok" : "unknown_after_effect";
-      } finally {
-        await RELEASE_OBJECT(found, node?.objectId ?? null);
-      }
+      return found === null || typeof found === "string" ? found : chooseOption(found, backendNodeId, opts);
     },
 
     async selectTextInNode(

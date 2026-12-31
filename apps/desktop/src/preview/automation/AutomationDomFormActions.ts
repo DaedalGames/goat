@@ -5,6 +5,7 @@ import {
   deadlineClock,
   relayDeadlinePassed,
   refusal,
+  type AgentTabRef,
   type AutomationPort,
   type AutomationRefusal,
 } from "./AutomationPort.ts";
@@ -41,6 +42,28 @@ async function classifyForValue(tabs: ActionContext["tabs"], tabId: string, back
   return unreadable ? "field_mismatch" : kind;
 }
 
+type ChoiceOptions = Parameters<AutomationPort["selectOption"]>[3];
+
+function isChoice({ value, label, values, index }: ChoiceOptions): boolean {
+  const validValues = values === undefined || (Array.isArray(values) && values.length >= 1 && values.length <= MAX_SELECT_VALUES && values.every((item) => typeof item === "string"));
+  const named = value !== undefined || label !== undefined || values !== undefined;
+  return validValues && (index === undefined ? named : !named && Number.isSafeInteger(index) && index >= 0);
+}
+
+/** Chooses until the page opens a dialog. What went out before it may still land once it is answered, but no step follows. */
+async function chooseUntilDialog(ctx: ActionContext, requestId: string, ref: AgentTabRef, backendNodeId: number, options: ChoiceOptions) {
+  const opening = ctx.tabs.waitForDialogOpen?.(ref.tabId);
+  let dialog = false;
+  const stopped = opening?.promise.then(() => { dialog = true; return "unknown_after_effect" as const; });
+  const admit = () => !dialog && !relayDeadlinePassed(requestId, options.deadlineAt) && !("kind" in ctx.live(ref)) && !ctx.collabGuards?.checkMutationAllowed(ref.tabId);
+  try {
+    const choosing = ctx.tabs.selectOption?.(ref.tabId, backendNodeId, { ...options, admit }) ?? Promise.resolve("unavailable" as const);
+    return await (stopped === undefined ? choosing : Promise.race([choosing, stopped]));
+  } finally {
+    opening?.cancel();
+  }
+}
+
 export function createDomFormActions(
   ctx: ActionContext,
 ): Pick<
@@ -51,19 +74,7 @@ export function createDomFormActions(
     async selectOption(requestId, ref, backendNodeId, options) {
       const checked = ctx.live(ref);
       if ("kind" in checked) return checked;
-      const validValues =
-        options.values === undefined ||
-        (Array.isArray(options.values) &&
-          options.values.length >= 1 &&
-          options.values.length <= MAX_SELECT_VALUES &&
-          options.values.every((item) => typeof item === "string"));
-      if (
-        !Number.isSafeInteger(backendNodeId) ||
-        backendNodeId <= 0 ||
-        !validValues ||
-        (options.index !== undefined && (!Number.isSafeInteger(options.index) || options.index < 0)) ||
-        (options.value === undefined && options.label === undefined && options.values === undefined) !== (options.index !== undefined)
-      ) {
+      if (!Number.isSafeInteger(backendNodeId) || backendNodeId <= 0 || !isChoice(options)) {
         return refusal("params_not_allowed", "select requires a valid element and value, label, 1..64 values, or an index alone.");
       }
       if (!ctx.tabs.selectOption) return refusal("unavailable", "select is not wired on this desktop build.");
@@ -79,14 +90,8 @@ export function createDomFormActions(
       if ("kind" in rechecked) return ctx.ledger().settle(requestId, rechecked);
       const blocked = ctx.collabGuards?.checkMutationAllowed(ref.tabId);
       if (blocked) return ctx.ledger().settle(requestId, blocked);
-      // A dialog the page opens ends the call. What went out before it may still land once it is answered, but no step follows.
-      const opening = ctx.tabs.waitForDialogOpen?.(ref.tabId);
-      let dialog = false;
-      const stopped = opening?.promise.then(() => { dialog = true; return "unknown_after_effect" as const; });
-      const admit = () => !dialog && !relayDeadlinePassed(requestId, options.deadlineAt) && !("kind" in ctx.live(ref)) && !ctx.collabGuards?.checkMutationAllowed(ref.tabId);
       try {
-        const choosing = ctx.tabs.selectOption(ref.tabId, backendNodeId, { ...options, admit });
-        const status = await (stopped === undefined ? choosing : Promise.race([choosing, stopped]));
+        const status = await chooseUntilDialog(ctx, requestId, ref, backendNodeId, options);
         if (status === "unknown_after_effect") {
           ctx.collabGuards?.latchUnknownEffect(ref.tabId, requestId, "selectOption", ctx.now());
           return ctx.ledger().settle(requestId, { kind: "unknown", requestId, ref, at: ctx.now(), reason: "lost_channel" });
@@ -97,8 +102,6 @@ export function createDomFormActions(
       } catch {
         ctx.collabGuards?.latchUnknownEffect(ref.tabId, requestId, "selectOption", ctx.now());
         return ctx.ledger().settle(requestId, { kind: "unknown", requestId, ref, at: ctx.now(), reason: "lost_channel" });
-      } finally {
-        opening?.cancel();
       }
     },
 

@@ -907,11 +907,12 @@ async fn a_left_click_passes_through_a_label_or_an_editor_and_a_right_one_does_n
     ] {
         let right = json!({"op": "click", "target": selector(id), "button": "right"});
         assert_eq!(refusal(run_op(&port, &tab, right).await), "occluded");
-        let checked = (id == "#ring").then_some(true);
-        let left = json!({"op": "click", "target": selector(id), "checked": checked});
-        ok_parts(run_op(&port, &tab, left).await);
+        ok_parts(run_op(&port, &tab, click_on(id)).await);
         assert!(read_until(&port, &tab, shows).await, "{id}");
     }
+    let clear = json!({"op": "click", "target": selector("#box"), "checked": false});
+    ok_parts(run_op(&port, &tab, clear).await);
+    assert!(read_until(&port, &tab, "box:false").await);
     port.shutdown().await;
 }
 
@@ -922,8 +923,7 @@ const LISTS: &str = r#"<!doctype html><p id="out">log:</p>
 <option value="s2">Same</option><option value="us">United States</option><option hidden>shy</option><option style="display:none">none</option></select>
 <select id="gone" style="display:none"><option>a</option><option>b</option></select><select id="veiled" style="visibility:hidden"><option>a</option><option>b</option></select>
 <select id="anew" onchange="const next = this.cloneNode(true); next.value = this.value; this.replaceWith(next)"><option>a</option><option>b</option></select>
-<select id="back" onchange="this.value = 'a'"><option>a</option><option>b</option></select>
-<select id="later" onchange="setTimeout(() => this.value = 'a')"><option>a</option><option>b</option></select>
+<select id="back" onchange="this.value = 'a'"><option>a</option><option>b</option></select><select id="later" onchange="requestAnimationFrame(() => this.value = 'a')"><option>a</option><option>b</option></select>
 <select id="speaks" onchange="for (const o of this.options) o.label = o.value + '!'"><option>a</option><option>b</option></select>
 <iframe srcdoc="<select id='torn' onfocus='frameElement.remove()'><option>a</option><option>b</option></select>"></iframe>
 <select id="shuts" onfocus="this.disabled = true"><option>a</option><option>b</option></select>
