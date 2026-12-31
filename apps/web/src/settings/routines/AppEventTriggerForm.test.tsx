@@ -78,10 +78,18 @@ describe("buildAppEventSchedule", () => {
     delete source.accountId;
     const edit = valueFor("discord", { connection: source, eventType: "message", coalesceWindowSeconds: 30 });
     expect(buildAppEventSchedule(edit, saved)).toEqual({ ok: true, schedule: { ...saved, coalesceWindowSeconds: 30 } });
+    const switched = valueFor("github");
+    expect(buildAppEventSchedule(switched, saved)).toEqual({ ok: false, errorKey: "chooseFilters" });
+    expect(buildAppEventSchedule({ ...switched, filterChoice: "keep" }, saved)).toMatchObject({ schedule: { filters: saved.filters } });
+    const removed = buildAppEventSchedule({ ...switched, filterChoice: "remove" }, saved);
+    expect(removed).toMatchObject({ ok: true, schedule: { provider: "github" } });
+    if (removed.ok) expect(removed.schedule).not.toHaveProperty("filters");
     for (const provider of ["sidecar", "connector"] as const) {
       const config = { channelIds: ["inbox"], keywords: ["review, please"] };
       const prior = { ...saved, provider, connectionId: provider + "-1", config };
       expect(buildAppEventSchedule(valueFor(provider, { config }), prior)).toMatchObject({ ok: true, schedule: { config } });
+      const appended = valueFor(provider, { config, listText: { keywords: "review, please\nship" } });
+      expect(buildAppEventSchedule(appended, prior)).toMatchObject({ schedule: { config: { keywords: ["review, please", "ship"] } } });
     }
   });
 
@@ -173,6 +181,20 @@ describe("AppEventTriggerForm", () => {
       />,
     ));
     expect(mount.querySelector("[data-app-event-connection]")?.textContent).toContain("Sign in required");
+  });
+
+  it("keeps a comma inside a saved keyword when another is added", async () => {
+    const source = connection("sidecar");
+    let draft = valueFor("sidecar", { connection: source, config: { keywords: ["review, please"] } });
+    await act(async () => root.render(<AppEventTriggerForm value={draft} catalog={[source]} locale="en"
+      copy={getRoutinesCopy("en")} onChange={(value) => { draft = value; }} />));
+    const field = mount.querySelector<HTMLTextAreaElement>('[data-app-event-list="keywords"]')!;
+    expect(field.value).toBe("review, please");
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, field.value + "\nship");
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(buildAppEventSchedule(draft)).toMatchObject({ schedule: { config: { keywords: ["review, please", "ship"] } } });
   });
 
   it("preserves raw comma and space editing and splits only while building", async () => {

@@ -2,6 +2,10 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { HostProvider } from "../../host/HostProvider.tsx";
+import { HostClient } from "../../host/client.ts";
+import { OfflineTransport } from "../../host/transport.ts";
+import { memoryStorage } from "../../host/outbox.ts";
 import { RoutineCreatePanel } from "../../settings/routines/RoutineCreatePanel.tsx";
 import { V1I18n } from "../../i18n.tsx";
 import { setWebLocaleForTest } from "../../i18n/index.ts";
@@ -213,6 +217,31 @@ describe("BotOverviewRoutines", () => {
     expect(updateRoutine).toHaveBeenCalledWith("r1", { title: "Review" });
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(switches(host)[0]?.getAttribute("aria-label")).toBe("Run Review on schedule");
+  });
+
+  it("restores a draft after the inspector remounts on reconnect and forgets it on cancel", async () => {
+    const client = new HostClient(new OfflineTransport(), { outbox: memoryStorage(), cache: null, demo: null });
+    const root = createRoot(document.body.appendChild(document.createElement("div")));
+    cleanup = () => { act(() => root.unmount()); client.close(); };
+    const store = fakeStore(singleRoutine());
+    const showCard = async (key: string) => act(async () => root.render(
+      <HostProvider value={{ client, now: NOW, desktop: false, build: null }}>
+        <V1I18n><BotOverviewRoutines key={key} store={store} RoutineEdit={RoutineCreatePanel} botThreadId={BOT} connection="open" now={NOW} onOpenRoutines={vi.fn()} /></V1I18n>
+      </HostProvider>,
+    ));
+    const input = () => document.querySelector<HTMLInputElement>('[role="dialog"] input[name="intervalMinutes"]');
+    await showCard("connected");
+    await act(async () => document.querySelector<HTMLButtonElement>('[aria-haspopup="dialog"]')!.click());
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input(), "45");
+      input()!.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await showCard("reconnected");
+    expect(input()?.value).toBe("45");
+    await act(async () => [...input()!.form!.querySelectorAll("button")].find((b) => b.textContent === "Cancel")!.click());
+    await showCard("remounted");
+    expect(input()).toBeNull();
+    expect(store.updateRoutine).not.toHaveBeenCalled();
   });
 
   it("sends the enable command from the switch and shows the host's answer", async () => {

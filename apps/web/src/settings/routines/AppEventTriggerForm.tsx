@@ -18,7 +18,7 @@ export type AppEventListKey =
   | "allowedSenders" | "channelIds" | "keywords" | "emoji" | "repositories" | "branches";
 
 export type AppEventScheduleError =
-  | "connectionRequired" | "sendersRequired" | "eventTypeRequired" | "coalesceInvalid";
+  | "connectionRequired" | "sendersRequired" | "eventTypeRequired" | "coalesceInvalid" | "chooseFilters";
 
 export interface AppEventTriggerValue {
   readonly provider: AppEventProvider;
@@ -27,6 +27,7 @@ export interface AppEventTriggerValue {
   readonly config: AppEventSourceConfig;
   /** Unmodified input text. Splitting happens only in buildAppEventSchedule. */
   readonly listText?: Readonly<Partial<Record<AppEventListKey, string>>>;
+  readonly filterChoice?: "keep" | "remove" | undefined;
   readonly coalesceWindowSeconds: number;
   readonly sameConversation: boolean;
 }
@@ -53,9 +54,11 @@ const LIST_KEYS: Readonly<Record<AppEventProvider, readonly AppEventListKey[]>> 
   github: ["repositories", "branches"],
 };
 
+const byLine = (items: readonly string[] | undefined) => items?.some((item) => item.includes(","));
+
 function normalizedList(value: AppEventTriggerValue, key: AppEventListKey): string[] {
   const raw = value.listText?.[key];
-  const parts = raw === undefined ? value.config[key] ?? [] : raw.split(",");
+  const parts = raw === undefined ? value.config[key] ?? [] : raw.split(byLine(value.config[key]) ? "\n" : ",");
   return parts.map((part) => part.trim()).filter((part) => part.length > 0);
 }
 
@@ -78,6 +81,7 @@ export function buildAppEventSchedule(
   ) return { ok: false, errorKey: "coalesceInvalid" };
 
   const sameSource = original?.provider === provider && original.connectionId === connection.connectionId;
+  if (original?.filters?.length && !sameSource && !value.filterChoice) return { ok: false, errorKey: "chooseFilters" };
   const config: AppEventSourceConfig = {};
   for (const key of LIST_KEYS[provider]) {
     const items = normalizedList(value, key);
@@ -108,7 +112,7 @@ export function buildAppEventSchedule(
       provider,
       connectionId: connection.connectionId.trim(),
       ...(accountId ? { accountId } : {}),
-      ...(original?.filters ? { filters: original.filters } : {}),
+      ...(original?.filters && (sameSource || value.filterChoice === "keep") ? { filters: original.filters } : {}),
       eventType,
       config,
       coalesceWindowSeconds: value.coalesceWindowSeconds,
@@ -145,6 +149,7 @@ const FORM_GRID: CSSProperties = {
 
 export interface AppEventTriggerFormProps {
   readonly value: AppEventTriggerValue;
+  readonly original?: RoutineAppEventSchedule | null;
   readonly onChange: (value: AppEventTriggerValue) => void;
   readonly catalog: readonly AppEventCatalogItem[];
   readonly locale: WebLocale;
@@ -153,7 +158,7 @@ export interface AppEventTriggerFormProps {
 }
 
 export function AppEventTriggerForm({
-  value, onChange, catalog, locale, copy, disabled = false,
+  value, original, onChange, catalog, locale, copy, disabled = false,
 }: AppEventTriggerFormProps) {
   const idPrefix = useId();
   const labels = copy.appEvent;
@@ -215,6 +220,7 @@ export function AppEventTriggerForm({
             value={value.connection?.connectionId ?? ""}
             onChange={(event) => onChange({
               ...value,
+              filterChoice: undefined,
               connection: connections.find((item) => item.connectionId === event.target.value) ?? null,
               eventType: "*",
             })}
@@ -255,23 +261,44 @@ export function AppEventTriggerForm({
         </div>
       </div>
 
+      {original?.filters?.length ? (
+        <div style={FIELD_STYLE}>
+          {original.filters.map((row, index) => (
+            <code key={index} style={{ ...text(12, INK), overflowWrap: "anywhere" }}>{row.path} {row.op} {JSON.stringify(row.value)}</code>
+          ))}
+          {value.connection && (original.provider !== value.provider || original.connectionId !== value.connection.connectionId) ? (
+            <label style={{ ...FIELD_STYLE, ...text(12, INK, 500) }}>
+              {labels.errors.chooseFilters}
+              <select className="goat2-select" style={SELECT_STYLE} value={value.filterChoice ?? ""}
+                onChange={(e) => onChange({ ...value, filterChoice: e.target.value === "keep" ? "keep" : "remove" })}>
+                <option disabled value="">—</option>
+                <option value="keep">{t("settings.routines.appEvent.keepFilters", undefined, locale)}</option>
+                <option value="remove">{t("settings.routines.appEvent.removeFilters", undefined, locale)}</option>
+              </select>
+            </label>
+          ) : <span style={text(12, MUTED)}>{t("settings.routines.webhook.retainedFilters", undefined, locale)}</span>}
+        </div>
+      ) : null}
+
       <div style={FORM_GRID}>
         {LIST_KEYS[value.provider].map((key) => {
-          const raw = value.listText?.[key] ?? (value.config[key] ?? []).join(", ");
+          const lines = byLine(value.config[key]);
+          const Field = lines ? "textarea" : "input";
+          const raw = value.listText?.[key] ?? (value.config[key] ?? []).join(lines ? "\n" : ", ");
           return (
             <div style={FIELD_STYLE} key={key}>
               <label htmlFor={`${idPrefix}-${key}`} style={text(12, INK, 500)}>{listLabels[key]}</label>
-              <input
+              <Field
                 id={`${idPrefix}-${key}`}
                 data-app-event-list={key}
-                style={INPUT_STYLE}
+                style={lines ? { ...INPUT_STYLE, minHeight: 76 } : INPUT_STYLE}
                 value={raw}
                 onChange={(event) => onChange({
                   ...value,
                   listText: { ...value.listText, [key]: event.target.value },
                 })}
               />
-              <div style={text(12, FAINT)}>{labels.listHint}</div>
+              <div style={text(12, FAINT)}>{t(lines ? "settings.routines.appEvent.lineHint" : "settings.routines.appEvent.listHint", undefined, locale)}</div>
             </div>
           );
         })}

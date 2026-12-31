@@ -57,6 +57,14 @@ The retained tests extend three suites for distinct UI entry points, trigger val
 At this revision Web UI testing also confirmed that interrupting the link disabled Save, reconnecting
 restored it with the draft intact and saving preserved the paused routine's original run.
 
+At `fc9c9857d81` the independent review found two remaining app-event cases. The editor now
+shows one item per line for lists containing literal commas. Switching a source with payload
+filters requires choosing whether to keep or remove the displayed filters. A real interrupted
+WebSocket connection also replaced the entire bot inspector. Its open task ID and non-secret
+form fields now survive in the owner's existing memory-only draft store, scoped by machine,
+bot thread and task. Cancel and save clear the draft. The credential field is component state only.
+A failing remount regression and filter tests now pass in the focused run (63 tests across three suites).
+
 ## Native follow-up
 
 At the same base, scheduled tasks already edit through

@@ -1,3 +1,4 @@
+import { useBotRoutineEdit } from "../../host/useBotRoutineEdit.ts";
 import { useLatestRef } from "../../lib/useLatest.ts";
 import { visibleInterval } from "../../lib/visibleInterval.ts";
 import { Suspense, useEffect, useId, useState } from "react";
@@ -261,7 +262,6 @@ export function BotOverviewRoutines({ store, machine = null, RoutineEdit, botThr
   const copy = useBotHomeCopy();
   const locale = useWebLocale();
   const webT = useWebT();
-  const [editing, setEditing] = useState<RoutineEntry | null>(null);
   const titleId = useId();
   const open = connection === "open";
   const { load, setLoad, confirmed, retry } = useBotRoutines(store, botThreadId, open, onRoutineCount);
@@ -275,7 +275,6 @@ export function BotOverviewRoutines({ store, machine = null, RoutineEdit, botThr
   const [boundStore, setBoundStore] = useState(store);
   if (boundStore !== store) {
     setBoundStore(store);
-    setEditing(null);
     setLoad({ kind: "loading" });
     setPending(new Set());
     setToggleErrors(new Map());
@@ -286,7 +285,6 @@ export function BotOverviewRoutines({ store, machine = null, RoutineEdit, botThr
   const [boundBot, setBoundBot] = useState(botThreadId);
   if (boundBot !== botThreadId) {
     setBoundBot(botThreadId);
-    setEditing(null);
     setToggleErrors(new Map());
     setShowAll(false);
     setShowDone(false);
@@ -322,6 +320,7 @@ export function BotOverviewRoutines({ store, machine = null, RoutineEdit, botThr
   };
 
   const routines = load.kind === "ready" ? botOwnedRoutines(load.routines, botThreadId) : [];
+  const { editing, editPlace, setEditing } = useBotRoutineEdit(machine, botThreadId, routines);
   const nowDate = now();
   const timeZone = load.kind === "ready" ? load.timeZone : null;
   // A row with a failed switch stays in view with its reason.
@@ -438,7 +437,7 @@ export function BotOverviewRoutines({ store, machine = null, RoutineEdit, botThr
     <section aria-labelledby={titleId} data-bot-routines="" className="bh-inspector-section">
       {editing && (
         <Suspense fallback={null}>
-          <RoutineEdit editing={editing} locale={locale} remoteMachine={machine} blocked={blocked}
+          <RoutineEdit key={editPlace} editPlace={editPlace} editing={editing} locale={locale} remoteMachine={machine} blocked={blocked}
             onUpdate={update} onCancel={() => setEditing(null)} onRetry={open && load.kind !== "loading" ? retry : undefined} />
         </Suspense>
       )}

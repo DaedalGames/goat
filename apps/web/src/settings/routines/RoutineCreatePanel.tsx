@@ -30,7 +30,7 @@ import { allowedNotificationPolicies, formatRoutineSchedule, getWeekdayLabels, r
   type RoutineScheduleType, type RoutinesMutationResult, type RoutinesStorePort,
 } from "./types.ts";
 import type { RoutinesController } from "./useRoutinesController.ts";
-import { draftComputer, initialRoutineForm, policyFor, routineChanges, routineTrigger, type RoutineFormComputer } from "./routineForm.ts";
+import { draftComputer, initialRoutineForm, policyFor, routineChanges, routineTrigger, type RoutineForm, type RoutineFormComputer } from "./routineForm.ts";
 import { Dialog, DialogHeader, DialogPopup, DialogTitle } from "../../components/ui/dialog.tsx";
 import "./routines.css";
 import { useImeSafeFormProps } from "../../ui-state/imeForm.ts";
@@ -71,6 +71,7 @@ interface RoutinePanelProps {
   readonly hostClient?: HostClient | null;
   readonly remoteMachine?: MachineRef | null;
   readonly blocked?: string | null;
+  readonly editPlace?: string | undefined;
   readonly onRetry?: (() => void) | undefined;
   readonly onCancel: () => void;
 }
@@ -134,7 +135,7 @@ function useRoutineOptions(
 }
 
 export function RoutineCreatePanel({ locale, copy = getRoutinesCopy(locale), bots: ownBots, initialBotThreadId = null, initialTemplate = null,
-  computers = [], hostClient: hostClientProp, remoteMachine, blocked, onRetry, onSubmit, onCancel, editing, onUpdate }: RoutineCreatePanelProps) {
+  computers = [], hostClient: hostClientProp, remoteMachine, blocked, editPlace, onRetry, onSubmit, onCancel, editing, onUpdate }: RoutineCreatePanelProps) {
   const contextHostClient = useOptionalHostClient();
   const hostClient = hostClientProp === undefined ? contextHostClient : hostClientProp;
   const imeForm = useImeSafeFormProps();
@@ -147,8 +148,10 @@ export function RoutineCreatePanel({ locale, copy = getRoutinesCopy(locale), bot
   const botId = `${idPrefix}-bot`;
   const computerFieldId = `${idPrefix}-computer`;
 
-  const [start] = useState(() => initialRoutineForm(computers, initialBotThreadId, initialTemplate, editing));
-  const form = useKeptForm(editing ? null : routineFormPlace(initialBotThreadId, initialTemplate?.id ?? null), start);
+  const [initial] = useState(() => initialRoutineForm(computers, initialBotThreadId, initialTemplate, editing));
+  const place = editing ? editPlace ?? null : routineFormPlace(initialBotThreadId, initialTemplate?.id ?? null);
+  const form = useKeptForm<RoutineForm & { base?: RoutineForm }>(place, editPlace ? { ...initial, base: initial } : initial);
+  const start = form.values.base ?? initial;
   const {
     botThreadId, title, prompt, scheduleType: keptScheduleType, intervalMinutes, timeOfDay, weekdays, webhookPreset, webhookHeader,
     webhookPrefix, webhookEncoding, webhookFilters, appEventValue, gateScript, gateTimeoutSeconds, notificationPolicy,
@@ -287,7 +290,7 @@ export function RoutineCreatePanel({ locale, copy = getRoutinesCopy(locale), bot
         };
         let result: RoutinesMutationResult<RoutineEntry>;
         if (editing) {
-          const patch = routineChanges(editing, fields, schedule);
+          const patch = routineChanges(start, fields, schedule);
           result = Object.keys(patch).length ? await onUpdate(editing.id, patch) : { ok: true };
         } else if (schedule) {
           result = await onSubmit({
@@ -618,6 +621,7 @@ export function RoutineCreatePanel({ locale, copy = getRoutinesCopy(locale), bot
             ) : null}
             <AppEventTriggerForm
               value={selectedEvent}
+              original={previousEvent}
               catalog={appEventCatalog}
               locale={locale}
               copy={copy}

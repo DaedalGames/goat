@@ -92,18 +92,18 @@ export function initialRoutineForm(
 }
 
 export function routineChanges(
-  original: RoutineEntry,
+  original: RoutineForm,
   fields: Required<Omit<UpdateRoutineInput, "schedule">>,
   schedule: RoutineSchedule | null,
 ): UpdateRoutineInput {
   const { title, prompt, boundThreadId, notificationPolicy, gateScript, gateTimeoutMs } = fields;
-  const timeoutChanged = gateScript ? gateTimeoutMs !== (original.gateTimeoutMs ?? 15_000) : !!original.gateScript;
+  const timeoutChanged = gateScript ? gateTimeoutMs !== Math.round(Number(original.gateTimeoutSeconds) * 1000) : !!original.gateScript;
   return {
     ...(title !== original.title ? { title } : {}),
     ...(prompt !== original.prompt ? { prompt } : {}),
-    ...(boundThreadId !== original.boundThreadId ? { boundThreadId } : {}),
+    ...(boundThreadId !== original.botThreadId ? { boundThreadId } : {}),
     ...(notificationPolicy !== original.notificationPolicy ? { notificationPolicy } : {}),
-    ...(gateScript !== (original.gateScript ?? null) ? { gateScript } : {}),
+    ...(gateScript !== (original.gateScript || null) ? { gateScript } : {}),
     ...(timeoutChanged ? { gateTimeoutMs } : {}),
     ...(schedule ? { schedule } : {}),
   };
