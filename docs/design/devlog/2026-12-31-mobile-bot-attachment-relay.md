@@ -57,6 +57,12 @@ preparation and before submission. It failed because attachments were offered af
 and before B reported its owner. `LiveGoatBotRouting.withConfirmedOwner` now holds the draft during
 that window. The paired-file regression checks both the queued owner and restored attachment availability.
 
+The first-connection check passed on `f35416162cb1`. Review also found that a second connection could
+reuse a standalone or ready status from an earlier socket. Android now records the receiving socket on
+each in-memory host status. A cached status can still support offline delivery, but a live pool route
+requires status from its own socket. The paired regression seeds the earlier standalone status before
+checking the handoff. Neither the wire format nor the persisted outbox schema changes.
+
 ## Verification
 
 - The Android routing regression failed on the original menu. On the candidate,

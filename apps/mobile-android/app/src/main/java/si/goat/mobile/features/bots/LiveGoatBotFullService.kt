@@ -120,11 +120,10 @@ internal class LiveGoatBotFullService(
 
     private fun resolveRoute(): BotTargetRoute {
         val route = LiveGoatBotFullSupport.resolveRoute(botId, rosterEnvironmentId, runtime)
-        val connected = route.transportEnvId?.let(runtime::isDirectlyConnected) == true
-        if (connected && route.hostStatus != null) {
-            lastPoolRoute = route.takeIf { it.isRemoteHub || route.hostStatus.poolOwner != null }
-        }
-        return LiveGoatBotRouting.withConfirmedOwner(route, lastPoolRoute, connected, runtime)
+        val socket = route.transportEnvId?.let { runtime.attachedSockets[it] }
+        val currentStatus = socket != null && route.hostStatus?.sourceSocketId == socket.socketId
+        if (currentStatus) lastPoolRoute = route.takeIf { it.isRemoteHub || it.hostStatus?.poolOwner != null }
+        return LiveGoatBotRouting.withConfirmedOwner(route, lastPoolRoute, socket != null, currentStatus, runtime)
     }
 
     private fun directProfile(route: BotTargetRoute): LiveBotProfile? {

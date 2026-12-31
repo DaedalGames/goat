@@ -119,24 +119,31 @@ internal object LiveGoatBotRouting {
     }
 
     fun withConfirmedOwner(
-        route: BotTargetRoute, lastPoolRoute: BotTargetRoute?, connected: Boolean, runtime: LiveGoatCoreClientRuntime,
+        route: BotTargetRoute,
+        lastPoolRoute: BotTargetRoute?,
+        connected: Boolean,
+        currentStatus: Boolean,
+        runtime: LiveGoatCoreClientRuntime,
     ): BotTargetRoute {
         val paired = route.transportEnvId ?: return route
-        if (route.isRemoteHub || route.expectedPoolOwner != null) return route
         val previous = lastPoolRoute?.takeIf { it.targetNodeId == route.targetNodeId }
         val local = route.hostStatus?.poolOwner
-        if (previous == null && local == null && route.hostStatus?.poolMain == null) return route
+        if (!route.isRemoteHub && previous == null && local == null && route.hostStatus?.poolMain == null) return route
 
-        // A paired computer can store a queued message while offline. After phone_hello its own status must confirm the owner.
+        // A cached status can identify an offline queue, but only this socket can confirm a live owner.
+        fun unavailable() = route.copy(transportEnvId = null, isRemoteHub = true, expectedPoolOwner = null)
+        if (currentStatus && (route.isRemoteHub || route.expectedPoolOwner != null)) return route
+        if (connected) return unavailable()
+        if (route.isRemoteHub) return route
         val source = previous?.transportEnvId ?: paired
         val status = runtime.frames.fleetState.hostStatus(source)
         val owner = status?.poolOwner
         val advertised = status?.poolMain?.nodeId
-        if (connected || owner == null || !owner.isReady || !runtime.frames.isLocalEnvironmentNode(paired, owner.nodeId) ||
+        if (owner == null || !owner.isReady || !runtime.frames.isLocalEnvironmentNode(paired, owner.nodeId) ||
             (advertised != null && advertised != owner.nodeId) || route.hostStatus?.poolMain != null ||
             (previous != null && previous.expectedPoolOwner != owner) || (local != null && local != owner)
         ) {
-            return route.copy(transportEnvId = null, isRemoteHub = true, expectedPoolOwner = null)
+            return unavailable()
         }
         return route.copy(expectedPoolOwner = owner)
     }

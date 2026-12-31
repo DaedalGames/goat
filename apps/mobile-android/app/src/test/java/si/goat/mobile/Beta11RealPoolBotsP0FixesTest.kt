@@ -895,6 +895,7 @@ class Beta11RealPoolBotsP0FixesTest {
             PenChannel.DEV, bridge, store, UnconfinedTestDispatcher(testScheduler), openAttachmentStream = app.contentResolver::openInputStream,
         )
         runCurrent()
+        client.runtime.frames.handleInboundFrame("hub-remote", "old-socket", """{"type":"host_status","contractsVersion":2}""")
         connectHost(bridge, "env-sec", "pen-env-sec-1")
         bridge.emitInboundFrame("env-sec", "pen-env-sec-1", hubStatus.toString())
         val svc = client.goatBotFull("goat", "hub-remote")
