@@ -172,7 +172,7 @@ waits for the owner.
   test failed before each of the two fixes.
 - PR 2, design audit P1 (Android, and iOS found with it): another bot's chat, opened above the one the dock opened while that one still
   waited, took the message. On Android the message now carries the key of the page the dock opened. On iOS the dock opens the bot without
-  naming it, and a page that names its bot leaves the message alone.
+  naming it, and a page that names a bot or a computer leaves the message alone. The first version of the iOS check missed the computer.
 - PR 2, design audit P1 (Android and iOS): a recipient picked before, without any words, counted as an empty box, so the message went to that
   bot. It now stays in the box beside the recipient, and the person sends it.
 - PR 2, review P2 (Android), open: a chat that is already on screen beside the dock, as on a tablet, does not take a new message by itself.
