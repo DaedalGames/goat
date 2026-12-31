@@ -24,7 +24,7 @@ fn is_not_yet_actionable(outcome: &Value) -> bool {
         )
 }
 
-fn text_param(request: &Map<String, Value>) -> Option<String> {
+pub(super) fn text_param(request: &Map<String, Value>) -> Option<String> {
     let text = request.get("text")?.as_str()?;
     (text.encode_utf16().count() <= MAX_TEXT_UNITS).then(|| text.to_owned())
 }
@@ -163,7 +163,7 @@ pub(super) async fn run_hover(
 
 /// Puts the caret into a target with a click that lands on it. Refused when something else holds the focus
 /// afterwards: the keys that follow would go there.
-async fn focus_by_click(
+pub(super) async fn focus_by_click(
     handle: &TabHandle,
     target: &Target,
     effect: &mut Effect,
@@ -199,13 +199,15 @@ pub(super) async fn run_type_text(
     let Some(text) = text_param(request) else {
         return refused("params_not_allowed");
     };
-    let target = match request.get("target") {
-        None => None,
-        Some(raw) => match parse_target(Some(raw)) {
-            Some(t) => Some(t),
-            None => return refused("params_not_allowed"),
-        },
+    let raw = request.get("target");
+    let target = raw.and_then(|raw| parse_target(Some(raw)));
+    let replace = request.get("replace").map_or(Some(false), Value::as_bool);
+    let (Some(replace), true) = (replace, target.is_some() == raw.is_some()) else {
+        return refused("params_not_allowed");
     };
+    if replace {
+        return super::replace_field(handle, target, &text, effect).await;
+    }
     let mut on = handle.clone();
     if let Some(target) = target {
         on = match focus_by_click(handle, &target, effect).await {
@@ -375,17 +377,23 @@ pub(super) async fn run_set_value(
     }
 }
 
-/// The element of a target, and the handle its scripts run on.
-async fn admitted_element(
+/// The element of a target with its id, and the handle its scripts run on. A dialog that opens meanwhile holds the page,
+/// and nothing was sent then.
+pub(super) async fn admitted_element(
     handle: &TabHandle,
     target: &Target,
-) -> Result<(TabHandle, Element), Value> {
-    let (on, id) = resolve_element(handle, target).await?;
+) -> Result<(TabHandle, u64, Element), Value> {
+    let finding = async { Ok(resolve_element(handle, target).await) };
+    let (on, id) = match race_with_dialog(handle, finding).await {
+        Ok(Some(found)) => found?,
+        Ok(None) => return Err(refused("dialog_open")),
+        Err(_) => return Err(refused("tab_closed")),
+    };
     if expired(&on) {
         return Err(refused("expired"));
     }
     let element = Element::admitted(&on, id)?;
-    Ok((on, element))
+    Ok((on, id, element))
 }
 
 /// The documents behind a handle: the page's, and that of the child frame it is scoped to.
@@ -423,7 +431,7 @@ pub(super) async fn run_select(handle: &TabHandle, request: &Map<String, Value>)
     if named == index.is_some() || index.is_some_and(|i| !i.is_u64()) {
         return refused("params_not_allowed");
     }
-    let (on, element) = match admitted_element(handle, &target).await {
+    let (on, _, element) = match admitted_element(handle, &target).await {
         Ok(found) => found,
         Err(o) => return o,
     };
@@ -509,7 +517,7 @@ pub(super) async fn run_select_text(handle: &TabHandle, request: &Map<String, Va
         "suffix": suffix,
         "selection": selection,
     });
-    let (on, element) = match admitted_element(handle, &target).await {
+    let (on, _, element) = match admitted_element(handle, &target).await {
         Ok(found) => found,
         Err(o) => return o,
     };

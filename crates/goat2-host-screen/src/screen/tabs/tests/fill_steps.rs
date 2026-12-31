@@ -1,60 +1,22 @@
 //! Sign-in fills through a cell: a login typed in two steps, and fields inside frames of another origin.
 
 use super::*;
-use crate::secrets::{
-    HeldStore, LedgerError, LedgerRequest, SecretRef, SecretRequestLedger, SecretRequests,
-    system_clock,
-};
-use goat2_contracts::{
-    RequestId, SecretRequest, SecretRequestAnswer, SecretRequestAnswerInput, SecretRequestKind,
-    SecretRequestStatus, ThreadId,
-};
+use crate::secrets::SecretRef;
 use std::sync::Mutex;
 
 const USER: &str = "canary-user";
 const PASSWORD: &str = "CANARY-STEP-PW-551";
 const PAGE: &str = "https://app.example/login";
 
-struct OneRequest(Mutex<SecretRequest>);
-
-#[async_trait::async_trait]
-impl SecretRequestLedger for OneRequest {
-    async fn load(
-        &self,
-        _thread_id: &ThreadId,
-        _request_id: &RequestId,
-    ) -> Result<Option<LedgerRequest>, LedgerError> {
-        Ok(Some(LedgerRequest {
-            request: self.0.lock().unwrap().clone(),
-            asker_active: true,
-        }))
-    }
-    async fn scope(&self, _thread_id: &ThreadId) -> Result<String, LedgerError> {
-        Ok("proj-1".into())
-    }
-    async fn record(
-        &self,
-        _thread_id: &ThreadId,
-        request: &SecretRequest,
-    ) -> Result<(), LedgerError> {
-        *self.0.lock().unwrap() = request.clone();
-        Ok(())
-    }
-}
-
-/// A login the person saved for `origin`.
-async fn saved_login(origin: &str) -> (tempfile::TempDir, Arc<SecretRequests>, SecretRef) {
-    saved_login_of(origin, USER).await
-}
-
-async fn saved_login_of(
+/// A login the person saved for this origin.
+async fn saved_login(
     origin: &str,
     username: &str,
 ) -> (tempfile::TempDir, Arc<SecretRequests>, SecretRef) {
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(HeldStore::open(dir.path()).unwrap());
     let (thread, id) = (ThreadId::new("t"), RequestId::from("req-login"));
-    let ledger = Arc::new(OneRequest(Mutex::new(SecretRequest {
+    let request = SecretRequest {
         request_id: id.clone(),
         kind: SecretRequestKind::Login,
         label: "cred".into(),
@@ -65,7 +27,10 @@ async fn saved_login_of(
         site_origin: Some(origin.into()),
         requested_by: thread.clone(),
         device: None,
-    })));
+    };
+    let ledger = Arc::new(MemLedger(Mutex::new(
+        [("req-login".into(), request)].into(),
+    )));
     let secrets = Arc::new(SecretRequests::new(store, ledger, None, system_clock()).unwrap());
     let answer = SecretRequestAnswer::SaveLogin {
         username: username.into(),
@@ -82,6 +47,13 @@ async fn saved_login_of(
         .unwrap();
     let secret_ref = secrets.saved_ref(&thread, &id).unwrap();
     (dir, secrets, secret_ref)
+}
+
+/// A supervisor whose person saved a login for origin, and the login's ref.
+async fn signed_in(relay: &Arc<TabRelay>, origin: &str) -> (tempfile::TempDir, Supervisor, String) {
+    let (dir, secrets, secret_ref) = saved_login(origin, USER).await;
+    let supervisor = supervisor(relay, None).with_secret_requests(Some(secrets));
+    (dir, supervisor, secret_ref.as_str().to_owned())
 }
 
 /// The fills a desktop received, as their wire form.
@@ -159,7 +131,6 @@ fn fill_error(answer: &Value) -> &Value {
 
 #[tokio::test]
 async fn a_login_typed_in_two_steps_needs_one_ref_and_never_a_third_fill() {
-    let (_dir, secrets, secret_ref) = saved_login("https://app.example").await;
     let relay = relay();
     let (_desktop, fills) = sign_in_page(
         &relay,
@@ -167,8 +138,7 @@ async fn a_login_typed_in_two_steps_needs_one_ref_and_never_a_third_fill() {
         child_frame("https://ads.example/"),
         json!({"filled": true, "delivery": "partial", "filledFields": ["username"]}),
     );
-    let s = supervisor(&relay, None).with_secret_requests(Some(secrets));
-    let r = secret_ref.as_str();
+    let (_dir, s, r) = signed_in(&relay, "https://app.example").await;
     let steps = format!("for (let i = 0; i < 3; i++) await attempt(() => t.fillLogin('{r}'));");
     let out = run(&s, "two-steps", PAGE, &steps).await;
     assert_eq!(out[0]["filled"], true, "{out}");
@@ -204,7 +174,6 @@ async fn a_partial_login_that_does_not_prove_the_password_was_left_out_spends_th
         json!({"filled": true, "delivery": "partial", "filledFields": ["password"]}),
         json!({"filled": true, "delivery": "uncertain", "filledFields": ["username"]}),
     ] {
-        let (_dir, secrets, secret_ref) = saved_login("https://app.example").await;
         let relay = relay();
         let (_desktop, fills) = sign_in_page(
             &relay,
@@ -212,8 +181,7 @@ async fn a_partial_login_that_does_not_prove_the_password_was_left_out_spends_th
             child_frame("https://ads.example/"),
             reply.clone(),
         );
-        let s = supervisor(&relay, None).with_secret_requests(Some(secrets));
-        let r = secret_ref.as_str();
+        let (_dir, s, r) = signed_in(&relay, "https://app.example").await;
         let steps = format!("for (let i = 0; i < 2; i++) await attempt(() => t.fillLogin('{r}'));");
         let out = run(&s, "unproven", PAGE, &steps).await;
         assert!(out[0].get("passwordRemaining").is_none(), "{reply}: {out}");
@@ -232,9 +200,7 @@ async fn a_field_in_a_frame_of_another_origin_takes_only_that_origins_login() {
         complete(),
     );
     // Saved for the page around the frame: refused, kept, and the answer names both sites.
-    let (_dir, secrets, secret_ref) = saved_login("https://app.example").await;
-    let s = supervisor(&relay, None).with_secret_requests(Some(secrets));
-    let r = secret_ref.as_str();
+    let (_dir, s, r) = signed_in(&relay, "https://app.example").await;
     let steps = format!(
         "await t.observe(); await attempt(() => t.fillLogin('{r}', 'Frame email')); await attempt(() => t.fillLogin('{r}', 'Page email'));"
     );
@@ -253,9 +219,7 @@ async fn a_field_in_a_frame_of_another_origin_takes_only_that_origins_login() {
     }
     fills.lock().unwrap().clear();
 
-    let (_dir, secrets, secret_ref) = saved_login("https://members.app.example").await;
-    let s = supervisor(&relay, None).with_secret_requests(Some(secrets));
-    let r = secret_ref.as_str();
+    let (_dir, s, r) = signed_in(&relay, "https://members.app.example").await;
     let steps = format!(
         "await t.observe(); await attempt(() => t.fillLogin('{r}', 'Page email')); await attempt(() => t.fillLogin('{r}', 'Frame email'));"
     );
@@ -273,11 +237,9 @@ async fn a_field_in_a_frame_of_another_origin_takes_only_that_origins_login() {
 
 #[tokio::test]
 async fn a_frame_without_an_address_belongs_to_the_page_around_it() {
-    let (_dir, secrets, secret_ref) = saved_login("https://app.example").await;
     let relay = relay();
     let (_desktop, fills) = sign_in_page(&relay, PAGE, child_frame("about:srcdoc"), complete());
-    let s = supervisor(&relay, None).with_secret_requests(Some(secrets));
-    let r = secret_ref.as_str();
+    let (_dir, s, r) = signed_in(&relay, "https://app.example").await;
     let steps =
         format!("await t.observe(); await attempt(() => t.fillLogin('{r}', 'Frame email'));");
     let out = run(&s, "srcdoc", PAGE, &steps).await;
@@ -318,7 +280,7 @@ async fn blocked_and_withheld_frames_and_blocked_pages_get_no_fill() {
         ),
     ];
     for (url, frame, site, code) in cases {
-        let (_dir, secrets, secret_ref) = saved_login(&format!("https://{site}")).await;
+        let (_dir, secrets, secret_ref) = saved_login(&format!("https://{site}"), USER).await;
         let relay = relay();
         let (_desktop, fills) = sign_in_page(&relay, url, frame, complete());
         let s = supervisor(&relay, None).with_secret_requests(Some(secrets.clone()));
@@ -339,7 +301,7 @@ async fn blocked_and_withheld_frames_and_blocked_pages_get_no_fill() {
 
 #[tokio::test]
 async fn a_username_the_browser_cannot_take_never_turns_a_first_step_into_a_password_fill() {
-    let (_dir, secrets, secret_ref) = saved_login_of("https://app.example", "bad\u{0}user").await;
+    let (_dir, secrets, secret_ref) = saved_login("https://app.example", "bad\u{0}user").await;
     let relay = relay();
     let (_desktop, fills) = sign_in_page(
         &relay,
@@ -404,11 +366,6 @@ mod on_a_real_browser {
         Some((data, port, supervisor))
     }
 
-    async fn received(server: &Server, what: &str) -> bool {
-        let wanted = format!("/got?{what}");
-        eventually(|| async { server.hits().iter().any(|(path, _)| *path == wanted) }).await
-    }
-
     #[tokio::test]
     async fn a_two_step_sign_in_finishes_with_one_saved_login() {
         let Some((_data, port, s)) = headless() else {
@@ -416,7 +373,7 @@ mod on_a_real_browser {
         };
         let server = site().await;
         let origin = server.url("");
-        let (_dir, secrets, secret_ref) = saved_login_of(&origin, "jun@example.test").await;
+        let (_dir, secrets, secret_ref) = saved_login(&origin, "jun@example.test").await;
         let s = s.with_secret_requests(Some(secrets));
         let r = secret_ref.as_str();
         let steps = format!(
@@ -445,7 +402,9 @@ mod on_a_real_browser {
             "{:?}",
             server.hits()
         );
-        assert!(received(&server, &format!("key={PASSWORD}")).await);
+        let key = format!("/got?key={PASSWORD}");
+        let received = || async { server.hits().iter().any(|(path, _)| *path == key) };
+        assert!(eventually(received).await);
         port.shutdown().await;
     }
 }

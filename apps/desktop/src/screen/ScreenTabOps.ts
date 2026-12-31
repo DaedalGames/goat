@@ -28,7 +28,7 @@ import {
 import { LEAPFROG_EFFECTING_OPS, LEAPFROG_READ_OPS, serveLeapfrogOp } from "./ScreenTabLeapfrog.ts";
 import { serveAnalyzeOp, serveNetworkOp, serveWsFramesOp } from "./ScreenTabInspect.ts";
 import { noteFieldWrite, refuseIfHumanEdited, type FieldNode } from "./ScreenTabHumanEdits.ts";
-import { serveSelectOp } from "./ScreenTabSharedOps.ts";
+import { serveSelectOp, serveTextOp, type WithInput } from "./ScreenTabSharedOps.ts";
 import { resolveVerifyNode, serveWaitForOp } from "./ScreenTabWait.ts";
 import { SCROLL_OFFSETS_READ_MS, SCROLL_SETTLE_MAX_MS, scrollOffsetsReader, waitForScrollToSettle, type ScrollFallbackPort } from "./ScreenTabScroll.ts";
 import {
@@ -71,7 +71,7 @@ export { serveOpenWithProfileOp } from "./ScreenTabLeapfrog.ts";
 
 export const EFFECTING_OPS: ReadonlySet<string> = new Set([
   "open", "close", "navigate", "history", "reload", "claim", "keep",
-  "click", "hover", "type_text", "press_key", "scroll",
+  "click", "hover", "type_text", "paste", "press_key", "scroll",
   "set_value",
   "drag",
   "select_text",
@@ -205,6 +205,11 @@ async function sendEffectStep(
   return failStep(state, answer.receipt.reason);
 }
 
+const typeInto = (lease: CdpLease, steps: StepState, id: string, text: string, inputKind: string) => dispatchRichTextSteps({
+  text, primaryId: id, stepId: (s) => stepRequestId(id, s),
+  translateEnter: inputKind === "rich_editor" || inputKind === "native_textarea", translateTab: inputKind === "rich_editor",
+  sendStep: (m, p, reqId) => sendEffectStep(lease, m, p, reqId, steps), receiptToOutcome });
+
 async function withLease(
   port: AutomationPort,
   tabRef: AgentTabRef,
@@ -263,6 +268,9 @@ async function focusTarget(port: AutomationPort, lease: CdpLease, tabRef: AgentT
   if (clicked.kind !== "ok") return clicked;
   return (await focusLost(port, tabRef, pt, node, needsField)) ?? clicked;
 }
+
+const leasedInput = (port: AutomationPort, tabRef: AgentTabRef, id: string, steps: StepState): WithInput => (work) => withLease(port, tabRef, (lease) =>
+  work({ click: (to, node) => focusTarget(port, lease, tabRef, to, id, steps, node), send: (m, p, reqId) => sendEffectStep(lease, m, p, reqId, steps) }));
 
 async function clickAt(
   lease: CdpLease,
@@ -447,10 +455,11 @@ export async function serveExtendedTabOp(input: {
       return attachVerification(outcome, classifyBrowserActionOutcome("hover", before, after));
     }
     case "type_text": {
+      if (request["replace"]) return serveTextOp("replace", { port, id, tabRef, request }, leasedInput(port, tabRef, id, newSteps()));
       const text = request["text"];
       if (typeof text !== "string") return refused("params_not_allowed");
       const rawTarget = request["target"];
-      const target = rawTarget === undefined ? undefined : parseTarget(rawTarget);
+      const target = parseTarget(rawTarget);
       if (rawTarget !== undefined && !target) return refused("params_not_allowed");
       const editTarget = target?.kind === "ref" ? target.elementRef : undefined;
       const edited = await refuseIfHumanEdited(port, tabRef, editTarget, id); if (edited) return edited;
@@ -468,12 +477,7 @@ export async function serveExtendedTabOp(input: {
           const clicked = await focusTarget(port, lease, tabRef, target, id, steps, verifyTarget);
           if (clicked.kind !== "ok") return clicked;
         }
-        return dispatchRichTextSteps({
-          text, primaryId: id, stepId: (s) => stepRequestId(id, s),
-          translateEnter: inputKind === "rich_editor" || inputKind === "native_textarea",
-          translateTab: inputKind === "rich_editor",
-          sendStep: (m, p, reqId) => sendEffectStep(lease, m, p, reqId, steps), receiptToOutcome,
-        });
+        return typeInto(lease, steps, id, text, inputKind);
       });
       return noteFieldWrite(port, tabRef, editTarget, null, await finalizeDialogGuardedInputOutcome({ port, tabRef, op: "type_text", outcome, hadDialogBefore, before, verifyOpts: verifyTargetOpts(verifyTarget, deadline, now) }));
     }
@@ -664,12 +668,7 @@ export async function serveExtendedTabOp(input: {
         const cleared = await tapEditingKey(sendKey, { key: "Backspace", command: "deleteBackward", id: text.length === 0 ? id : stepRequestId(id, "db"), releaseId: stepRequestId(id, "dbu") });
         if ("kind" in cleared) return cleared;
         if (text.length === 0) return receiptToOutcome(cleared.receipt);
-        return dispatchRichTextSteps({
-          text, primaryId: id, stepId: (s) => stepRequestId(id, s),
-          translateEnter: inputKind === "rich_editor" || inputKind === "native_textarea",
-          translateTab: inputKind === "rich_editor",
-          sendStep: (m, p, reqId) => sendEffectStep(lease, m, p, reqId, steps), receiptToOutcome,
-        });
+        return typeInto(lease, steps, id, text, inputKind);
       });
       return noteFieldWrite(port, tabRef, verifyTarget, text, await finalizeDialogGuardedInputOutcome({ port, tabRef, op: "set_value", outcome, hadDialogBefore, before, verifyOpts: verifyTargetOpts(verifyTarget, deadline, now) }));
     }
@@ -771,8 +770,8 @@ export async function serveExtendedTabOp(input: {
         }),
       );
     }
-    case "select":
-      return serveSelectOp({ port, id, tabRef, request, deadline, snapshotOf: (node, before) => ({ ...verifyTargetOpts(node, deadline, now), ...(before ? afterWitness(before) : {}) }) });
+    case "paste": return serveTextOp("paste", { port, id, tabRef, request }, leasedInput(port, tabRef, id, newSteps()));
+    case "select": return serveSelectOp({ port, id, tabRef, request, deadline, snapshotOf: (node, before) => ({ ...verifyTargetOpts(node, deadline, now), ...(before ? afterWitness(before) : {}) }) });
     case "upload": {
       const target = parseTarget(request["target"]);
       const files = request["files"];

@@ -46,6 +46,8 @@ export interface ObserveSources {
   }>;
 }
 
+/** One call of the page script that replaces or pastes text. Without a node it is about what has the keyboard. */
+export interface FieldStep { readonly op: "replace" | "paste"; readonly key: string; readonly phase: "looks" | "marks" | "paste" | "took"; readonly text: string; readonly html?: boolean; readonly frameId?: string }
 export interface AutomationTabSource {
   observeSources(runtimeTabId: string): Promise<ObserveSources | "devtools_open" | "unavailable" | null>;
   readCookies?(runtimeTabId: string): Promise<Cookies | null>;
@@ -83,6 +85,7 @@ export interface AutomationTabSource {
   classifyEditableInput?(runtimeTabId: string, backendNodeId?: number, frameId?: string): Promise<"specialized" | "rich_editor" | "native_textarea" | "native_input" | "field_mismatch" | "devtools_open" | "unavailable" | null>;
   setSpecializedInputValue?(runtimeTabId: string, backendNodeId: number, value: string, frameId?: string): Promise<"ok" | "not_specialized" | "field_mismatch" | "unknown_after_effect" | "devtools_open" | "unavailable" | null>;
   selectOption?(runtimeTabId: string, backendNodeId: number, opts: { readonly value?: string; readonly label?: string; readonly values?: ReadonlyArray<string>; readonly index?: number; readonly frameId?: string; readonly admit?: () => boolean }): Promise<"ok" | "field_mismatch" | "ambiguous_option" | "params_not_allowed" | "unknown_after_effect" | "devtools_open" | "unavailable" | null>;
+  fieldStep?(runtimeTabId: string, backendNodeId: number | undefined, step: FieldStep): Promise<string | null>;
   selectTextInNode?(runtimeTabId: string, backendNodeId: number, opts: { readonly text: string; readonly occurrence?: number; readonly prefix?: string; readonly suffix?: string; readonly selection?: "text" | "cursor_before" | "cursor_after"; readonly frameId?: string }): Promise<"ok" | "field_mismatch" | "params_not_allowed" | "devtools_open" | "unavailable" | null>;
   evaluateExpression?(runtimeTabId: string, expression: string, timeoutMs: number): Promise<{ readonly value: unknown; readonly readOnly?: true } | { readonly error: "evaluation_failed"; readonly syntaxError: boolean } | "devtools_open" | "unavailable" | "expired" | null>;
   fetchInTab?(runtimeTabId: string, url: string, opts: { readonly format?: "markdown" | "text"; readonly timeoutMs: number }): Promise<DomFetchOk | DomFetchError | "params_not_allowed" | "devtools_open" | "unavailable" | "expired" | null>;
@@ -96,7 +99,7 @@ export interface AutomationTabSource {
   scrollClearOfSticky?(runtimeTabId: string, backendNodeId: number, frameId?: string): Promise<boolean | "devtools_open" | "unavailable" | null>;
   fillSecretField?(runtimeTabId: string, backendNodeId: number | undefined, value: string, expectedOrigin: string, kind?: "secret" | "one_time_code", frameId?: string): Promise<"ok" | FillRefusal>;
   fillLoginFields?(runtimeTabId: string, backendNodeId: number | undefined, credentials: { readonly username?: string; readonly password?: string }, expectedOrigin: string, frameId?: string): Promise<DomFillOutcome | FillRefusal>;
-  fillCardFields?(runtimeTabId: string, backendNodeId: number | undefined, card: { readonly number?: string; readonly expMonth?: string; readonly expYear?: string; readonly cvc?: string; readonly name?: string }, expectedOrigin: string, frameId?: string): Promise<DomFillOutcome | FillRefusal>;
+  fillCardFields?(runtimeTabId: string, backendNodeId: number | undefined, card: { readonly number?: string; readonly expMonth?: string; readonly expYear?: string; readonly cvc?: string; readonly name?: string }, expectedOrigin: string, frameId?: string, mayType?: (gateway?: string) => Promise<boolean>): Promise<DomFillOutcome | FillRefusal>;
   listPopups?(openerTabId?: string): ReadonlyArray<ManagedPopupTabRecord>;
   guestPartition?(runtimeTabId: string): string | null;
   hasPartition?(partition: string): boolean;

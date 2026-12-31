@@ -1,6 +1,8 @@
-import { constants as fsConstants } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { constants as fsConstants, readFileSync } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import { SENSITIVE_FIELD_PAGE_SOURCE } from "@goat2/secret-redaction";
 import {
   deadlineClock,
   relayDeadlinePassed,
@@ -10,8 +12,126 @@ import {
   type AutomationRefusal,
 } from "./AutomationPort.ts";
 import type { ActionContext } from "./AutomationActions.ts";
+import type { LiveSession } from "./AutomationDomHelpers.ts";
+import type { FieldStep } from "./AutomationPortsContract.ts";
+import { isolatedWorld, readFrameTree, resolveInWorld, type FrameTree } from "./AutomationPortShared.ts";
 import type { FileUploadStatus } from "./FileChooserAndInputs.ts";
 import { checkUploadDirectory } from "./UploadDirectoryGuard.ts";
+
+const FIELD_WORLD_NAME = "goat2-field-writes";
+// The build puts the text of a page script in place of its read, so each read names its file in full.
+const FIELD_TARGET_SOURCE = readFileSync(new URL("../../../../../packages/browser-core/src/page-scripts/parts/field_target.js", import.meta.url), "utf8");
+const fieldScript = (source: string) => `function(args, node) {${SENSITIVE_FIELD_PAGE_SOURCE}
+  function isSecretField(el) { return goatSensitiveField(el) || goatMaskedByCss(el); }
+${FIELD_TARGET_SOURCE}
+  return (${source})(args, node);
+}`;
+const FIELD_SCRIPTS = {
+  replace: fieldScript(readFileSync(new URL("../../../../../packages/browser-core/src/page-scripts/replace_field.js", import.meta.url), "utf8")),
+  paste: fieldScript(readFileSync(new URL("../../../../../packages/browser-core/src/page-scripts/paste_virtual.js", import.meta.url), "utf8")),
+};
+const SELECT_OPTION_SCRIPT = readFileSync(new URL("../../../../../packages/browser-core/src/page-scripts/select_option_by_id.js", import.meta.url), "utf8");
+/** The document a call ran in is gone: the page went elsewhere. */
+const DOCUMENT_GONE = /context was destroyed|cannot find context|context with .*id not found|target navigated/i;
+
+export function mapSessionError(session: LiveSession): "devtools_open" | "unavailable" | null {
+  if (session.isDestroyed()) return null;
+  return session.isDevToolsOpened() ? "devtools_open" : "unavailable";
+}
+
+/** The node as an object of an isolated world of its own document: that of the frame, or of any frame the session holds. */
+async function resolveInOwnWorld(found: LiveSession, backendNodeId: number, frameId: string | undefined): Promise<{ readonly world: number; readonly objectId: string } | null> {
+  const send = (method: string, params: Record<string, unknown>) => found.send(method, params);
+  const idsOf = (tree: FrameTree | undefined): ReadonlyArray<string> =>
+    tree === undefined ? [] : [...(typeof tree.frame?.id === "string" ? [tree.frame.id] : []), ...(tree.childFrames ?? []).flatMap(idsOf)];
+  for (const id of frameId === undefined ? idsOf(await readFrameTree(send)) : [frameId]) {
+    const world = await isolatedWorld(send, id, FIELD_WORLD_NAME).catch(() => null);
+    // A node of another document cannot be resolved in this world.
+    const objectId = world === null ? null : await resolveInWorld(send, backendNodeId, world).catch(() => null);
+    if (world !== null && objectId !== null) return { world, objectId };
+  }
+  return null;
+}
+
+export const RELEASE_OBJECT = async (found: LiveSession, objectId: string | null): Promise<void> => {
+  if (!objectId) return;
+  await found.send("Runtime.releaseObject", { objectId }).catch(() => undefined);
+};
+
+/** `admit` says whether the call may still act once the page saw the focus. */
+interface OptionChoice { readonly value?: string; readonly label?: string; readonly values?: ReadonlyArray<string>; readonly index?: number; readonly frameId?: string; readonly admit?: () => boolean }
+type OptionStatus = "ok" | "field_mismatch" | "ambiguous_option" | "params_not_allowed" | "unknown_after_effect" | "devtools_open" | "unavailable" | null;
+
+/** One step of a script that writes to a field: what it answered, or undefined when it threw. */
+async function fieldStep(found: LiveSession, { world, objectId }: { readonly world: number; readonly objectId?: string }, script: string, args: Record<string, unknown>): Promise<unknown> {
+  const reply = (await found.send("Runtime.callFunctionOn", {
+    executionContextId: world, functionDeclaration: script, arguments: [{ value: args }, ...(objectId === undefined ? [] : [{ objectId }])],
+    returnByValue: true, awaitPromise: true, userGesture: true,
+  })) as { readonly exceptionDetails?: unknown; readonly result?: { readonly value?: unknown } } | null;
+  return reply?.exceptionDetails === undefined ? reply?.result?.value : undefined;
+}
+
+/** Focuses the list, chooses, and reads the choice back. */
+async function chooseOption(found: LiveSession, backendNodeId: number, opts: OptionChoice): Promise<OptionStatus> {
+  const args = { key: randomBytes(8).toString("hex"), value: opts.value ?? null, label: opts.label ?? null, values: opts.values ?? null, index: opts.index ?? null };
+  let node: { readonly world: number; readonly objectId: string } | null = null;
+  let reached: "nothing" | "focus" | "choice" = "nothing";
+  try {
+    node = await resolveInOwnWorld(found, backendNodeId, opts.frameId);
+    if (node === null) return mapSessionError(found);
+    const at = node;
+    const step = (phase: "focus" | "choose" | "kept") => fieldStep(found, at, SELECT_OPTION_SCRIPT, { ...args, phase });
+    reached = "focus";
+    const focused = await step("focus");
+    if (focused === "field_mismatch" || focused === "ambiguous_option") return focused;
+    if (focused === "not_found" || focused === "not_multiple") return "params_not_allowed";
+    // The page has seen the focus: from here on nothing may be reported as not sent.
+    if (focused !== "ok" || opts.admit?.() === false || (await step("choose")) !== "ok") return "unknown_after_effect";
+    reached = "choice";
+    const kept = await step("kept");
+    return kept === "ok" || kept === "gone" ? "ok" : "unknown_after_effect";
+  } catch (error) {
+    if (reached === "nothing") return mapSessionError(found);
+    // A menu that navigates takes the list away with the choice.
+    const left = reached === "choice" && !found.isDestroyed() && DOCUMENT_GONE.test(error instanceof Error ? error.message : String(error));
+    return left ? "ok" : "unknown_after_effect";
+  } finally {
+    await RELEASE_OBJECT(found, node?.objectId ?? null);
+  }
+}
+
+/** The world of the page itself, which reaches into its frames of the same site. */
+async function pageWorld(found: LiveSession): Promise<{ readonly world: number } | null> {
+  const send = (method: string, params: Record<string, unknown>) => found.send(method, params);
+  const top = (await readFrameTree(send))?.frame?.id;
+  const world = typeof top === "string" ? await isolatedWorld(send, top, FIELD_WORLD_NAME).catch(() => null) : null;
+  return world === null ? null : { world };
+}
+
+type SessionFor = (tabId: string, frameId?: string) => Promise<LiveSession | "devtools_open" | "unavailable" | null>;
+
+/** The writes that run a shared page script in a world of their own. */
+export function createFieldWrites(sessionFor: SessionFor) {
+  return {
+    async selectOption(tabId: string, backendNodeId: number, opts: OptionChoice): Promise<OptionStatus> {
+      const found = await sessionFor(tabId, opts.frameId);
+      return found === null || typeof found === "string" ? found : chooseOption(found, backendNodeId, opts);
+    },
+
+    async fieldStep(tabId: string, backendNodeId: number | undefined, { op, frameId, ...args }: FieldStep): Promise<string | null> {
+      const found = await sessionFor(tabId, frameId);
+      if (found === null || typeof found === "string") return found;
+      const node: { readonly world: number; readonly objectId?: string } | null = backendNodeId === undefined ? await pageWorld(found) : await resolveInOwnWorld(found, backendNodeId, frameId);
+      if (node === null) return null;
+      try {
+        const said = await fieldStep(found, node, FIELD_SCRIPTS[op], { ...args, focused: backendNodeId === undefined });
+        return typeof said === "string" ? said : null;
+      } finally {
+        await RELEASE_OBJECT(found, node.objectId ?? null);
+      }
+    },
+  };
+}
 
 const MAX_UPLOAD_FILES = 16;
 const MAX_UPLOAD_PATH_CHARS = 4_096;
@@ -64,11 +184,29 @@ async function chooseUntilDialog(ctx: ActionContext, requestId: string, ref: Age
   }
 }
 
+/** Runs one step of a field script until it answers or the page opens a dialog. */
+async function stepUntilDialog(ctx: ActionContext, ref: AgentTabRef, backendNodeId: number | undefined, step: FieldStep) {
+  const checked = ctx.live(ref);
+  const blocked = "kind" in checked ? checked : ctx.collabGuards?.checkMutationAllowed(ref.tabId);
+  let said: string | null = null;
+  if (!blocked && ctx.tabs.hasOpenDialog?.(ref.tabId) !== true) {
+    const opening = ctx.tabs.waitForDialogOpen?.(ref.tabId);
+    const running = (ctx.tabs.fieldStep?.(ref.tabId, backendNodeId, step) ?? Promise.resolve(null)).catch(() => null);
+    said = await (opening ? Promise.race([running, opening.promise.then(() => null)]) : running);
+    opening?.cancel();
+  }
+  // From the click on, a step without a clear answer leaves the field unknown until it is observed again.
+  if (step.phase !== "looks" && (said === null || !/^(?:ok|differs|handled|focus_mismatch|insert\n[^]*)$/.test(said))) {
+    ctx.collabGuards?.latchUnknownEffect(ref.tabId, step.key, step.op, ctx.now());
+  }
+  return blocked ?? { said };
+}
+
 export function createDomFormActions(
   ctx: ActionContext,
 ): Pick<
   AutomationPort,
-  "selectOption" | "selectText" | "uploadFiles" | "classifyEditableInput" | "setSpecializedInputValue"
+  "selectOption" | "fieldStep" | "selectText" | "uploadFiles" | "classifyEditableInput" | "setSpecializedInputValue"
 > {
   return {
     async selectOption(requestId, ref, backendNodeId, options) {
@@ -104,6 +242,8 @@ export function createDomFormActions(
         return ctx.ledger().settle(requestId, { kind: "unknown", requestId, ref, at: ctx.now(), reason: "lost_channel" });
       }
     },
+
+    fieldStep: (ref, backendNodeId, step) => stepUntilDialog(ctx, ref, backendNodeId, step),
 
     async selectText(requestId, ref, backendNodeId, options) {
       const checked = ctx.live(ref);

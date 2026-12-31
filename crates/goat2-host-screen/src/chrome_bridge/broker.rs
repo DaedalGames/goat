@@ -7,7 +7,7 @@
 //! `30s`/`90s` heartbeats with `60s` sleep-wake `15s` grace.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -20,8 +20,8 @@ use tokio::time::Instant;
 
 use super::auth::{
     AuthError, AuthResponseFrame, BridgeSecret, HelloFrame, PairKeyStore, ShimAuthPreamble,
-    VerifiedSession, begin_handshake, bridge_token_path, complete_handshake, generate_epoch,
-    parse_pre_auth_frame, validate_hello, write_fresh_bridge_secret,
+    VerifiedSession, begin_handshake, complete_handshake, generate_epoch, parse_pre_auth_frame,
+    validate_hello, write_fresh_bridge_secret,
 };
 use super::event_bus::{EventBus, ReconciledEvents};
 use super::framing::{
@@ -43,6 +43,8 @@ use grants::{
     fail_all_pending, is_cdp_read_method, remaining_budget_ms, send_auth_error,
     update_attached_tabs,
 };
+#[path = "broker_selfheal.rs"]
+mod selfheal;
 mod types;
 pub use types::{
     ChromeBridgeError, ChromeBridgeEvent, ChromeDetachReason, ConnectedProfileInfo,
@@ -60,6 +62,7 @@ struct ActiveSession {
     out_tx: mpsc::Sender<Vec<u8>>,
     pending: Arc<StdMutex<HashMap<String, PendingRpc>>>,
     attached_tabs: Arc<StdMutex<Vec<i64>>>,
+    documents: allowlist::TabDocuments,
     cancel_tx: watch::Sender<Option<&'static str>>,
 }
 
@@ -235,6 +238,7 @@ impl ChromeBridgeBrokerHandle {
         if let Some(effect) = effect.wire() {
             frame["effect"] = json!(effect);
         }
+        allowlist::name_document(&self.inner, profile_key, tab_id, &mut frame);
         if scripts_by_name {
             allowlist::name_script(&mut frame, method);
         }
@@ -345,7 +349,7 @@ impl ChromeBridgeBrokerHandle {
 /// Owned broker instance running the IPC accept loop in a background task.
 pub struct ChromeBridgeBroker {
     handle: ChromeBridgeBrokerHandle,
-    token_path: PathBuf,
+    token: selfheal::TokenKeeper,
     shutdown_tx: watch::Sender<bool>,
     accept_task: JoinHandle<()>,
 }
@@ -359,12 +363,12 @@ impl ChromeBridgeBroker {
     ) -> Result<Self, ChromeBridgeError> {
         let bridge_secret = write_fresh_bridge_secret(data_dir)
             .map_err(|e| ChromeBridgeError::Startup(e.to_string()))?;
-        let token_path = bridge_token_path(data_dir);
         let pair_store =
             PairKeyStore::load(data_dir).map_err(|e| ChromeBridgeError::Startup(e.to_string()))?;
         let mut listener = IpcListener::bind(data_dir)
             .map_err(|e: IpcError| ChromeBridgeError::Startup(e.to_string()))?;
         let endpoint_display = listener.endpoint_display();
+        let token = selfheal::TokenKeeper::start(data_dir, bridge_secret.clone());
         let inner = Arc::new(BrokerInner {
             epoch: generate_epoch(),
             host_version: host_version.into(),
@@ -417,7 +421,7 @@ impl ChromeBridgeBroker {
                 inner,
                 endpoint_display,
             },
-            token_path,
+            token,
             shutdown_tx,
             accept_task,
         })
@@ -438,7 +442,7 @@ impl ChromeBridgeBroker {
             }
         }
         let _ = self.accept_task.await;
-        let _ = std::fs::remove_file(&self.token_path);
+        self.token.stop_and_remove().await;
     }
 }
 
@@ -599,6 +603,7 @@ async fn run_authenticated_session(
         browser_family: verified.browser_family.clone(),
         chrome_version: verified.chrome_version.clone(),
         negotiated_capabilities: verified.negotiated_capabilities.clone(),
+        file_scheme_access: verified.file_scheme_access,
         attached_tabs: Vec::new(),
     };
 
@@ -606,6 +611,7 @@ async fn run_authenticated_session(
     let pending: Arc<StdMutex<HashMap<String, PendingRpc>>> =
         Arc::new(StdMutex::new(HashMap::new()));
     let attached_tabs: Arc<StdMutex<Vec<i64>>> = Arc::new(StdMutex::new(Vec::new()));
+    let documents = allowlist::TabDocuments::default();
     let (cancel_tx, mut cancel_rx) = watch::channel::<Option<&'static str>>(None);
 
     // Supersede any existing session for the same `instanceId` cleanly.
@@ -628,6 +634,7 @@ async fn run_authenticated_session(
                 out_tx: out_tx.clone(),
                 pending: pending.clone(),
                 attached_tabs: attached_tabs.clone(),
+                documents: documents.clone(),
                 cancel_tx,
             },
         );
@@ -722,6 +729,7 @@ async fn run_authenticated_session(
                                     &profile_key,
                                     &pending,
                                     &attached_tabs,
+                                    &documents,
                                     &out_tx,
                                     val,
                                 ).await;
@@ -796,6 +804,7 @@ async fn handle_inbound_message(
     profile_key: &str,
     pending: &Arc<StdMutex<HashMap<String, PendingRpc>>>,
     attached_tabs: &Arc<StdMutex<Vec<i64>>>,
+    documents: &allowlist::TabDocuments,
     out_tx: &mpsc::Sender<Vec<u8>>,
     msg: Value,
 ) {
@@ -867,7 +876,7 @@ async fn handle_inbound_message(
                 msg.get("tabId").and_then(Value::as_i64),
                 msg.get("method").and_then(Value::as_str),
             ) {
-                allowlist::follow_navigation(inner, profile_key, tab_id, &msg);
+                allowlist::follow_navigation(inner, documents, profile_key, tab_id, &msg);
                 if !allowlist::may_emit(inner, profile_key, tab_id, method) {
                     return;
                 }

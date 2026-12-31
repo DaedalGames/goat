@@ -5,6 +5,7 @@ import { BrowserLoginOfferBroker, type VaultLoginWriter } from "./BrowserLoginOf
 import { installBrowserLoginOffers } from "./loginOfferIpc.ts";
 import { loginFieldOf, mayHoldLogin } from "./loginFieldRules.ts";
 import type { DesktopPreviewLoginOfferEvent } from "./previewContracts.ts";
+import { createSensitiveClipboard } from "./sensitiveClipboard.ts";
 
 // Every copy the broker makes. The received bytes are zeroed at once.
 const copies: Buffer[] = [];
@@ -46,6 +47,8 @@ const setup = (vault: Partial<VaultLoginWriter> = {}, persistent = true) => {
     clock.advance(wait);
     fromGuest("preview:login-state", { request: last("probe").request, error: false, loading: false, fields: [], ...state });
     await flush();
+    // A page that looks signed in is asked once more.
+    if (Object.keys(state).length === 0) await page({ error: false }, 2_000);
   };
   const fire = (event: string, ...args: unknown[]) => (listeners.get(event) as (...all: unknown[]) => void)({}, ...args);
   return { broker, guest, last, events, asked, agents, logs, clock, submit, page, fire };
@@ -54,8 +57,13 @@ const setup = (vault: Partial<VaultLoginWriter> = {}, persistent = true) => {
 it("offers a login that worked without its password, saves it once and wipes it", async () => {
   const h = setup();
   h.submit();
-  await h.page({ fields: [PASSWORD] });
-  assert.deepEqual(h.events, []);
+  await h.page({ error: false });
+  h.fire("did-stop-loading");
+  await h.page({ error: false }, 300);
+  await h.page({ fields: [PASSWORD] }, 1_700);
+  await h.page({ error: false }, 2_000);
+  assert.deepEqual(h.events, [], "signed in, a form drawn late, then once more signed in");
+  await h.page({ fields: [PASSWORD] }, 2_000);
   await h.page({}, 2_000);
   const [offer] = h.broker.list();
   assert.deepEqual({ ...offer, offerId: "" }, { offerId: "", webContentsId: 9, origin: "https://example.com", username: "ann", update: false, state: "offered" });
@@ -67,7 +75,7 @@ it("offers a login that worked without its password, saves it once and wipes it"
 it("wipes every login that failed, was agent work, expired or came from the wrong place", async () => {
   const ends: Record<string, (h: ReturnType<typeof setup>) => unknown> = {
     "wrong password": (h) => h.page({ fields: [PASSWORD], error: true }),
-    "error without a form": async (h) => { await h.page({ error: true }); assert.equal(h.events.length, 0); h.broker.dispose(); },
+    "error without a form": async (h) => { for (const wait of [1_000, 2_000]) await h.page({ error: true }, wait); assert.equal(h.events.length, 0); h.broker.dispose(); },
     "network error": (h) => h.fire("did-fail-load", -105, "", "", true),
     "HTTP error": (h) => h.fire("did-navigate", "https://example.com/", 401),
     "agent input": (h) => h.broker.noteAgent(9),
@@ -137,10 +145,9 @@ it("takes one late sign-in of the page before, ignores old answers and survives 
   const { token } = h.last("arm");
   h.fire("dom-ready");
   h.submit({ token });
-  await h.page({ request: 0 });
+  for (const wait of [1_000, 2_000]) await h.page({ request: 0 }, wait);
   assert.equal(h.events.length, 0);
-  h.clock.advance(2_000);
-  await h.page({}, 0);
+  await h.page({}, 8_000);
   const { offerId } = h.broker.list()[0]!;
   assert.equal(await h.broker.respond(offerId, { action: "save", username: "ann", updateShownFor: null }), "failed");
   assert.deepEqual(h.logs, ["login offer offerId=" + offerId + " canonicalOrigin=https://example.com errorCode=save_failed"]);
@@ -155,13 +162,15 @@ it("answers the main window only, asks for Touch ID where the Mac has it, and st
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const install = (writer: VaultLoginWriter | null, over: object = {}) => {
     const handlers = new Map<string, (event: object, payload?: unknown) => unknown>();
+    const copied: string[] = [];
     const { ipcListeners, webContents } = makeListenedWebContents(9);
     const guest = Object.assign(webContents, { session: { isPersistent: () => true } });
     const main = { isDestroyed: () => false, getURL: () => "app", send: mock.fn() };
     let onTab: (tabId: string, state: object) => void = () => undefined;
     const manager = { mainWindowContents: () => main, subscribeStateChanges: (listener: typeof onTab) => { onTab = listener; }, isAgentControlledWebContents: () => false };
     installBrowserLoginOffers({
-      ipcMain: { handle: (channel: string, handler: never) => handlers.set(channel, handler) }, app: { once: () => undefined }, manager, writer, platform: "darwin",
+      ipcMain: { handle: (channel: string, handler: never) => handlers.set(channel, handler) }, app: { on: () => undefined }, manager, writer, platform: "darwin", createClipboardItem: (item: object) => item,
+      clipboard: { write: async ([item]: Array<Record<string, string>>) => { copied.push(item!["text/plain"]!); }, readText: async () => "", clear: () => undefined },
       trustedInvoke: () => true, isAppUrl: () => true, contentsOf: () => guest, log: () => undefined,
       touchId: { canPromptTouchID: () => true, promptTouchID: async () => { throw new Error("cancelled"); } }, ...over,
     } as never).attachGuest(9);
@@ -169,23 +178,30 @@ it("answers the main window only, asks for Touch ID where the Mac has it, and st
       const message = (channel: string, raw: object) => (ipcListeners.get(channel) as (event: object, raw: object) => void)({ senderFrame: guest.mainFrame }, raw);
       const { token } = calls(guest.send)[0]![1] as { token: string };
       message("preview:login-capture", { token, origin: "https://example.com", username: bytes("ann"), password: bytes("hunter2!"), usernameField: { type: "email" }, passwordField: PASSWORD });
-      t.mock.timers.tick(1_000);
-      message("preview:login-state", { request: (calls(guest.send).at(-1)![1] as { request: number }).request, error: false, loading: false, fields: [] });
+      for (const wait of [1_000, 2_000]) {
+        t.mock.timers.tick(wait);
+        message("preview:login-state", { request: (calls(guest.send).at(-1)![1] as { request: number }).request, error: false, loading: false, fields: [] });
+      }
       await flush();
       return calls(main.send).length;
     };
     const ask = (channel: string, payload: unknown, sender: object = main) => handlers.get("goat2:login-offer-" + channel)!({ sender }, payload);
-    return { guest, ask, signIn, onTab: (state: object) => onTab("tab", state) };
+    return { guest, ask, signIn, main, copied, onTab: (state: object) => onTab("tab", state) };
   };
   const writer: VaultLoginWriter = { available: () => true, onAvailabilityChange: () => () => undefined, check: async () => "new", save: async () => "created", unlock: async () => true };
   assert.equal(calls(install(null).guest.send).length, 0, "no writer, no page is armed");
   const dismiss = { offerId: "x", response: { action: "dismiss" } };
-  const { ask, signIn } = install(writer);
+  const { ask, signIn, main, copied, onTab } = install(writer);
   assert.throws(() => ask("respond", dismiss, {}), /refused/u);
   assert.throws(() => install(writer, { trustedInvoke: () => false }).ask("respond", dismiss), /refused/u);
   assert.throws(() => ask("unlock", " "), /refused/u);
   assert.deepEqual([await ask("unlock", "save a login"), await install(writer, { platform: "linux" }).ask("unlock", "save a login")], ["cancelled", "unlocked"]);
+  onTab({ webContentsId: 9, controller: "none" });
   assert.equal(await signIn(), 1);
+  const [offer] = await ask("list", undefined) as Array<{ offerId: string; tabId: string }>;
+  assert.deepEqual([offer!.tabId, (calls(main.send)[0]![1] as { offer: object }).offer], ["tab", offer]);
+  assert.deepEqual([await ask("copy-password", offer!.offerId, {}), await ask("copy-password", "x"), copied], [false, false, []]);
+  assert.deepEqual([await ask("copy-password", offer!.offerId), copied], [true, ["hunter2!"]]);
   assert.equal(await install(writer, { isAppUrl: () => false }).signIn(), 0);
   const driven = install(writer);
   driven.onTab({ webContentsId: 9, controller: "none", agentActive: true });
@@ -196,7 +212,7 @@ it("waits for a one-time code, gives up when the page leaves the site, and uses 
   const h = setup();
   h.submit({ password: bytes("") });
   h.submit({ username: bytes(""), usernameField: null });
-  await h.page({ fields: [CODE] });
+  for (const wait of [1_000, 2_000]) await h.page({ fields: [CODE] }, wait);
   h.fire("did-navigate", "https://example.com/done", 200);
   h.fire("did-stop-loading");
   assert.equal(h.events.length, 0);
@@ -212,7 +228,7 @@ it("waits for a one-time code, gives up when the page leaves the site, and uses 
   assert.ok(wiped());
   h.submit({ password: bytes("") });
   h.submit({ username: bytes("eve"), usernameField: { type: "text", label: "Card number or username" } });
-  for (const fields of [Array(101).fill({ type: "text" }), [null], "none"]) await h.page({ fields }, 8_000);
+  for (const fields of [Array(101).fill({ type: "text" }), [null], "none"].flatMap((bad) => [bad, bad])) await h.page({ fields }, 8_000);
   assert.deepEqual(h.events.filter(({ type }) => type === "offer").length, 2, "fields main cannot read hold the offer");
   await h.page({}, 8_000);
   assert.equal(h.broker.list()[0]!.username, "", "ann belongs to the step before");
@@ -223,7 +239,8 @@ it("waits for a one-time code, gives up when the page leaves the site, and uses 
   assert.equal(wiped(), false, "a code changes nothing");
   assert.equal(h.submit({ password: bytes("corrected") }), before);
   assert.ok(wiped(), "two passwords, and no way to tell which one worked");
-  h.submit();
+  h.submit({ password: bytes("") });
+  h.submit({ username: bytes(""), usernameField: null });
   h.submit({ username: bytes("bob"), password: bytes("") });
   await h.page({});
   h.submit({ username: bytes(""), usernameField: null });
@@ -236,7 +253,7 @@ it("waits for a one-time code, gives up when the page leaves the site, and uses 
 it("tells a login password from codes, PINs, card fields and search boxes", () => {
   const may = (hints: object) => mayHoldLogin(loginFieldOf(hints)!);
   const login = [PASSWORD, { name: "userPassword" }, { label: "비밀번호" }, { label: "パスワード" }, { name: "pwd", id: "login_pw" }, { autocomplete: "username", label: "Email" }, { label: "Shipping" }, { name: "password1", maxLength: 64 }, { id: "login", label: "Code utilisateur" }, { name: "userPw" }, { name: "memberPass" }];
-  const other = [..."otp1 otpcode userOTPField otc smsCode loginCode twoFactorCode verifyCode mpin pin1".split(" ").map((name) => ({ name })), ...["Enter the code", "6-digit code", "Enter the 6-digit code", "2FA code", "이체비밀번호"].map((label) => ({ label })), ...["code", "PINcode", "CVVcode", "txtCVVno"].map((id) => ({ id })), { label: "출금 비밀번호" }, { type: "password", maxLength: 4 }, { name: "otp_code" }, { id: "securityCode" }, { label: "간편 비밀번호 6자리" }, { label: "결제비밀번호" }, { label: "PIN" }, { label: "인증번호" }, { name: "cardNumber" },
+  const other = [..."otp1 otpcode userOTPField otc smsCode loginCode twoFactorCode verifyCode mpin pin1".split(" ").map((name) => ({ name })), ...["Enter the code", "6-digit code", "Enter the 6-digit code", "2FA code", "이체비밀번호", "Access code", "Enter\n the  code"].map((label) => ({ label })), ...["code", "PINcode", "CVVcode", "txtCVVno"].map((id) => ({ id })), { label: "출금 비밀번호" }, { type: "password", label: "Code *" }, { name: "authenticatorCode" }, { type: "password", maxLength: 4 }, { name: "otp_code" }, { id: "securityCode" }, { label: "간편 비밀번호 6자리" }, { label: "결제비밀번호" }, { label: "PIN" }, { label: "인증번호" }, { name: "cardNumber" },
     { autocomplete: "section-a cc-csc" }, { label: "주민등록번호" }, { type: "search" }, { label: "검색" }, { inputMode: "numeric", maxLength: 6 }];
   assert.deepEqual([login.filter((hints) => !may(hints)), other.filter(may)], [[], []]);
 });
@@ -260,4 +277,52 @@ it("unlocks only after the person confirmed, and saves what waited", async () =>
     await known.broker.unlock(async () => true);
   }
   assert.deepEqual(replaced, [false, false, true, true], "unlocking adds no consent");
+});
+
+it("empties the clipboard after 30 seconds only while it still holds the password", async () => {
+  const { port, clock } = makeTestPort();
+  let held = "";
+  const clipboard = { write: async ([item]: object[]) => { held = (item as Record<string, string>)["text/plain"]!; }, readText: async () => held, clear: () => { held = ""; } };
+  const sensitive = createSensitiveClipboard({ platform: "darwin", clipboard, createItem: (items: object) => items, setTimeout: port.setTimeout, clearTimeout: port.clearTimeout } as never);
+  for (const [later, left] of [["", ""], ["something else", "something else"]] as const) {
+    assert.ok(await sensitive.copy(Buffer.from("hunter2!")));
+    assert.equal(held, "hunter2!");
+    if (later) held = later;
+    clock.advance(30_000);
+    await flush();
+    assert.equal(held, left);
+  }
+  await sensitive.copy(Buffer.from("first"));
+  clock.advance(29_000);
+  await Promise.all([sensitive.copy(Buffer.from("second")), clock.advance(1_000)]);
+  await flush();
+  assert.equal(held, "second", "the timer of the first copy leaves the second");
+  await Promise.all([sensitive.copy(Buffer.from("third")), sensitive.clear()]);
+  assert.equal(held, "", "a quit clears a copy that is still being written");
+  clipboard.readText = async () => { throw new Error("busy"); };
+  await sensitive.copy(Buffer.from("fourth"));
+  await sensitive.clear();
+  assert.equal(held, "");
+  const { write } = clipboard;
+  clipboard.write = async () => { throw new Error("busy"); };
+  assert.equal(await sensitive.copy(Buffer.from("fifth")), false);
+  clipboard.readText = () => new Promise(() => undefined);
+  let land = () => {};
+  clipboard.write = (items) => { void write(items); return new Promise((resolve) => { land = resolve; }); };
+  const stuck = sensitive.copy(Buffer.from("sixth"));
+  await flush();
+  clock.advance(5_000);
+  assert.deepEqual([await stuck, held], [false, "sixth"]);
+  clock.advance(30_000);
+  await flush();
+  clock.advance(5_000);
+  await flush();
+  assert.equal(held, "", "a call that hangs does not hold back the clear");
+  clipboard.readText = async () => held;
+  clipboard.write = write;
+  await sensitive.copy(Buffer.from("seventh"));
+  held = "sixth";
+  land();
+  await flush();
+  assert.equal(held, "", "a write that lands after its clear is cleared at once");
 });
