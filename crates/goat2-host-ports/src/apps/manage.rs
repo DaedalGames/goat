@@ -5,7 +5,9 @@ use std::sync::Arc;
 use goat2_contracts::goat_app::{GoatAppManifest, GoatAppOrigin, GoatAppSource};
 use goat2_host_assets::app_bundle::{self, Unpacked, document::Bundle};
 use goat2_host_kit::primitives::now_ms;
-use goat2_host_store::apps::{AppFile, AppRecord, AppStoreError, bundle_id, storage_id};
+use goat2_host_store::apps::{
+    AppFile, AppRecord, AppStoreError, StoredFile, bundle_id, storage_id,
+};
 use serde_json::{Value, json};
 
 use super::requests::*;
@@ -60,7 +62,7 @@ impl Fetched {
 
 impl AppsHub {
     async fn fetch(self: &Arc<Self>, source: GoatAppSource) -> Result<Fetched, Box<SurfaceError>> {
-        let archive = self.source.archive(&source).await?;
+        let archive = self.parts.source.archive(&source).await?;
         self.blocking(move |_| {
             let app = app_bundle::unpack(&archive, &source.commit_sha).map_err(invalid)?;
             Fetched::new(source.into(), app)
@@ -160,10 +162,10 @@ impl AppsHub {
     }
 
     async fn end(&self, app_id: &str) {
-        if let Some(render) = &self.render {
+        if let Some(render) = &self.parts.render {
             render.end_app(app_id);
         }
-        self.sidecars.stop(app_id).await;
+        self.parts.sidecars.stop(app_id).await;
     }
 
     pub(super) async fn update(
@@ -277,7 +279,7 @@ impl AppsHub {
             let kept = kept.map_err(|_| store_refusal(AppStoreError::Database))?;
             let mut files = vec!["goat-app.json"];
             files.extend(app.files.keys().map(String::as_str));
-            Ok(json!({ "publish": {
+            let mut publish = json!({
                 "appId": app.app_id(),
                 "visibility": request.visibility,
                 "repoName": request.repo_name.as_deref().unwrap_or(app.app_id()),
@@ -286,7 +288,13 @@ impl AppsHub {
                 "commitMessage": format!("Publish {}", app.manifest.name),
                 "archiveUrl": format!("/api/apps/export/{}", app.app_id()),
                 "preparedAtMs": now_ms(),
-            } }))
+            });
+            if let Some(folder) = &request.folder {
+                let code = hub.code(&app)?;
+                app_bundle::write_folder(folder, &app.manifest_text, &code).map_err(invalid)?;
+                publish["folder"] = json!(folder);
+            }
+            Ok(json!({ "publish": publish }))
         })
         .await
     }
@@ -296,17 +304,21 @@ impl AppsHub {
     pub async fn export(self: &Arc<Self>, app_id: String) -> Result<Vec<u8>, Box<SurfaceError>> {
         self.blocking(move |hub| {
             let app = hub.store.get(&app_id).map_err(store_refusal)?;
-            let files = (app.files.iter())
-                .map(|(path, file)| {
-                    let bytes = hub.store.read_file(file)?;
-                    let path = path.clone();
-                    Ok(AppFile { path, bytes })
-                })
-                .collect::<Result<Vec<_>, AppStoreError>>()
-                .map_err(store_refusal)?;
+            let files = hub.code(&app)?;
             app_bundle::pack(&app.manifest_text, &files).map_err(|e| store_refusal(e.into()))
         })
         .await
+    }
+
+    /// The files of an app as they run here.
+    fn code(&self, app: &AppRecord) -> Result<Vec<AppFile>, Box<SurfaceError>> {
+        let read = |(path, file): (&String, &StoredFile)| {
+            let bytes = self.store.read_file(file)?;
+            let path = path.clone();
+            Ok(AppFile { path, bytes })
+        };
+        let files = app.files.iter().map(read);
+        files.collect::<Result<_, _>>().map_err(store_refusal)
     }
 
     /// One file of the bundle that runs.
@@ -340,4 +352,4 @@ fn check_pages(manifest: &GoatAppManifest, files: &Bundle) -> Result<(), AppStor
 
 #[cfg(test)]
 #[path = "manage_tests.rs"]
-mod tests;
+pub(super) mod tests;

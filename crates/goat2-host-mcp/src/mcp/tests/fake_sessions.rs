@@ -897,7 +897,7 @@ impl_fake_host! {
             }
             "review_findings.record" => "review_findings.record",
             "review_findings.export" => "review_findings.export",
-            listed if listed.starts_with("cloud.") || listed == "goat_apps.discover" => {
+            listed if listed.starts_with("cloud.") || listed.starts_with("goat_apps.") => {
                 entry(listed).and_then(|e| e["path"].as_str()).unwrap()
             }
             "computer_use.request" => "computer_use.request",

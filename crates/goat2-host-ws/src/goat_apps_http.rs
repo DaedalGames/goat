@@ -3,20 +3,27 @@
 //! - `GET /api/apps/files/{appId}/{path}`: one file of the bundle that runs
 //! - `GET /api/apps/export/{appId}`: the app's code as a zip, without anything a person kept in it
 //!
-//! Only the person's window has the UI token every route needs, so no agent gives an app a permission here.
+//! Only the person's window has the UI token these routes need, so no agent gives an app a permission here.
 //! The frames of apps use the artifact routes and their own short-lived handles instead.
+//!
+//! `POST /api/apps/webhooks/{appId}/{hookId}` is for the server of an app, which has no token but signs what it sends.
 
+use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use std::sync::Arc;
 
-use axum::Router;
 use axum::body::Body;
-use axum::extract::{Path, State};
+use axum::extract::{ConnectInfo, Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+use axum::{Extension, Router};
 use goat2_contracts::goat_app::goat_app_mime;
 use goat2_host_ports::apps::AppsHub;
-use serde_json::Value;
+use goat2_host_ports::apps::webhooks::{
+    MAX_WEBHOOK_BYTES, WebhookRefusal, WebhookRequest, WebhookTaken,
+};
+use serde_json::{Value, json};
 
 use crate::api::{ErrorCode, SurfaceError};
 use crate::http_common::{
@@ -27,6 +34,8 @@ use crate::http_guard::HttpGuard;
 
 /// A remix may carry a whole bundle as base64 text.
 const MAX_BODY_BYTES: usize = 48 * 1024 * 1024;
+/// The seconds after which a sender may try again when GOAT could not take its webhook.
+const TRY_AGAIN_SECS: u32 = 30;
 
 #[derive(Clone)]
 struct Routes {
@@ -54,6 +63,7 @@ pub fn router(apps: Option<Arc<AppsHub>>, ui_token: String, http_guard: HttpGuar
         .route("/api/apps/rpc/{op}", post(rpc).options(allow))
         .route("/api/apps/files/{app_id}/{*path}", get(file).options(allow))
         .route("/api/apps/export/{app_id}", get(export).options(allow))
+        .route("/api/apps/webhooks/{app_id}/{hook_id}", post(webhook))
         .with_state(Routes {
             apps,
             ui_token,
@@ -153,4 +163,59 @@ async fn export(
     check_bearer_auth(&routes, &headers)?;
     let zip = routes.apps.export(app_id).await;
     Ok(routes.bytes(&headers, "application/zip", zip))
+}
+
+async fn webhook(
+    State(routes): State<Routes>,
+    Path((app_id, hook_id)): Path<(String, String)>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
+    body: Body,
+) -> HttpAnswer {
+    let body = read_bounded(&routes, &headers, body, MAX_WEBHOOK_BYTES).await?;
+    let mut single = BTreeMap::new();
+    for name in headers.keys() {
+        let mut values = headers.get_all(name).iter();
+        if let (Some(value), None) = (values.next(), values.next())
+            && let Ok(value) = value.to_str()
+        {
+            single.insert(name.as_str().to_owned(), value.to_owned());
+        }
+    }
+    let request = WebhookRequest {
+        app_id,
+        hook_id,
+        headers: single,
+        body: body.to_vec(),
+        from: peer.map(|Extension(ConnectInfo(from))| from.ip()),
+    };
+    let (status, code, wait) = match routes.apps.webhook(request).await {
+        Ok(taken) => {
+            let repeated = taken == WebhookTaken::Before;
+            let answer = json!({ "ok": true, "repeated": repeated });
+            return Ok(ok_json(&routes, &headers, answer));
+        }
+        Err(WebhookRefusal::Unknown) => (StatusCode::NOT_FOUND, "unknown_webhook", None),
+        Err(WebhookRefusal::TooLarge) => (StatusCode::PAYLOAD_TOO_LARGE, "too_large", None),
+        Err(WebhookRefusal::Unproven(code)) => (StatusCode::UNAUTHORIZED, code, None),
+        Err(WebhookRefusal::TooOften(wait)) => {
+            (StatusCode::TOO_MANY_REQUESTS, "too_often", Some(wait))
+        }
+        Err(WebhookRefusal::Unavailable) => {
+            let wait = Some(TRY_AGAIN_SECS);
+            (StatusCode::SERVICE_UNAVAILABLE, "try_again", wait)
+        }
+    };
+    let mut refused = error_json(
+        &routes,
+        &headers,
+        status,
+        code,
+        "The webhook was not taken.",
+    );
+    if let Some(wait) = wait {
+        let wait = HeaderValue::from(wait);
+        refused.headers_mut().insert(header::RETRY_AFTER, wait);
+    }
+    Ok(refused)
 }

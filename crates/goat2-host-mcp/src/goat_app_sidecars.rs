@@ -1,13 +1,15 @@
-//! Programs of level 2 GOAT apps on [SharedMcpStdioPool]: it starts a program with the first call, gives it
-//! no secret and no `GOAT2_*` variable of the host, and ends it with its whole process group once nothing
-//! used it for the time its manifest names.
+//! Programs of level 2 GOAT apps on [SharedMcpStdioPool]: it starts a program with the first call, gives it the secrets
+//! its owner bound and no variable of the host but a few of the system, and ends it with its whole process group once
+//! nothing used it for the time its manifest names.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use goat2_host_ports::apps::secrets::Scrubs;
 use goat2_host_ports::apps::sidecar::{Sidecar, SidecarError, SidecarRunner, SidecarSpec, Unpack};
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, OwnedMutexGuard};
@@ -23,6 +25,8 @@ const PROTOCOL: &str = "2025-06-18";
 /// The program of one bundle. The pool's idle time is one for the whole pool, so every app has its own.
 struct Program {
     spec: SidecarSpec,
+    /// Takes the secrets of the program out of what it answers.
+    scrubs: Scrubs,
     pool: SharedMcpStdioPool,
     unpack: Unpack,
     start: Arc<Mutex<Start>>,
@@ -32,8 +36,8 @@ struct Program {
 /// One start at a time: a handshake belongs to the run of the program that made it.
 #[derive(Default)]
 struct Start {
-    /// How to start it, once its files are written.
-    launch: Option<StdioServerSpec>,
+    /// The folder of its files, once they are written.
+    cwd: Option<PathBuf>,
     /// The run that finished the handshake.
     greeted: Option<u64>,
 }
@@ -68,12 +72,12 @@ async fn request(
 }
 
 impl Program {
-    /// Writes the files and answers how to start the program. The write holds `start` itself: a caller that
-    /// goes away does not end it, and nobody else may touch the folder before it is done.
-    async fn launch(
+    /// Writes the files and answers their folder. The write holds `start` itself: a caller that goes away does
+    /// not end it, and nobody else may touch the folder before it is done.
+    async fn write_files(
         &self,
         start: OwnedMutexGuard<Start>,
-    ) -> Result<(OwnedMutexGuard<Start>, StdioServerSpec), SidecarError> {
+    ) -> Result<(OwnedMutexGuard<Start>, PathBuf), SidecarError> {
         let unpack = self.unpack.clone();
         let unpacked = tokio::task::spawn_blocking(move || {
             let cwd = unpack();
@@ -81,19 +85,27 @@ impl Program {
         });
         let stopped = |_| SidecarError::Unavailable("its files were not written".into());
         let (mut start, cwd) = unpacked.await.map_err(stopped)?;
-        let launch = StdioServerSpec {
-            server_name: self.spec.app_id.clone(),
-            command: self.spec.command.clone(),
-            args: self.spec.args.clone(),
-            cwd: cwd?,
-            env: Default::default(),
+        let cwd = cwd?;
+        start.cwd = Some(cwd.clone());
+        Ok((start, cwd))
+    }
+
+    fn launch(&self, cwd: PathBuf) -> StdioServerSpec {
+        let spec = &self.spec;
+        let env = spec.env.iter();
+        StdioServerSpec {
+            server_name: spec.app_id.clone(),
+            command: spec.command.clone(),
+            args: spec.args.clone(),
+            cwd,
+            env: env
+                .map(|(name, value)| (name.clone(), value.as_str().to_owned()))
+                .collect(),
             env_secret_refs: Default::default(),
             secret_spawn_context: None,
-            trust_partition: TrustPartition::new("goat-app", &self.spec.app_id, "none"),
+            trust_partition: TrustPartition::new("goat-app", &spec.app_id, "none"),
             inherit_minimal_env: true,
-        };
-        start.launch = Some(launch.clone());
-        Ok((start, launch))
+        }
     }
 
     /// The running program after its handshake, and which run of it that is. One that ended starts again.
@@ -102,11 +114,11 @@ impl Program {
         if self.stopped.load(Ordering::Acquire) {
             return Err(SidecarError::Unavailable("it was stopped".into()));
         }
-        let (mut start, launch) = match start.launch.clone() {
-            Some(launch) => (start, launch),
-            None => self.launch(start).await?,
+        let (mut start, cwd) = match start.cwd.clone() {
+            Some(cwd) => (start, cwd),
+            None => self.write_files(start).await?,
         };
-        let lease = self.pool.acquire(launch).await.map_err(failed)?;
+        let lease = (self.pool.acquire(self.launch(cwd)).await).map_err(failed)?;
         let run = lease.generation();
         if start.greeted != Some(run) {
             let hello = json!({
@@ -129,11 +141,8 @@ impl Program {
         self.pool.shutdown().await;
         drop(self.start.lock().await);
     }
-}
 
-#[async_trait]
-impl Sidecar for Program {
-    async fn call(&self, tool: &str, args: Value) -> Result<Value, SidecarError> {
+    async fn ask(&self, tool: &str, args: Value) -> Result<Value, SidecarError> {
         let (lease, run) = self.lease().await?;
         let answer = request(
             &lease,
@@ -151,6 +160,20 @@ impl Sidecar for Program {
 }
 
 #[async_trait]
+impl Sidecar for Program {
+    async fn call(&self, tool: &str, args: Value) -> Result<Value, SidecarError> {
+        match self.ask(tool, args).await {
+            Ok(result) => Ok(self.scrubs.json(result)),
+            Err(SidecarError::Refused(why)) => Err(SidecarError::Refused(self.scrubs.text(&why))),
+            Err(SidecarError::Unavailable(why)) => {
+                Err(SidecarError::Unavailable(self.scrubs.text(&why)))
+            }
+            Err(SidecarError::Timeout) => Err(SidecarError::Timeout),
+        }
+    }
+}
+
+#[async_trait]
 impl SidecarRunner for GoatAppSidecars {
     async fn open(
         &self,
@@ -159,7 +182,7 @@ impl SidecarRunner for GoatAppSidecars {
     ) -> Result<Arc<dyn Sidecar>, SidecarError> {
         let mut programs = self.programs.lock().await;
         let old = programs.get(&spec.app_id);
-        if let Some(same) = old.filter(|old| old.spec.bundle_id == spec.bundle_id) {
+        if let Some(same) = old.filter(|old| old.spec == spec) {
             return Ok(same.clone());
         }
         if let Some(old) = old {
@@ -173,6 +196,7 @@ impl SidecarRunner for GoatAppSidecars {
         };
         let program = Arc::new(Program {
             pool: SharedMcpStdioPool::new(config).map_err(failed)?,
+            scrubs: Scrubs::of(spec.env.values()),
             unpack,
             start: Arc::default(),
             stopped: AtomicBool::new(false),

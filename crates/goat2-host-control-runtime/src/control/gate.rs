@@ -16,6 +16,8 @@
 //!   modes require explicit single-call person approval, offer `Accept` /
 //!   `Decline` only (never `AcceptForSession`, and never silently covered by a prior
 //!   `settings.write` "Always allow"), and name `botId` in the `bot.update` approval prompt.
+//! - `goat_apps.manage`: like `bot.create`, with the scope `goat_apps.manage:<digest>` of the exact call. The prompt
+//!   says what the call changes, such as the address an app is connected to and the secret that goes there.
 //! - `machine.forget`: isolated single-target scope `machine.forget:<nodeId>` (`Accept` /
 //!   `Decline` only; never silently covered by a prior `settings.write` "Always allow" or by
 //!   forgetting a different machine). Always requires explicit human confirmation in every

@@ -1,6 +1,7 @@
-use goat2_contracts::goat_app::GoatAppCaller::{Bot, ExternalAcp, LocalAgent};
+use goat2_contracts::goat_app::GoatAppCaller::{Bot, ExternalAcp, LocalAgent, Person};
 use goat2_contracts::{RunId, ThreadKind};
 
+use super::super::manage::tests::*;
 use super::*;
 
 #[test]
@@ -63,4 +64,111 @@ fn an_agent_counts_as_whoever_started_its_thread() {
             assert_eq!(who(thread), expected, "{thread}");
         }
     }
+}
+
+/// The owner's bots reach an app like the owner's agents. An outside client sees and reaches it only after a person
+/// says so, whatever the manifest wishes, and until then it looks as if it were not installed.
+#[tokio::test]
+async fn an_app_is_there_only_for_the_callers_a_person_let_in() {
+    let r = rig(&[(SHA_1, web_app(), "")]);
+    r.install().await;
+    const TOOL: &str = "app.goat_canvas.read_layers";
+    for (who, open) in [
+        (Person, true),
+        (LocalAgent, true),
+        (Bot, true),
+        (ExternalAcp, false),
+    ] {
+        let seen = r.seen(who, "").await;
+        assert_eq!(seen.as_array().unwrap().len(), usize::from(open), "{who:?}");
+        let expected = if open {
+            "app_not_open"
+        } else {
+            "app_not_available"
+        };
+        assert_eq!(r.call(who, TOOL).await, Err(expected.into()), "{who:?}");
+    }
+    let bots_off = json!({"appId": "goat-canvas", "permissions": {"bots": false}});
+    r.rpc("set_permissions", bots_off).await.unwrap();
+    let missing = r.hub.dispatch(Bot, "app.nowhere.read_layers", json!({}));
+    let closed = r.hub.dispatch(Bot, TOOL, json!({}));
+    assert_eq!(missing.await.unwrap_err(), closed.await.unwrap_err());
+
+    for (grant, who, other) in [
+        ("externalAcp", ExternalAcp, Bot),
+        ("bots", Bot, ExternalAcp),
+    ] {
+        let set = |on| json!({"appId": "goat-canvas", "permissions": {grant: on}});
+        r.rpc("set_permissions", set(true)).await.unwrap();
+        assert_eq!(r.call(who, TOOL).await, Err("app_not_open".into()));
+        assert_eq!(r.seen(other, "canvas").await, json!([]), "{grant}");
+        r.rpc("set_permissions", set(false)).await.unwrap();
+    }
+    let network = json!({"appId": "goat-canvas", "permissions": {"network": true}});
+    assert_eq!(
+        r.rpc("set_permissions", network).await,
+        Err("invalid_app".into())
+    );
+
+    // The list stays short; one named tool brings its arguments.
+    let listed = r.seen(LocalAgent, "design canvas").await;
+    assert_eq!(listed[0]["slots"], json!(["tab"]));
+    assert_eq!(listed[0]["tools"][0]["path"], TOOL);
+    assert!(listed[0]["tools"][0].get("inputSchema").is_none());
+    let named = r.seen(LocalAgent, TOOL).await;
+    assert!(named[0]["tools"][0]["inputSchema"]["properties"]["frame"].is_object());
+    assert_eq!(r.seen(LocalAgent, "spreadsheet").await, json!([]));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_open_frame_that_never_answers_is_a_timeout() {
+    let r = rig(&[(SHA_1, web_app(), "")]);
+    r.install().await;
+    let shell = json!({"kind": "desktop", "origin": "goat2://app"});
+    let open = json!({"appId": "goat-canvas", "shell": shell});
+    let frame = r.rpc("open", open).await.unwrap();
+    assert_eq!(frame["tools"], true);
+    let poll = json!({"frameGeneration": frame["frameGeneration"]}).to_string();
+    let render = r.hub.parts.render.as_ref().unwrap();
+    let handle = frame["bridgeHandle"].as_str();
+    render.events(handle, poll.as_bytes()).await.unwrap();
+    let called = r.call(LocalAgent, "app.goat_canvas.read_layers").await;
+    assert_eq!(called, Err("app_tool_timeout".into()));
+}
+
+/// The program of an app starts only after a person allowed that exact bundle, and ends with every change.
+#[tokio::test]
+async fn a_program_runs_only_the_code_a_person_agreed_to() {
+    let mut wider = program_app();
+    wider["runtime"]["sidecar"]["args"] = json!(["server.js", "--all"]);
+    let r = rig(&[(SHA_1, program_app(), "v1"), (SHA_2, wider, "v2")]);
+    let app = r.install().await;
+    assert_eq!(app["notGranted"], json!(["sidecar"]));
+    const SUM: &str = "app.sheets.sum";
+    let needs_consent = Err("sidecar_consent_required".into());
+    assert_eq!(r.call(LocalAgent, SUM).await, needs_consent);
+
+    let consent =
+        |bundle: &Value| json!({"appId": "sheets", "sidecarConsent": true, "bundleId": bundle});
+    let blind = r.rpc("set_permissions", consent(&json!("other"))).await;
+    assert_eq!(blind, Err("invalid_app".into()));
+    assert!(r.programs().iter().all(|p| !p.starts_with("open")));
+    r.rpc("set_permissions", consent(&app["bundleId"]))
+        .await
+        .unwrap();
+    assert_eq!(r.call(LocalAgent, SUM).await, Ok(json!(["sum", "v1"])));
+
+    let update = json!({"appId": "sheets", "commitSha": SHA_2});
+    let updated = r.rpc("update_sha", update).await.unwrap();
+    assert_eq!(updated["app"]["sidecarConsentAccepted"], false);
+    assert!(r.programs().ends_with(&["stop sheets".into()]));
+    assert_eq!(r.call(LocalAgent, SUM).await, needs_consent);
+
+    r.rpc("uninstall", json!({"appId": "sheets"}))
+        .await
+        .unwrap();
+    assert_eq!(
+        r.call(LocalAgent, SUM).await,
+        Err("app_not_available".into())
+    );
 }

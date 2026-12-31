@@ -1,13 +1,18 @@
-//! The hub of GOAT apps: what a person does with them in a GOAT window ([AppsHub::rpc]) and what agents
-//! may call of them ([AppsHub::dispatch]). The registry and the files are in goat2-host-store, the frames
-//! in goat2-host-assets, the HTTP routes in goat2-host-ws and the runner of programs in goat2-host-mcp.
+//! The hub of GOAT apps: what a person does with them in a GOAT window ([AppsHub::rpc]), what the owner's agents do
+//! with them instead ([AppsHub::manage]), what agents may call of them ([AppsHub::dispatch]) and what their servers
+//! send ([AppsHub::webhook]). The registry and the files are in goat2-host-store, the frames in goat2-host-assets, the
+//! HTTP routes in goat2-host-ws, and what runs programs and calls servers in goat2-host-mcp.
 
+mod agents;
 mod configure;
 mod manage;
+pub mod remote;
 mod requests;
+pub mod secrets;
 pub mod sidecar;
 pub mod source;
 mod tools;
+pub mod webhooks;
 
 pub use tools::caller_of;
 
@@ -17,27 +22,44 @@ use std::sync::{Arc, LazyLock, Mutex, Weak};
 
 use goat2_contracts::goat_app::{GoatAppSlot, GoatAppWindowEvent};
 use goat2_host_assets::artifact_render::{ArtifactRenderService, ToolAnswer};
+use goat2_host_gateway::gateway::webhooks::WebhookRateLimits;
 use goat2_host_kit::primitives::now_ms;
 use goat2_host_store::apps::{AppRecord, AppStore, AppStoreError};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use tokio::sync::{RwLock, broadcast};
+use tokio::sync::{RwLock, Semaphore, broadcast};
 
 use crate::api::{ErrorCode, SurfaceError};
+use remote::RemoteMcp;
 use requests::*;
+use secrets::AppVault;
 use sidecar::SidecarRunner;
-use source::{AppSource, GitHub};
+use source::AppSource;
+use webhooks::AppWaker;
+
+/// Webhook requests that are checked at once. The rest waits.
+const WEBHOOK_CHECKS: usize = 4;
+
+/// The parts of the host that apps use.
+pub struct AppParts {
+    /// None while the artifact store is off: then no app opens a window.
+    pub render: Option<Arc<ArtifactRenderService>>,
+    pub sidecars: Arc<dyn SidecarRunner>,
+    pub servers: Arc<dyn RemoteMcp>,
+    pub source: Arc<dyn AppSource>,
+    pub vault: AppVault,
+    pub waker: Arc<dyn AppWaker>,
+}
 
 pub struct AppsHub {
     store: Arc<AppStore>,
-    /// None while the artifact store is off: then no app opens a window.
-    render: Option<Arc<ArtifactRenderService>>,
-    sidecars: Arc<dyn SidecarRunner>,
-    source: Arc<dyn AppSource>,
+    parts: AppParts,
     /// One lock per app. A person's change holds it alone. Opening a window or a program shares it from the
     /// look at the app to the moment a change would end what was opened.
     locks: Mutex<HashMap<String, Arc<RwLock<()>>>>,
     windows: broadcast::Sender<GoatAppWindowEvent>,
+    webhook_checks: Semaphore,
+    webhook_limits: WebhookRateLimits,
 }
 
 /// The hub of each data folder this process serves. The MCP host finds its own here, because the crates
@@ -74,37 +96,50 @@ fn read<T: DeserializeOwned>(body: Value) -> Result<T, Box<SurfaceError>> {
 }
 
 impl AppsHub {
-    pub fn new(
-        store: Arc<AppStore>,
-        render: Option<Arc<ArtifactRenderService>>,
-        sidecars: Arc<dyn SidecarRunner>,
-        source: Arc<dyn AppSource>,
-    ) -> Arc<Self> {
-        if let Some(render) = &render {
+    /// Needs a tokio runtime, in which it watches the Vault fence.
+    pub fn new(store: Arc<AppStore>, parts: AppParts) -> Arc<Self> {
+        if let Some(render) = &parts.render {
             render.set_apps(store.clone());
         }
-        Arc::new(Self {
+        let hub = Arc::new(Self {
             store,
-            render,
-            sidecars,
-            source,
+            parts,
             locks: Mutex::default(),
             windows: broadcast::Sender::new(64),
-        })
+            webhook_checks: Semaphore::new(WEBHOOK_CHECKS),
+            webhook_limits: WebhookRateLimits::default(),
+        });
+        hub.watch_fence();
+        hub
     }
 
-    /// The hub of a host on `data_dir`, with apps from GitHub. Without its store the host runs without apps.
-    pub fn start(
-        data_dir: &Path,
-        render: Option<Arc<ArtifactRenderService>>,
-        sidecars: Arc<dyn SidecarRunner>,
-    ) -> Option<Arc<Self>> {
+    /// The hub of a host on `data_dir`. Without its store the host runs without apps.
+    pub fn start(data_dir: &Path, parts: AppParts) -> Option<Arc<Self>> {
         let store = AppStore::open(data_dir, Arc::new(now_ms))
             .inspect_err(|error| tracing::warn!(%error, "GOAT apps are not available"))
             .ok()?;
-        let hub = Self::new(Arc::new(store), render, sidecars, Arc::new(GitHub));
+        let hub = Self::new(Arc::new(store), parts);
         hub.serve(data_dir);
         Some(hub)
+    }
+
+    /// Ends every program as soon as the Vault fence comes on, because one may hold a secret it was started with.
+    fn watch_fence(self: &Arc<Self>) {
+        let mut settings = self.parts.vault.settings.watch();
+        let hub = Arc::downgrade(self);
+        tokio::spawn(async move {
+            let mut was_on = settings.borrow_and_update().vault_fence_enabled;
+            while settings.changed().await.is_ok() {
+                let on = settings.borrow_and_update().vault_fence_enabled;
+                let Some(hub) = hub.upgrade() else {
+                    return;
+                };
+                if on && !was_on {
+                    hub.parts.sidecars.stop_all().await;
+                }
+                was_on = on;
+            }
+        });
     }
 
     /// Makes `self` the hub of `data_dir` for as long as somebody holds it.
@@ -121,7 +156,7 @@ impl AppsHub {
     /// Ends every program of the hub of `data_dir`, before the host itself ends.
     pub async fn stop(data_dir: &Path) {
         if let Some(hub) = Self::of(data_dir) {
-            hub.sidecars.stop_all().await;
+            hub.parts.sidecars.stop_all().await;
         }
     }
 
@@ -190,7 +225,7 @@ impl AppsHub {
                     app_id,
                     frame_generation,
                 } = read(body)?;
-                if let Some(render) = &self.render {
+                if let Some(render) = &self.parts.render {
                     render.close_app_frame(&app_id, frame_generation);
                 }
                 Ok(json!({ "ok": true }))
@@ -207,8 +242,8 @@ impl AppsHub {
                     }
                 };
                 let call_id = result.call_id;
-                let delivered =
-                    (self.render.as_ref()).is_some_and(|r| r.answer_app_tool(&call_id, answer));
+                let render = self.parts.render.as_ref();
+                let delivered = render.is_some_and(|r| r.answer_app_tool(&call_id, answer));
                 Ok(json!({ "callId": call_id, "delivered": delivered }))
             }
             _ => {
@@ -225,7 +260,7 @@ impl AppsHub {
             slot,
         } = request;
         let sidebar = slot == Some(GoatAppSlot::Sidebar);
-        let render = self.render.clone().ok_or_else(|| {
+        let render = self.parts.render.clone().ok_or_else(|| {
             let message = "Artifacts are turned off on this machine, and apps open the same way.";
             refusal(ErrorCode::Unavailable, "artifacts_disabled", message)
         })?;

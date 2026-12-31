@@ -346,6 +346,8 @@ pub(in super::super) const MCP_CATALOG_GROUPS: &[CatalogGroup] = &[
             "artifact.rename",
             "artifact.promote",
             "goat_apps.discover",
+            "goat_apps.list",
+            "goat_apps.manage",
             "media.generate_image",
             "media.edit_image",
             "media.generate_video",

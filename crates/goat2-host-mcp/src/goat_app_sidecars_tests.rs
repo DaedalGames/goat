@@ -1,14 +1,17 @@
+use goat2_contracts::SecretPlaintext;
+
 use super::*;
 
-/// Refuses calls before the end of the handshake, as servers of the Python SDK do.
+/// Refuses calls before the end of the handshake, as servers of the Python SDK do. It repeats the secret it got.
 const PROGRAM: &str = r#"ready=no
 while read -r line; do
   id=$(printf '%s' "$line" | sed 's/.*"id":"\([^"]*\)".*/\1/')
   case "$line" in
     *'"method":"initialize"'*) printf '{"jsonrpc":"2.0","id":"%s","result":{}}\n' "$id";;
     *'"method":"notifications/initialized"'*) ready=yes;;
+    *'"name":"fail"'*) printf '{"jsonrpc":"2.0","id":"%s","error":{"code":1,"message":"no %s"}}\n' "$id" "$API_KEY";;
     *) case "$line" in *'"name":"slow"'*) sleep 1;; esac
-       printf '{"jsonrpc":"2.0","id":"%s","result":{"pid":%s,"ready":"%s","leak":"%s"}}\n' "$id" "$$" "$ready" "$CARGO_MANIFEST_DIR";;
+       printf '{"jsonrpc":"2.0","id":"%s","result":{"pid":%s,"ready":"%s","leak":"%s","key":"%s","length":%s}}\n' "$id" "$$" "$ready" "$CARGO_MANIFEST_DIR" "$API_KEY" "${#API_KEY}";;
   esac
 done
 "#;
@@ -20,7 +23,8 @@ fn alive(pid: &Value) -> bool {
 }
 
 /// Started by the first call, shared by the next, gone after its idle time and started again by the call
-/// after that. Once it is stopped, what was opened before can start nothing.
+/// after that. It gets its secret, which no answer of it holds. Once it is stopped, what was opened before can start
+/// nothing.
 #[tokio::test]
 async fn a_program_starts_with_the_first_call_and_ends_when_nobody_uses_it() {
     let dir = tempfile::tempdir().unwrap();
@@ -31,15 +35,17 @@ async fn a_program_starts_with_the_first_call_and_ends_when_nobody_uses_it() {
     );
     let sidecars = GoatAppSidecars::default();
     let folder = dir.path().to_path_buf();
-    let spec = |bundle_id: &str| SidecarSpec {
+    let spec = |bundle_id: &str, key: &str| SidecarSpec {
         app_id: "sheets".into(),
         bundle_id: bundle_id.into(),
         command: "sh".into(),
         args: vec!["server.js".into()],
         idle_timeout: Duration::from_millis(300),
+        env: [("API_KEY".to_owned(), SecretPlaintext::new(key))].into(),
     };
     let unpack: Unpack = Arc::new(move || Ok(folder.clone()));
-    let one = sidecars.open(spec("one"), unpack.clone()).await.unwrap();
+    let opened = sidecars.open(spec("one", "canary-of-sheets"), unpack.clone());
+    let one = opened.await.unwrap();
     let call = |tool: &'static str| one.call(tool, json!({}));
 
     let (first, slow) = tokio::join!(call("sum"), call("slow"));
@@ -49,6 +55,12 @@ async fn a_program_starts_with_the_first_call_and_ends_when_nobody_uses_it() {
         (&first["ready"], &first["leak"]),
         (&json!("yes"), &json!(""))
     );
+    assert_eq!(
+        (&first["key"], &first["length"]),
+        (&json!("[REDACTED]"), &json!(16))
+    );
+    let failed = call("fail").await;
+    assert_eq!(failed, Err(SidecarError::Refused("no [REDACTED]".into())));
     let start = std::time::Instant::now();
     while alive(&first["pid"]) {
         assert!(start.elapsed() < Duration::from_secs(20), "it still runs");
@@ -57,18 +69,25 @@ async fn a_program_starts_with_the_first_call_and_ends_when_nobody_uses_it() {
 
     let again = call("sum").await.unwrap();
     assert_ne!(first["pid"], again["pid"]);
-    let two = sidecars.open(spec("two"), unpack).await.unwrap();
-    assert!(
-        !alive(&again["pid"]),
-        "another bundle ends the program before it"
-    );
-    let other = two.call("sum", json!({})).await.unwrap();
+    let mut before = again;
+    let mut last = one.clone();
+    for next in [
+        spec("two", "canary-of-sheets"),
+        spec("two", "canary-after-it"),
+    ] {
+        last = sidecars.open(next, unpack.clone()).await.unwrap();
+        assert!(
+            !alive(&before["pid"]),
+            "another bundle or secret ends the program before it"
+        );
+        before = last.call("sum", json!({})).await.unwrap();
+    }
     sidecars.stop("sheets").await;
     assert!(
-        !alive(&other["pid"]),
+        !alive(&before["pid"]),
         "stop returns once the program is gone"
     );
-    let stopped = two.call("sum", json!({})).await;
+    let stopped = last.call("sum", json!({})).await;
     assert!(
         matches!(stopped, Err(SidecarError::Unavailable(_))),
         "{stopped:?}"

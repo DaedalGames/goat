@@ -670,6 +670,8 @@ fn registry_schema_fields_match_structs() {
             "artifact.read" => fields::<artifacts::ArtifactReadArgs>(e),
             "artifact.list" => fields::<artifacts::ArtifactListArgs>(e),
             "goat_apps.discover" => fields::<goat_apps::DiscoverArgs>(e),
+            "goat_apps.list" => fields_of::<goat_apps::ListArgs>(e, json!({"appId": "canvas"})),
+            "goat_apps.manage" => fields::<goat_apps::ManageArgs>(e),
             "artifact.delete" => fields::<artifacts::ArtifactDeleteArgs>(e),
             "artifact.rename" => fields::<artifacts::ArtifactRenameArgs>(e),
             "artifact.promote" => fields::<artifacts::ArtifactPromoteArgs>(e),

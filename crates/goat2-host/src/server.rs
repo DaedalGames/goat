@@ -677,11 +677,7 @@ async fn start_inner(
         },
     ));
 
-    let apps = goat2_host_ports::apps::AppsHub::start(
-        &host.options().data_dir,
-        crate::api::WsHost::artifact_render(&host),
-        Arc::new(goat2_host_mcp::goat_app_sidecars::GoatAppSidecars::default()),
-    );
+    let apps = goat2_host_mcp_dispatch::goat_apps::start(&host);
     let lifecycle = crate::lifecycle::Lifecycle::new(snapshots.clone(), cfg.owner);
     let health = json!({
         "ok": true,

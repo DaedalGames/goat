@@ -3,7 +3,8 @@
 use base64::Engine as _;
 use goat2_contracts::ArtifactRenderShell;
 use goat2_contracts::goat_app::{
-    GoatAppNetwork, GoatAppRemoteMcp, GoatAppSlot, GoatAppSource, GoatAppWebhookTarget,
+    GoatAppBridge, GoatAppNetwork, GoatAppRemoteMcp, GoatAppSlot, GoatAppSource,
+    GoatAppWebhookTarget,
 };
 use goat2_host_store::apps::{AppRecord, AppStoreError, PinSlot, Remix};
 use serde::{Deserialize, Deserializer};
@@ -72,7 +73,33 @@ pub(super) struct PermissionsPatch {
     external_acp: Option<bool>,
 }
 
+impl SetPermissions {
+    /// Refused when the person was shown another program than the one that is installed.
+    pub fn is_for(&self, app: &AppRecord) -> Result<(), AppStoreError> {
+        if self.sidecar_consent != Some(true) || self.bundle_id.as_ref() == Some(&app.bundle_id) {
+            return Ok(());
+        }
+        Err(AppStoreError::Invalid(
+            "sidecarConsent needs the bundleId of the version that is installed".into(),
+        ))
+    }
+}
+
 impl PermissionsPatch {
+    /// The permissions it changes, by the name a manifest gives them.
+    pub fn named(&self) -> impl Iterator<Item = (&'static str, bool)> {
+        [
+            ("storage", self.storage),
+            ("composerChip", self.composer_chip),
+            ("network", self.network),
+            ("localAgent", self.local_agent),
+            ("bots", self.bots),
+            ("externalAcp", self.external_acp),
+        ]
+        .into_iter()
+        .filter_map(|(name, on)| Some((name, on?)))
+    }
+
     pub fn apply(&self, app: &mut AppRecord) -> Result<(), AppStoreError> {
         let refused = |message: &str| Err(AppStoreError::Invalid(message.into()));
         let asked = &app.manifest.permissions;
@@ -116,6 +143,20 @@ pub(super) struct SetBridge {
     pub remote_mcp: Option<GoatAppRemoteMcp>,
     #[serde(default)]
     pub network: Option<GoatAppNetwork>,
+}
+
+impl SetBridge {
+    pub fn bridge(self) -> Result<GoatAppBridge, Box<SurfaceError>> {
+        if self.remote_mcp.is_none() && self.network.is_none() {
+            return Err(invalid(
+                "name remoteMcp, network or both. An empty network.allowlist alone disconnects the app",
+            ));
+        }
+        Ok(GoatAppBridge {
+            remote_mcp: self.remote_mcp,
+            network: self.network.unwrap_or_default(),
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -205,6 +246,9 @@ pub(super) struct PublishPrepare {
     pub visibility: Visibility,
     #[serde(default)]
     pub repo_name: Option<String>,
+    /// A folder that is not there yet, to write the code into. An agent cannot read archiveUrl.
+    #[serde(default)]
+    pub folder: Option<String>,
 }
 
 #[derive(Default, Clone, Copy, Deserialize, serde::Serialize)]
@@ -229,6 +273,15 @@ pub(super) struct Open {
 pub(super) struct Close {
     pub app_id: String,
     pub frame_generation: u64,
+}
+
+/// An agent asks for the window of an app.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct AskWindow {
+    pub app_id: String,
+    #[serde(default)]
+    pub slot: Option<GoatAppSlot>,
 }
 
 #[derive(Deserialize)]

@@ -3,7 +3,6 @@
 
 use std::sync::Arc;
 
-use goat2_contracts::goat_app::GoatAppBridge;
 use goat2_host_store::apps::{AppRecord, AppStoreError};
 use serde_json::Value;
 
@@ -15,7 +14,7 @@ impl AppsHub {
     /// One change of an app's grants or settings. A window and a program that were opened with other rights than the app
     /// has now lose their handles with it. A page that is on screen keeps the policy it came with until its window
     /// loads it again.
-    async fn configure(
+    pub(super) async fn configure(
         self: &Arc<Self>,
         app_id: String,
         change: impl FnOnce(&mut AppRecord) -> Result<(), AppStoreError> + Send + 'static,
@@ -35,12 +34,13 @@ impl AppsHub {
             (bridges, app.origins())
         };
         if of_window(&before) != of_window(&after)
-            && let Some(render) = &self.render
+            && let Some(render) = &self.parts.render
         {
             render.end_app(&app_id);
         }
-        if !after.sidecar_consented() {
-            self.sidecars.stop(&app_id).await;
+        // A program keeps the secrets it was started with.
+        if !after.sidecar_consented() || before.secret_bindings() != after.secret_bindings() {
+            self.parts.sidecars.stop(&app_id).await;
         }
         Ok(self.changed(&after))
     }
@@ -49,21 +49,11 @@ impl AppsHub {
         self: &Arc<Self>,
         request: SetPermissions,
     ) -> Result<Value, Box<SurfaceError>> {
-        let SetPermissions {
-            app_id,
-            permissions,
-            sidecar_consent,
-            bundle_id,
-        } = request;
+        let app_id = request.app_id.clone();
         let change = move |app: &mut AppRecord| {
-            // The person agreed to the program they were shown, which may be another by now.
-            if sidecar_consent == Some(true) && bundle_id.as_ref() != Some(&app.bundle_id) {
-                return Err(AppStoreError::Invalid(
-                    "sidecarConsent needs the bundleId of the version that is installed".into(),
-                ));
-            }
-            permissions.apply(app)?;
-            if let Some(allowed) = sidecar_consent {
+            request.is_for(app)?;
+            request.permissions.apply(app)?;
+            if let Some(allowed) = request.sidecar_consent {
                 app.consent(allowed);
             }
             Ok(())
@@ -88,20 +78,8 @@ impl AppsHub {
         self: &Arc<Self>,
         request: SetBridge,
     ) -> Result<Value, Box<SurfaceError>> {
-        let SetBridge {
-            app_id,
-            remote_mcp,
-            network,
-        } = request;
-        if remote_mcp.is_none() && network.is_none() {
-            return Err(invalid(
-                "name remoteMcp, network or both. An empty network.allowlist alone disconnects the app",
-            ));
-        }
-        let bridge = GoatAppBridge {
-            remote_mcp,
-            network: network.unwrap_or_default(),
-        };
+        let app_id = request.app_id.clone();
+        let bridge = request.bridge()?;
         self.configure(app_id, |app| app.set_bridge(bridge)).await
     }
 
@@ -114,7 +92,18 @@ impl AppsHub {
             slot,
             vault_key_ref,
         } = request;
-        let change = move |app: &mut AppRecord| app.bind_secret(&slot, vault_key_ref);
+        let entry = match vault_key_ref {
+            None => None,
+            Some(key) => {
+                let (id, slot) = (app_id.clone(), slot.clone());
+                let entry = move |hub: &Self| {
+                    let app = hub.store.get(&id).map_err(store_refusal)?;
+                    hub.parts.vault.entry(&app, &slot, &key)
+                };
+                Some(self.blocking(entry).await?)
+            }
+        };
+        let change = move |app: &mut AppRecord| app.bind_secret(&slot, entry);
         self.configure(app_id, change).await
     }
 
@@ -127,7 +116,16 @@ impl AppsHub {
             hook_id,
             target,
         } = request;
+        if let Some(target) = &target
+            && !self.parts.waker.knows(target)
+        {
+            return Err(invalid("this machine has no such bot or thread to wake"));
+        }
         let change = move |app: &mut AppRecord| app.bind_webhook(&hook_id, target);
         self.configure(app_id, change).await
     }
 }
+
+#[cfg(test)]
+#[path = "configure_tests.rs"]
+mod tests;
