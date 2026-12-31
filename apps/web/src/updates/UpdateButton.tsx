@@ -79,6 +79,7 @@ export function UpdateButton({ fleet, side = "right", store = sharedDesktopUpdat
   if (!ready && !menuOpen) return <HintTooltip label={label} side={side}>{button}</HintTooltip>;
   const closeMenuRequest = () => fleet?.onMenuRequestClose?.();
   const runMenuAction = () => {
+    closeMenuRequest();
     if (summary.actionKind === "check") void desktop.checkForUpdate();
     else if (summary.actionKind === "download") void desktop.downloadUpdate();
     else if (summary.actionKind === "install") void desktop.installUpdate();
