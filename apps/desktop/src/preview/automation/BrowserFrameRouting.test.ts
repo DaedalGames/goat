@@ -195,6 +195,7 @@ test("BD-201 (Manager + AutomationPorts + ScreenTabOps): per-child-frame AX role
       if (sessionId === "sess-oopif-stripe") throw new Error("sensitive OOPIF must never be snapshotted!");
       return mainSnapshot;
     }
+    if (method === "Page.createIsolatedWorld") return { executionContextId: 1 };
     if (method === "Page.getFrameTree") {
       if (sessionId === "sess-oopif-pcmap") {
         return { frameTree: { frame: { id: "F_OOPIF", parentId: "F0", url: places } } };

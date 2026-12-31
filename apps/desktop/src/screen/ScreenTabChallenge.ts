@@ -2,9 +2,9 @@
 // sent while it shows. The direct engine does the same in crates/goat2-host-screen/src/direct_cdp/challenge.rs.
 import type { AgentTabRef, AutomationPort } from "../preview/automation/AutomationPort.ts";
 
-/** Reading, leaving the page and the person's own input stay possible. A saved login or secret keeps its own checks. */
+/** Ops that reach the page or change how it sees the browser. Reading, leaving it and the person's own input stay possible. A saved login or secret keeps its own checks. */
 const COULD_ACT: ReadonlySet<string> = new Set([
-  "click", "type_text", "paste", "press_key", "set_value", "select", "drag", "upload", "evaluate", "wait_for_function", "route", "clear_storage",
+  "click", "hover", "scroll", "select_text", "emulate", "type_text", "paste", "press_key", "set_value", "select", "drag", "upload", "evaluate", "wait_for_function", "route", "clear_storage",
 ]);
 
 type Port = Pick<AutomationPort, "visibleChallenge" | "wakeAgentTab">;

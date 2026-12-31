@@ -5,12 +5,16 @@ use super::super::outcome::refused;
 use super::super::tab::{OpError, TabHandle};
 use serde_json::Value;
 
-/// Ops that could act on the page, so also on a challenge. Reading, leaving the page and the person's own input stay
-/// possible, and a saved login or secret keeps its own checks.
+/// Ops that reach the page or change how it sees the browser, so also a challenge. Reading, leaving the page and the
+/// person's own input stay possible, and a saved login or secret keeps its own checks.
 fn could_act(op: &str) -> bool {
     matches!(
         op,
         "click"
+            | "hover"
+            | "scroll"
+            | "select_text"
+            | "emulate"
             | "type_text"
             | "press_key"
             | "paste"

@@ -240,6 +240,12 @@ fn reads_or_leaves(method: TabMethod) -> bool {
     }
 }
 
+/// Calls that press nothing but still reach the page, or change how it sees the browser. A challenge watches for both.
+fn reaches_the_page(method: TabMethod) -> bool {
+    use TabMethod::{Emulate, Hover, Scroll, SelectText};
+    matches!(method, Hover | Scroll | SelectText | Emulate)
+}
+
 /// Calls after which the page may have moved without the desktop saying where (its replies carry no URL).
 pub(super) fn may_navigate(method: TabMethod) -> bool {
     matches!(
@@ -314,10 +320,10 @@ pub(super) async fn current_page_url(
 
 /// The refusal for a call that could act on a tab whose page is person-only, or None.
 pub(super) fn refusal(method: TabMethod, page_url: Option<&str>) -> Option<Value> {
-    if reads_or_leaves(method) {
-        return None;
-    }
-    classify(page_url?).map(refused_page)
+    let page = classify(page_url?)?;
+    let refused = !reads_or_leaves(method)
+        || (page == HumanOnlyPage::BotChallenge && reaches_the_page(method));
+    refused.then(|| refused_page(page))
 }
 
 /// The refusal while the page shows a challenge, whatever its address. The browser looked right before it would have acted.

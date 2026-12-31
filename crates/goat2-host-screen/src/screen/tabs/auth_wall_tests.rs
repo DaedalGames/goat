@@ -119,16 +119,9 @@ fn refuses_calls_that_act_on_the_page_and_annotates_replies() {
             "{method:?} checks the current page first"
         );
     }
+    use TabMethod::*;
     for method in [
-        TabMethod::Observe,
-        TabMethod::Screenshot,
-        TabMethod::Status,
-        TabMethod::Navigate,
-        TabMethod::Back,
-        TabMethod::Close,
-        TabMethod::WaitFor,
-        TabMethod::Hover,
-        TabMethod::ReadPage,
+        Observe, Screenshot, Status, Navigate, Back, Close, WaitFor, ReadPage,
     ] {
         assert_eq!(refusal(method, idp), None, "{method:?} stays allowed");
         assert!(
@@ -136,6 +129,12 @@ fn refuses_calls_that_act_on_the_page_and_annotates_replies() {
             "{method:?} needs no status first"
         );
     }
+    let captcha = Some("https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/b");
+    for method in [Hover, Scroll, SelectText, Emulate] {
+        assert_eq!(refusal(method, idp), None, "{method:?} stays allowed");
+        assert!(refusal(method, captcha).is_some(), "{method:?}");
+    }
+    assert_eq!(refusal(Observe, captcha), None);
     let vault = "https://vault.bitwarden.com/";
     assert!(needs_current_page(TabMethod::Observe, Some(vault)));
     let click = |url| refusal(TabMethod::Click, url);

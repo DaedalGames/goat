@@ -41,7 +41,7 @@ test("a page that cannot be looked at for a CAPTCHA says why, and is never taken
   ] as const) {
     const port = createWitnessActions({ tabs, live: () => ({ tab: {}, state: {} }) } as unknown as ActionContext);
     assert.equal(await heldBack(port, "click", REF, Infinity, () => 0), found);
-    assert.equal(await heldBack(port, "scroll", REF, Infinity, () => 0), null);
+    assert.equal(await heldBack(port, "observe", REF, Infinity, () => 0), null);
   }
 });
 

@@ -259,15 +259,18 @@ describe("Desktop browser path on real Chrome: in-page waitFor and single-hop ve
     await cdp?.send("Network.setBlockedURLs", { urls: ["https://*"] });
     const frame = (src: string, style = "width:304px;height:78px") => `<iframe src="https://${src}" style="${style}"></iframe>`;
     const token = (name: string, value = "") => `<textarea name="${name}" style="display:none">${value}</textarea>`;
+    const turnstile = (value: string, name = "cf-turnstile-response") => `<div><div><div style="height:65px"></div><input type="hidden" name="${name}" id="cf-chl-widget-${name}_response" value="${value}"></div></div>`;
     const [anchor, puzzle] = ["www.google.com/recaptcha/api2/anchor?k=1&size=", "www.recaptcha.net/recaptcha/enterprise/bframe?k=1"];
     const hcaptcha = "newassets.hcaptcha.com/captcha/v1/a/static/hcaptcha.html#frame=";
     for (const [html, vendor] of [
       [`<div>${frame(anchor + "normal") + token("g-recaptcha-response")}</div>`, "recaptcha"], [`<div>${frame(anchor + "normal") + token("g-recaptcha-response", "03A")}</div>`, null],
       [frame(anchor + "invisible"), null], [frame(puzzle), "recaptcha"], [`<div style="position:absolute;top:-9999px">${frame(puzzle)}</div>`, null],
       [`<div>${frame(hcaptcha + "checkbox&size=normal") + token("h-captcha-response")}</div>`, "hcaptcha"], [frame(hcaptcha + "checkbox&size=invisible"), null], [frame(hcaptcha + "challenge&size=invisible"), "hcaptcha"],
-      [`<div class="cf-turnstile" style="height:65px">${token("cf-turnstile-response")}</div>`, "turnstile"], [`<div class="cf-turnstile" style="height:65px">${token("cf-turnstile-response", "0.x")}</div>`, null],
+      // As Turnstile builds it: the frame is in a closed shadow root, and only the field tells the widget.
+      [turnstile(""), "turnstile"], [turnstile("0.x"), null], [turnstile("0.x") + turnstile("", "mine"), "turnstile"], [turnstile("0.x") + '<div class="cf-turnstile" style="height:65px"></div>', "turnstile"],
       // One answered widget says nothing about the one beside it.
       [`<div>${frame(anchor + "normal") + token("g-recaptcha-response", "03A") + token("g-recaptcha-response")}</div>`, "recaptcha"],
+      [`<div>${frame(anchor + "normal") + frame(anchor + "normal") + token("g-recaptcha-response", "03A")}</div>`, "recaptcha"],
       ['<form action="/?__cf_chl_tk=1"></form>', "cloudflare"], [frame("geo.captcha-delivery.com/captcha/"), "datadome"], [frame("client-api.arkoselabs.com/fc/"), "arkose"],
       ['<div id="px-captcha" style="height:100px"></div>', "perimeterx"], ['<div id="px-captcha" style="height:20px"></div>', null], [frame("hcaptcha.com.evil.test/#frame=challenge"), null], [frame("www.google.com/maps/embed"), null],
     ] as const) {
@@ -277,7 +280,7 @@ describe("Desktop browser path on real Chrome: in-page waitFor and single-hop ve
     await page('<div id="px-captcha" style="height:100px"></div>');
     await cdp?.send("Runtime.evaluate", { expression: "document.addEventListener('pointerdown', () => { window.pressed += 1; }, true); 0" });
     const target = { kind: "selector", selector: "#inert" };
-    for (const [op, request] of [["click", { target }], ["click", { target: { kind: "point", point: { x: 20, y: 20 } } }], ["type_text", { text: "x" }], ["paste", { target, text: "x" }], ["press_key", { key: "Enter" }], ["evaluate", { expression: "pressed = 9" }]] as const)
+    for (const [op, request] of [["click", { target }], ["click", { target: { kind: "point", point: { x: 20, y: 20 } } }], ["type_text", { text: "x" }], ["paste", { target, text: "x" }], ["press_key", { key: "Enter" }], ["evaluate", { expression: "pressed = 9" }], ["hover", { target }], ["scroll", {}], ["select_text", {}], ["emulate", {}]] as const)
       assert.deepEqual(await serve(op, request), { kind: "refused", reason: "bot_challenge" }, op);
     const count = async () => ((await cdp?.send("Runtime.evaluate", { expression: "pressed", returnByValue: true })) as { result: { value: number } }).result.value;
     assert.equal(await count(), 0);

@@ -806,6 +806,10 @@ async fn a_challenge_is_named_and_nothing_that_could_act_on_the_page_is_sent() {
         press.clone(),
         json!({"op": "click", "target": {"kind": "point", "point": {"x": 40, "y": 40}}}),
         json!({"op": "press_key", "key": "Enter"}),
+        json!({"op": "hover", "target": press["target"]}),
+        json!({"op": "scroll", "deltaY": 40}),
+        json!({"op": "select_text", "target": press["target"], "text": "Go"}),
+        json!({"op": "emulate", "emulation": {"reset": true}}),
         json!({"op": "evaluate", "expression": "b.click()"}),
     ] {
         let answer = refusal(sent(&tab, &request).await);
