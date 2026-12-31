@@ -86,3 +86,10 @@ Inline text directly under a closed shadow root needs to be classified together 
 Both failed the Chromium pixel check before their fixes. The same test advances a manual clock through
 the host's decision and checks that the safe label reappears while the split value stays covered.
 The generated-text suite passed 7 of 7 and discipline reported zero findings.
+
+At `5363b0edda` the recording check also follows inherited CSS properties below an animation
+target and compares visible runs when an intervening label disappears. The 7 Chromium pixel
+tests passed after reproducing the missing masks both before and after the host decision.
+The focused Web run passed 75 tests, including a pending toolbar action that survives a resize
+but is cancelled by tab changes, private mode, lost capture or unmount. An over-budget scan
+suppresses the picture until verification, which can repeat on a busy, large page.
