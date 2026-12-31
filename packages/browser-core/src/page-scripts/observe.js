@@ -71,7 +71,6 @@
     var el = isText ? change.target.parentElement : change.target;
     if (!tick || !el) return false;
     var way = Math.sign(tick[1] - tick[0]);
-    reg.hasTicked = true;
     // The same second drawn again.
     if (way === 0) return true;
     // The times in a shadow root or a frame are not in the text of the document.
@@ -99,7 +98,9 @@
       isOnlyTime = null;
       // Counted first, so that a change still counts when the check fails.
       reg.generation += 1;
-      if (changes.every(isClock)) reg.generation -= 1;
+      if (!changes.every(isClock)) return;
+      reg.generation -= 1;
+      reg.hasTicked = true;
     });
     reg.watched = new WeakSet();
   }

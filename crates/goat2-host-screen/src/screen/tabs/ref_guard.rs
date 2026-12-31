@@ -1,5 +1,6 @@
 //! Element handles stay local to the host. Only the frame and node ids cross the relay.
 use super::*;
+use crate::direct_cdp::{oopif::OOPIF_ID_OFFSET, pierce::CLOSED_SHADOW_ID_OFFSET};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 type TabBindings = Mutex<super::super::child::Bindings>;
@@ -119,6 +120,8 @@ struct SeenPage {
 struct Row {
     node: Option<Node>,
     parent: Option<Node>,
+    /// The page script cannot watch a closed shadow root, so nothing there is known to be a clock.
+    is_watched: bool,
     /// The times in its words, in seconds.
     times: Vec<i64>,
     /// No other row says the same words with another time, as the entries of a log do.
@@ -177,6 +180,9 @@ impl SeenPage {
             let row = Row {
                 node: node(element, "backendNodeId"),
                 parent: node(element, "parentBackendNodeId"),
+                is_watched: element["backendNodeId"]
+                    .as_u64()
+                    .is_some_and(|id| !(CLOSED_SHADOW_ID_OFFSET..OOPIF_ID_OFFSET).contains(&id)),
                 times,
                 is_clock: false,
                 bounds,
@@ -226,6 +232,7 @@ impl SeenPage {
                 self.is_counted
                     && top
                     && height
+                    && was.is_watched
                     && was.is_clock
                     && is.is_clock
                     && !is_target

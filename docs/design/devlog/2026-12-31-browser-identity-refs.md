@@ -6,7 +6,8 @@ ref. A ref now also holds when nothing but one clock changed. Base: `fdf5020d27`
 ## Decisions
 
 - The page script (`observe.js`) counts every change of the document, and a ref needs an unchanged count. It now leaves
-  out the ticks of a clock. Every other change counts as before, also one that is undone between two reads.
+  out the ticks of a clock. Every other change counts as before, also one that is undone between two reads, unless it only
+  set the time wrong and back within one step of a script.
 - A tick is a change of a text of at most 200 characters in which only a time such as 12:00:01 changed. All of these
   must hold as well:
   - It is the only such time in the text of the document. A log shows one in each of its entries, and there another time
@@ -21,8 +22,9 @@ ref. A ref now also holds when nothing but one clock changed. Base: `fdf5020d27`
   of hidden ones, and a document it has not read before.
 - The host (`ref_guard.rs`) compares what both reads delivered, as before. When the page script delivers its count, one
   time may now differ by the seconds that passed since the observation, within two seconds, but not in the clicked
-  element or in anything inside it, and not in one of several rows that say the same words with different times. An
-  element may then drift by four pixels, and a clock may change its width, because digits differ in width.
+  element or in anything inside it, not in one of several rows that say the same words with different times, and not in a
+  closed shadow root, which the page script cannot watch. An element may then drift by four pixels, and a clock may
+  change its width, because digits differ in width.
 - Desktop delivers no count. There every rule stays as it was, and a clock still makes refs stale.
 - This works for every kind of read, also `interactiveOnly`, which the guides recommend.
 - Earlier versions left the page script alone and compared only what an observation says. Reviews failed each of them,
@@ -34,10 +36,10 @@ ref. A ref now also holds when nothing but one clock changed. Base: `fdf5020d27`
 
 - In real Chrome a button on a page with a running clock takes a click by ref after a tick, for a full and an
   `interactiveOnly` read. It is refused without a click after each of sixteen other changes, among them the next entries
-  of two kinds of live log and the next event on a page that shows only the latest one
-  (`a_ref_outlives_a_ticking_clock_and_no_other_change`).
+  of two kinds of live log and the next event on a page that shows only the latest one. On a page where no clock runs, a
+  ref still outlives a new value in a field (`a_ref_outlives_a_ticking_clock_and_no_other_change`).
 - When the page script counts every change again, as in the base commit, that test fails.
-- Twenty parts of the rule were broken one at a time, eight in the host and twelve in the page script. The tests caught
+- Twenty-two parts of the rule were broken one at a time, nine in the host and thirteen in the page script. The tests caught
   each one. That a clock goes one way has no test of its own, because the pace catches the same page in the test.
 
 ## Limits
@@ -51,9 +53,11 @@ ref. A ref now also holds when nothing but one clock changed. Base: `fdf5020d27`
 - A single text outside a list or an article that says the same words as before and gets a new time at least every 2.5
   seconds looks like a clock. An example is a page that shows only the latest of a steady stream of events. For the same
   reason another first time within 2.5 seconds of the first observation of a page is taken for a tick.
-- Not noticed, although the ticks of a clock covered for it before: what a script draws on a canvas, a style sheet that it
-  edits in place, how far a box inside the page is scrolled and what a closed shadow root says when a read leaves those
-  rows out, and the value it sets in a field of a frame of another site.
-- Once a tick was left out, a value that the agent sets itself also makes the other refs of the page stale.
+- Not noticed, although the ticks of a clock covered for it before, as far as the read itself does not show it: what a
+  script draws on a canvas or plays in a video, a style sheet that it edits in place, how far the page or a box in it is
+  scrolled, the focus and the selected text, a popover that it opens, a box that it sets to neither ticked nor empty, what
+  a closed shadow root or a hidden frame says, and anything in a frame of another site that changes no node there.
+- Once a tick was left out, a new value in a field that was filled already makes the refs of the page stale. That is new:
+  they used to hold when the clock had stopped, or did not tick between the observation and the click.
 
 NOT RUN: Desktop and attached Chrome by hand.

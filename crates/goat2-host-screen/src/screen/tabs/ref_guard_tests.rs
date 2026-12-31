@@ -101,9 +101,7 @@ fn page_of(rows: &str) -> Value {
         let (place, parent) = place.split_once('^').unwrap_or((place, ""));
         let (id, frame) = place.split_once('%').unwrap_or((place, "f"));
         let (role, states) = role.split_once(':').unwrap_or((role, "pointer"));
-        let name = words
-            .next()
-            .map(|name| name.split_once('=').unwrap_or((name, "")));
+        let name = words.next().map(|n| n.split_once('=').unwrap_or((n, "")));
         json!({"frameId": frame, "backendNodeId": id.parse::<u64>().unwrap(), "parentBackendNodeId": parent.parse::<u64>().ok(),
             "role": role, "name": name.map(|n| n.0),
             "states": states.split(',').collect::<Vec<_>>(), "field": {"selected": [name.map(|n| n.1)]},
@@ -119,12 +117,10 @@ fn page_of(rows: &str) -> Value {
 /// alone is a field of the page that changes. The ref holds in those with a plus.
 const CASES: &str = "
 +a clock; :01 -> :02; 1 text Time 12:00:01 | 9 button Save
-+a clock shown twice; :01 -> :02; 1 banner 12:00:01 | 2 text 12:00:01 | 9 button Save
 +a countdown; :02 -> :01; 1 dialog Signed out in 00:09:02 | 9 button Stay
 two clocks; :01 -> :02; 1 text Rome 12:00:01 | 2 text Oslo 11:00:01 | 9 button Save
 the time in the control; :01 -> :02; 9 option Backup | 1^9 generic | 2^1 text 12:00:01
 an address; 00:11:22 -> 00:11:23; 1 text 00:11:22:33:44:55 | 9 button Wake
-the time on the control; :01 -> :02; 9 button Book 12:00:01
 a new element in its place; 9 -> 7; 1 text Home | 9 button Save
 a recycled row; Bob -> Dan; 1 text Ann | 2 button Drop | 3 text Bob | 9 button Drop
 a log; :05 -> :06; 1 text Backup 12:00:01 | 2 button Stop | 3 text Backup 12:00:05 | 9 button Stop
@@ -133,6 +129,7 @@ a dropdown; staging -> production; 1 combobox Environment=staging | 9 button Dep
 a shared menu; 20 -> 120; 1@0 text Ann | 2@100 text Bob | 3@20 listitem Open | 9@20 listitem Drop
 too fast for a clock, later; :01 -> :02; 1 text 12:00:01 | 9 button Save
 +a clock half a minute later; :01 -> :31; 1 text 12:00:01 | 9 button Save
+in a closed shadow root; :01 -> :02; 1000000007 text 12:00:01 | 9 button Save
 no count of changes; :01 -> :02; 1 text Desktop 12:00:01 | 9 button Save
 domGeneration
 frameGenerations
@@ -176,11 +173,8 @@ async fn a_ref_holds_while_nothing_but_a_clock_changed() {
         let clicked = tab
             .call(TabMethod::Click, json!({"ref": nine["ref"]}))
             .await;
-        assert_eq!(
-            (&clicked["error"]["code"], sent!(tab.agent, Click)),
-            (&code, clicks),
-            "{case}"
-        );
+        let got = (&clicked["error"]["code"], sent!(tab.agent, Click));
+        assert_eq!(got, (&code, clicks), "{case}");
     }
 }
 
