@@ -590,8 +590,11 @@ async fn run_cli_turn(
     let told_dirs = created_with.as_ref().map(|_| snap.working_dirs.clone());
     let forward_told_dirs = told_dirs.clone();
     let (reached, reachable) = watch::channel(false);
+    let notice = Arc::<tokio::sync::Mutex<Option<Value>>>::default();
+    let forward_notice = Arc::clone(&notice);
     let forward_task = tokio::spawn(async move {
         let mut recorded_sid: Option<String> = None;
+        let mut has_begun = false;
         while let Some(ev) = events_rx.recv().await {
             if let CliStreamEvent::SessionId(ref sid) = ev {
                 recorded_sid = Some(sid.clone());
@@ -617,6 +620,9 @@ async fn run_cli_turn(
                 reached.send_replace(true);
             }
             if let Some(update) = cli_event_to_acp_update(&ev) {
+                if !std::mem::replace(&mut has_begun, true) {
+                    crate::goat_tools::tell(&fwd_ctx, &acp_sid, &forward_notice).await;
+                }
                 fwd_ctx.send_session_update(&acp_sid, update);
             }
         }
@@ -663,14 +669,14 @@ async fn run_cli_turn(
         let _ = over_tx.send(true);
         result
     };
-    // A look that takes longer than the turn is dropped with it.
-    let tell = async {
+    // A look that takes longer than the turn is dropped with it, and the next turn looks again.
+    let look = async {
         tokio::select! {
             () = raised(&mut told) => {}
-            () = crate::goat_tools::tell(ctx, &snap.acp_session_id) => {}
+            found = crate::goat_tools::look(ctx, &snap.acp_session_id) => *notice.lock().await = found,
         }
     };
-    let (result, (), ()) = tokio::join!(turn, feed.run(), tell);
+    let (result, (), ()) = tokio::join!(turn, feed.run(), look);
 
     let observed_sid = forward_task.await.ok().flatten();
     let final_sid = result
@@ -700,6 +706,7 @@ async fn run_cli_turn(
         }
     }
 
+    crate::goat_tools::tell(ctx, &snap.acp_session_id, &notice).await;
     result.map(|r| (r.assistant_text, r.stop_reason))
 }
 

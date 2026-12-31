@@ -15,23 +15,32 @@ Baseline `31e4a6814f`, CLI 2.26.1224.1830 on macOS.
 
 ## Decisions
 1. Notice (this change). GOAT compares the address of its own MCP server with the entries. The name does not count, and
-   `localhost` is `127.0.0.1`. States: connected, missing, off, no tools listed, another GOAT on this computer, wrong address
-   (`[::1]`, where the host does not listen). Anything else is unknown, shows nothing and is not kept: the next turn or
-   the next visit of the page asks again.
+   `localhost` is `127.0.0.1`. States: listed, no entry for this GOAT, off, no tools listed, another GOAT on this computer, wrong
+   address (`[::1]`, where the host does not listen, or a slash at the end, which it answers with 404). An entry with another
+   host name, such as a tunnel or `0.0.0.0`, is no entry for this GOAT. Anything else is unknown, shows nothing and is not kept.
    The host has two MCP addresses. Its own agents get one on a random port, and programs outside GOAT use the one on the main port.
    Aside is such a program, so the thread and Settings both compare with the second one.
-2. The script prints no sign-in, no name and no query of an address, because other servers may keep secrets there.
+2. The script compares inside Aside and prints one word. No name, address or sign-in of a server leaves Aside, because an
+   address may hold a secret too.
 3. It runs only with a current CLI, for the Aside of this machine and while the app runs. It gives up after 2 s. In a thread it runs
    beside the turn and is dropped with it. A found entry counts for 10 minutes.
-4. A thread says it once. Settings > Providers > Aside shows a problem above the account, and a working connection in Details. No button is shown before it works.
+4. A thread says it once, also after a failed turn and a restart. A notice ends the answer that is being written, so it comes
+   before the first text or tool of a turn, or after the last when the look took longer. Nothing waits for the look. One that
+   is not done when the turn ends is dropped, and the next turn looks again, because an old result could be wrong by then.
+   Settings > Providers > Aside shows a problem above the account, and "GOAT's tools are listed" in Details. It does not say
+   "connected", as a list does not prove that the key may act in a thread. No button is shown before it works.
+   The key is a local client token with full access from `goat2 auth client create`. A token of Remote MCP Connect is for the
+   gateway and does not work at this address.
 5. Next, a client token of a new kind for this one purpose. Alone it lists GOAT's tools. With the ID of a running Aside turn it
    has the rights of that thread. Today only a full-access token can act as an Aside thread.
 6. Then the button. GOAT opens Aside's settings, shows the values to copy, and the person adds the entry. It is not reachable for an agent.
    A token that is never used is revoked. Entries GOAT did not make are never changed.
 
 ## Verification
+- The script in Node with 16 lists of made-up entries, among them two for one address, a slash at the end, other ports and hosts.
+  No test in the repository runs it, since the fake CLI is a shell script.
 - The script as it is in the code, read-only against a real Aside with two local HTTP entries: only GOAT's was recognised.
-- With a fake CLI: all four states, an answer that is no list, two entries for one address, and one notice in two turns of a thread.
+- With a fake CLI: the place of the notice with a fast and a slow look, a failed first turn, and a restart of the bridge.
 - A throwaway host with a fake CLI and the address the host itself gives the bridge: Settings and the thread agreed for a missing
   entry, one that is off, one without tools, one of another GOAT, one with `[::1]`, a correct one, and a correct one after
   a restart of the host. The first version gave the bridge the random address, and a correct entry would have been called missing.

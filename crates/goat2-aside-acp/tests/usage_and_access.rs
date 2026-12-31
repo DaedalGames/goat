@@ -414,31 +414,22 @@ async fn a_silent_remote_control_hands_over_to_the_cli_within_seventeen_seconds(
     server.abort();
 }
 
-/// The address counts, not the name. A thread hears once that its agent has no GOAT tools.
+/// A notice ends the answer that is being written, so it comes before the first text or after the last.
 #[cfg(unix)]
 #[tokio::test]
-async fn an_aside_without_goat_tools_is_noticed_once_in_a_thread() {
-    let entry = |port: u16, on: bool, goat: bool| json!({"url": format!("http://localhost:{port}/mcp/"), "on": on, "goat": goat});
-    for (servers, state, told) in [
-        (json!([entry(1, true, false)]), json!("missing"), 1),
-        (json!([entry(1, true, true)]), json!("other_goat"), 1),
-        (
-            json!([{"url": "http://[::1]:2/mcp", "on": true, "goat": true}]),
-            json!("wrong_address"),
-            1,
-        ),
-        (json!([entry(2, false, true)]), json!("off"), 1),
-        (json!([entry(2, true, false)]), json!("no_tools"), 1),
-        (
-            json!([entry(2, false, true), entry(2, true, true)]),
-            json!("connected"),
-            0,
-        ),
-        (json!("Error: no such setting"), Value::Null, 0),
+async fn an_aside_without_goat_tools_is_noticed_once_and_never_inside_an_answer() {
+    for (looks_for, printed, state, exit, at) in [
+        ("0", "missing", json!("missing"), 0, Some(0)),
+        ("0.4", "off", json!("off"), 0, Some(2)),
+        // A turn that fails has told it too.
+        ("0", "no_tools", json!("no_tools"), 1, Some(0)),
+        ("0", "connected", json!("connected"), 0, None),
+        ("0", "Error: no such setting", Value::Null, 0, None),
     ] {
         let dir = tempfile::tempdir().expect("tempdir");
         let script = format!(
-            "case $1 in repl) echo '{servers}' ;; exec|session) sleep 0.5; echo 'created new session: ses_1' >&2 ;; esac"
+            "case $1 in repl) case $* in *127.0.0.1:2/mcp*) sleep {looks_for}; echo '{printed}' ;; esac ;;
+            exec|session) echo 'created new session: ses_1' >&2; sleep 0.2; printf 'The first '; sleep 0.8; printf 'half.'; exit {exit} ;; esac"
         );
         let cfg = AsideAcpConfig {
             goat_mcp_url: Some("http://127.0.0.1:2/mcp".to_owned()),
@@ -446,15 +437,31 @@ async fn an_aside_without_goat_tools_is_noticed_once_in_a_thread() {
         };
         let found = goat2_aside_acp::goat_tools::check(&cfg).await;
         assert_eq!(json!(found), state);
-        let mut client = TestClient::start(cfg);
+        let mut client = TestClient::start(cfg.clone());
         let (opened, _) = client.call("session/new", json!({"cwd": ""})).await;
-        let session = &opened["result"]["sessionId"];
+        let session = opened["result"]["sessionId"].clone();
         let prompt = json!({"sessionId": session, "prompt": [{"type": "text", "text": "go"}]});
-        let mut updates = client.call("session/prompt", prompt.clone()).await.1;
-        updates.extend(client.call("session/prompt", prompt).await.1);
-        // The engine drops a notice without a severity.
-        let notice = |update: &&Value| update["params"]["update"]["severity"] == "warning";
-        assert_eq!(updates.iter().filter(notice).count(), told, "{state}");
+        // The place of the notice among the texts of the answer.
+        let place = |updates: Vec<Value>| {
+            let kinds = updates.iter().map(|update| &update["params"]["update"]);
+            // The engine drops a notice without a severity.
+            let shown = |update: &&Value| {
+                update["severity"] == "warning" || update["sessionUpdate"] == "agent_message_chunk"
+            };
+            let shown: Vec<_> = kinds.filter(shown).collect();
+            let place = shown
+                .iter()
+                .position(|update| update["severity"] == "warning");
+            place.map(|at| if at + 1 == shown.len() { 2 } else { at })
+        };
+        let first = client.call("session/prompt", prompt.clone()).await.1;
+        assert_eq!(place(first), at, "{state}");
+        client.shutdown().await;
+        let mut client = TestClient::start(cfg);
+        let load = json!({"sessionId": session, "cwd": "", "mcpServers": []});
+        client.call("session/resume", load).await;
+        let second = client.call("session/prompt", prompt).await.1;
+        assert_eq!(place(second), None, "{state}");
         client.shutdown().await;
     }
 }

@@ -442,7 +442,7 @@ describe("Aside diagnostics & folder grants panel", () => {
     );
     await act(async () => {});
     const goatTools = container.querySelector('section[aria-label="GOAT tools in Aside"] [role="status"]')?.textContent;
-    expect(goatTools).toContain("no GOAT tools. Add it in the MCP settings of Aside with the address http://127.0.0.1:4242/mcp");
+    expect(goatTools).toContain("In the MCP settings of Aside, add the address http://127.0.0.1:4242/mcp. For the key, run this in a terminal: goat2 auth client create");
 
     await toggleDiagnostics(container);
     expect(container.textContent).toContain("Local CLI");
@@ -474,7 +474,7 @@ describe("Aside diagnostics & folder grants panel", () => {
     await toggleDiagnostics(container);
     await toggleDiagnostics(container);
     expect(attempts).toBe(2);
-    expect(rowByLabel(container, "GOAT tools in Aside").textContent).toContain("Connected");
+    expect(rowByLabel(container, "GOAT tools in Aside").textContent).toContain("GOAT's tools are listed");
     expect(container.querySelector('[data-aside-folder-grant="/Users/dev/recovered"]')).not.toBeNull();
     expect(container.querySelector("[data-aside-folder-grants-omitted]")?.textContent).toContain("2");
     expect(container.querySelector("[data-aside-discovery-errors]")?.textContent).toContain("profiles");
