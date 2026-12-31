@@ -39,13 +39,59 @@ The plan was audited three times by a reviewer who did not write it (3 P1, then 
   resolution, pinned, no redirect, no proxy.
 - **One webhook check in the repository.** The gateway's constant-time HMAC runs for one endpoint and one request and
   keeps neither. The signed text is `<timestamp>.<body>` when the sender sends a timestamp, else the body, which then
-  has to be a JSON object. A delivery that was accepted is remembered only after the thread took it.
+  has to be a JSON object. A delivery that was accepted is remembered only after the thread took it, in the store of the
+  apps, so a restart does not forget it.
+- **A sender that hangs up changes nothing.** The part from the look at the remembered deliveries to the new entry runs
+  in a task of its own, one delivery of a webhook at a time.
 - **A webhook speaks for nobody.** Its text reaches the thread in the frame for outside data, as a run of its own that
   no rule counts as a person's. Managing an app from such a run asks with a card, also in full access.
 - **One owner.** Bots of the owner and agents of the owner have the same rights (CTRL-1). A thread whose lineage the
   owner does not own is outside, also when it is a bot's.
 - **Window events are not part of the mobile contract.** `goat_apps.changed` and `goat_apps.window` go only to the
   windows of this machine, as a type of their own.
+- **A Vault value is read for one use.** `resolve_for_app` is the only function that gives one to an app, and
+  `scripts/secret-access.tsv` pins its one caller. It refuses entries that ask before a use or are never shared, logins and
+  cards, values under 8 bytes, and an entry saved for a site when the use does not provably go there. The site of an
+  entry is authenticated with its ciphertext.
+- **What an app answers is scrubbed.** The values it was given are taken out of results, errors and sidebar rows, raw,
+  escaped, URL-encoded, hex and base64, before anything is cut to length, stored or shown.
+- **One session for each app.** The client keeps the MCP session of a server until the server ends it or the address or
+  the secret changes. It sends a request twice only when the server says the session is gone, because then nobody looked
+  at it. A call whose answer got lost may have run and is not repeated.
+- **One tool to manage apps.** `goat_apps.manage` has one action for each request of the window, and
+  `goat_apps.<action>` is the same call. The gate runs before the key of the call is taken, so the same call can come
+  again once a person answered.
+
+## The wire
+
+`POST /api/apps/rpc/{op}` with the UI token, as `appsApi.ts` at `ea0c316f8d7` sends and reads it. An error is
+`{code, message}`. A body may be `{}` or missing where nothing is required.
+
+| Request | Body | Answer |
+|---|---|---|
+| `preview_local` | `{path}` | `{path, manifest, bundleId, bundleBytes}`, the path as it was sent |
+| `install_local` | `{path, bundleId?}` | `{app}`. `bundle_changed` when the folder is not what was previewed |
+| `pin_rail` | `{appId, slot: rail or sidebar, pinned}` | `{app}` |
+| `set_bridge` | `{appId, remoteMcp?, network: {allowlist}}` | `{app}` |
+| `bind_secret` | `{appId, slot, vaultKeyRef}`, null unbinds | `{app}` with the id of the entry, never a value |
+| `bind_webhook` | `{appId, hookId, target}`, null unbinds | `{app}` |
+| `call_tool` | `{appId, tool, args?}` | `{ok, app, notice, result}`. `ok` is false when the tool says `isError` |
+
+`app` is `InstalledGoatApp` of `types.ts`, with `railPinned`, `sidebarPinned`, `sidebarItems`, `secretBindings` and
+`webhookBindings`.
+
+## For authors of a bridge
+
+- The server speaks MCP over Streamable HTTP with `initialize`, and gets `Authorization: Bearer <secret>` with each request.
+  A tool has 60 seconds, an answer 1 MiB. Rows for the sidebar go into `_meta["goat/sidebarItems"]` of a result.
+- A webhook is `POST /api/apps/webhooks/{appId}/{hookId}` with at most 64 KiB and 60 times a minute. `<name>-Signature`
+  holds the HMAC-SHA256 in hex, with or without `sha256=`. The key is the text of the secret as it is shown, a
+  `whsec_` included.
+- Send `<name>-Timestamp` in Unix seconds and sign `<timestamp>.<body>`. It may be five minutes off. Without it the body is
+  signed alone and has to be a JSON object with an id of its own, because the same body counts as a repetition for 72
+  hours.
+- 200 means taken, with `repeated: true` when it was taken before. 401 and 404 will not change by trying again. 429 and
+  503 say in `Retry-After` when to try again.
 
 ## Active Branches/SHAs
 
@@ -65,6 +111,14 @@ NOT RUN: everything, the work has just started.
    answer. An app that declares `ui.sidebar` is written into the client's own frame page. That page's policy and lockdown
    come first, so there the allowlist, WebAssembly and `fetch` of bundle files do not work.
 4. A server elsewhere reaches the webhook route only through a tunnel that keeps the local Host name. The isolated
-   listener and the Pen relay serve `/v1/hooks` only.
+   listener and the Pen relay serve `/v1/hooks` only. `GOAT2_ALLOWED_HOSTS` can name the Host of a tunnel.
 5. MCP servers that speak only revision 2026-07-28, which has no `initialize`, are refused.
 6. A server can hand a secret it was given back in pieces. Scrubbing covers whole values only.
+7. The bot or thread a webhook wakes reads a stranger's words with the rights it has. The frame around them and the card
+   for managing apps do not stop an agent in full access from following them with its other tools. The owner should
+   choose a bot with few rights for a bridge that strangers can write to.
+8. A crash between the wake and the new entry in the store lets the same delivery wake once more.
+9. A page that is on screen keeps the network policy it came with after `set_bridge` until its window loads it again. It
+   loses storage and tools at once.
+10. `goat2` writes a history of the uses of Vault entries since 2026-12-31 (`vault/audit.rs`). The baseline of this branch
+    has none, so `resolve_for_app` has to write its line there when the branches meet.
