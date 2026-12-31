@@ -76,22 +76,29 @@ pub(super) async fn take_parts(
         let answer = answer.ok()?.ok()?;
         Some(serde_json::from_value(answer["filledFields"].clone()).unwrap_or_default())
     };
-    let own = json!({"kind": "card", "origin": card_origin, "wide": true});
-    let page = ask(on, own).await.ok_or_else(|| refused(UNCLEAR))?;
-    let page = page.iter().any(|part| part == "number");
+    // The form a fill types into, and then any form of the page.
+    let near = json!({"kind": "card", "origin": card_origin, "id": values.args["id"]});
+    let anywhere = json!({"kind": "card", "origin": card_origin, "wide": true});
+    let has_number = |parts: Vec<String>| parts.iter().any(|part| part == "number");
+    let near = ask(on, near).await.map(has_number);
+    let page = ask(on, anywhere).await.map(has_number);
+    let (Some(near), Some(page)) = (near, page) else {
+        return Err(refused(UNCLEAR));
+    };
     let asked = join_all(found.shown.iter().map(|g| ask(&g.on, args_for(g)))).await;
-    let nowhere = found.left_out && !page && asked.iter().flatten().all(Vec::is_empty);
-    let chosen = choose(page, &asked);
-    let Some(chosen) = chosen.map_err(|reason| {
-        refused(if nowhere {
-            "top_origin_mismatch"
-        } else {
-            reason
-        })
-    })?
-    else {
-        values.args["seen"] = json!(true);
-        return Ok(Vec::new());
+    let chosen = choose(near || page, &asked);
+    let nothing_asks = asked
+        .iter()
+        .all(|parts| parts.as_ref().is_some_and(Vec::is_empty));
+    if found.left_out && !near && !page && nothing_asks {
+        return Err(refused("top_origin_mismatch"));
+    }
+    values.args["seen"] = json!(true);
+    let Some(chosen) = chosen.map_err(refused)? else {
+        return match near {
+            true => Ok(Vec::new()),
+            false => Err(refused(UNCLEAR)),
+        };
     };
     let mut frames: Vec<_> = found.shown.into_iter().zip(asked).collect();
     let first = frames.remove(chosen);

@@ -103,7 +103,7 @@ async fn a_gateway_frame_gets_only_the_parts_it_shows_and_only_on_the_cards_own_
     let (members, moving) = ("ads.shop.localhost", "promo.shop.localhost");
     let both = format!("{number}{rest}");
     let moves = r##"<script>location.replace("https://pay.gateway.localhost/number")</script>"##;
-    let own = r##"<input id="holder" autocomplete="cc-name"><script>track(holder)</script>"##;
+    let own = r##"<input style="display:none" autocomplete="cc-name"><input id="holder" autocomplete="cc-name"><script>track(holder)</script>"##;
     let shop = async |body: &str| {
         let page = format!(r##"<input aria-label="Member email">{body}"##);
         let hosts = [
@@ -154,6 +154,7 @@ async fn a_gateway_frame_gets_only_the_parts_it_shows_and_only_on_the_cards_own_
 
     // Nothing is typed, and the ref stays usable, unless exactly one form clearly takes the card.
     let field = r##"<input id="holder" autocomplete="cc-number"><script>track(holder)</script>"##;
+    let two_forms = format!("<form><input autofocus></form><form>{field}</form>");
     let late = other.replace(
         "<iframe",
         r##"<p style="height:9000px"></p><iframe loading="lazy""##,
@@ -166,8 +167,9 @@ async fn a_gateway_frame_gets_only_the_parts_it_shows_and_only_on_the_cards_own_
         (format!("{own}{gift}"), "card_form_unclear"),
         (format!("{own}{}", hidden("opacity:0")), "card_form_unclear"),
         // The person's cursor is in another form than the page's own card.
+        (format!("{two_forms}{number}"), "card_form_unclear"),
         (
-            format!("<form><input autofocus></form><form>{field}</form>{number}"),
+            format!("{two_forms}{}", hidden("opacity:0")),
             "card_form_unclear",
         ),
         (frame(members), "top_origin_mismatch"),

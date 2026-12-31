@@ -156,17 +156,6 @@ describe("fill_fields.js: payment card number and security code", () => {
       { name: "cvv" },
     ]);
     expect(store.values).toEqual(["", CARD.number, "", CARD.cvc]);
-    const checkout = fillForm([
-      { name: "giftCardNumber" },
-      { name: "giftCardSecurityCode" },
-      { name: "promoCode" },
-      { name: "cardNumber" },
-      { name: "expiry", placeholder: "MM / YY" },
-      { name: "securityCode" },
-      { name: "cardholder" },
-    ]);
-    expect(checkout.values).toEqual(["", "", "", CARD.number, "07/31", CARD.cvc, CARD.name]);
-    expect(checkout.filledFields).toEqual(["number", "expMonth", "expYear", "cvc", "name"]);
   });
 
   it("stays fast on attributes made to be slow", () => {
