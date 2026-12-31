@@ -39,7 +39,7 @@ list](./2026-12-31-attached-chrome-allowlist.md).
 - A blocked frame inside a page holds live frames back until the page itself is replaced or the tab is attached anew.
 
 ## Verification
-Built on `a3ccab19ca`. Each repair was switched off once, and a test failed each time (20 of 20 at `e67fadddc7`, 15 of
+Built on `141473c222`. Each repair was switched off once, and a test failed each time (20 of 20 at `e67fadddc7`, 15 of
 15 at `37a671013e`, 12 of 12 at `b1189e872f`, 12 of 12 at `0b24f6ccc1`, and 9 of 9 for the repairs after its review). Chrome for Testing 159
 through the real broker: 9 of 9 suites. Exact commands are in the pull request.
 - NOT RUN: a tab dragged by hand, and an update delivered by the Chrome Web Store. Both are covered with a faked Chrome
