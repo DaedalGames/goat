@@ -151,14 +151,14 @@ it('keeps only live workers in the graph and restores searchable history for 190
     const stop = panel.querySelector<HTMLButtonElement>('button[aria-label="Stop this thread’s subagents"]')
     expect(stop).not.toBeNull()
     const graph = panel.querySelector<HTMLElement>('[data-worker-graph]')!
-    graph.style.width = '340px'
-    expect(Math.min(stop!.offsetWidth, stop!.offsetHeight)).toBeGreaterThanOrEqual(44)
-    expect(graph.scrollWidth).toBe(graph.clientWidth)
     const original = document.documentElement.style.fontSize
     try {
-      document.documentElement.style.fontSize = '12px'
-      expect(Math.min(stop!.offsetWidth, stop!.offsetHeight)).toBeGreaterThanOrEqual(44)
-      expect(graph.scrollWidth).toBe(graph.clientWidth)
+      for (const font of [original, '12px']) for (const width of [340, 384, 540]) {
+        document.documentElement.style.fontSize = font
+        graph.style.width = width + 'px'
+        expect(Math.min(stop!.offsetWidth, stop!.offsetHeight)).toBeGreaterThanOrEqual(44)
+        expect(graph.scrollWidth).toBe(graph.clientWidth)
+      }
     } finally { document.documentElement.style.fontSize = original }
     graph.style.removeProperty('width')
     expect(panel.querySelector('li li button')?.textContent).toContain('Check narrow panels')

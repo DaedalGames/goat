@@ -96,7 +96,7 @@ export function AgentStopButton({ graph, onStop }: { graph: Graph | undefined; o
   const scoped = graph && (graph.launched > 0 || graph.liveDetails.some(entry => entry.parentThreadId !== graph.tree.key));
   const label = t(scoped ? "agents.graph.stopDirect" : "agents.stopAll");
   const button = <button type="button" aria-label={label} onClick={onStop}
-    className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-2">
+    className="inline-flex size-[44px] shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-2">
     <AgentStopIcon size={12} />
   </button>;
   return scoped ? <Tooltip><TooltipTrigger render={button} /><TooltipPopup>{label}</TooltipPopup></Tooltip> : button;

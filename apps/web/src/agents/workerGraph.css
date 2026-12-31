@@ -10,6 +10,8 @@
 .worker-dashed { border-top: .125rem dashed var(--signal-unread); }
 .worker-well { background: var(--surface-code-well); }
 [data-worker-graph] .goat2-segment { white-space: normal; }
+[data-worker-graph] .goat2-segmented { --segment-min-height: max(44px, 2.75rem); }
+[data-worker-graph] button { min-width: 44px; min-height: max(44px, 2.75rem); }
 .worker-branches { position: relative; flex: none; padding-left: var(--edge); }
 .worker-branches > svg {
   position: absolute;
@@ -64,6 +66,4 @@ button.worker-card:focus-visible { outline: .125rem solid var(--goat2-focus-ring
   .worker-card[data-worker="root"] { width: 7.75rem; }
   .worker-card[data-worker="sub"] { width: 10.5rem; padding: .5rem; }
   .worker-card > span:last-child { flex-wrap: wrap; row-gap: .25rem; }
-  [data-worker-graph] .goat2-segmented { --segment-min-height: max(44px, 2.75rem); }
-  [data-worker-graph] button { min-width: 44px; min-height: max(44px, 2.75rem); }
 }
