@@ -173,6 +173,10 @@ export function RemoteBrowserStage({
 
   const handlePointerUp = (ev: ReactPointerEvent<HTMLDivElement>) => {
     const wasDragging = draggingRef.current;
+    if (wasDragging && !frame.ready()) {
+      onClearOrRecoverDrag(ev.currentTarget, inControl);
+      return;
+    }
     const prevPointerId = activeDragRef.current?.pointerId ?? (typeof ev.pointerId === "number" ? ev.pointerId : null);
     draggingRef.current = false;
     activeDragRef.current = null;

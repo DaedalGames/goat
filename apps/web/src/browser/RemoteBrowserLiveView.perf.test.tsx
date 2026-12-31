@@ -114,10 +114,7 @@ function flushRaf() {
 }
 
 function setDpr(dpr: number) {
-  Object.defineProperty(window, "devicePixelRatio", {
-    configurable: true,
-    value: dpr,
-  });
+  Object.defineProperty(window, "devicePixelRatio", { configurable: true, value: dpr });
 }
 
 let cleanup: (() => Promise<void>) | undefined;
@@ -307,51 +304,52 @@ describe("G2-LVW-4 RemoteBrowserLiveView rAF coalescing, drag recovery, and DPR 
     ]);
   });
 
-  it("recovers stuck drags via safe mouse-up cleanup on pointercancel, window blur, and ev.buttons === 0", async () => {
-    const { fake, stage } = await mountInteractive(1);
+  it("releases a drag once on cancellation, blur, lost buttons or capture failure", async () => {
+    const { fake, container, send } = await mountInteractive();
+    const mouse = { type: "mouse", x: 720, y: 405, button: "left", clickCount: 1, modifiers: 0 };
+    const center = { bubbles: true, clientX: 400, clientY: 400, button: 0 };
+    const failCapture = () => fake.previewSubs[0]!.cb({ type: "unavailable", reason: "captureFailed" });
+    const drag = async (end: (stage: HTMLElement) => void, x = mouse.x) => {
+      const stage = container.querySelector<HTMLElement>("[data-remote-browser-stage]")!;
+      fake.inputCalls.length = 0;
+      await act(async () => {
+        stage.dispatchEvent(new MouseEvent("pointerdown", { ...center, buttons: 1, detail: 1 }));
+        end(stage);
+      });
+      expect(fake.inputCalls).toEqual([
+        { ...mouse, action: "down", buttons: 1 },
+        { ...mouse, action: "up", buttons: 0, x },
+      ]);
+    };
 
-    // 1. pointercancel while dragging sends safe mouse up.
-    await act(async () => {
-      stage.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, clientX: 400, clientY: 400, button: 0, buttons: 1, detail: 1 }));
-      stage.dispatchEvent(new MouseEvent("pointercancel", { bubbles: true, clientX: 400, clientY: 400, button: 0, buttons: 0 }));
-    });
-    expect(fake.inputCalls).toEqual([
-      { type: "mouse", action: "down", x: 720, y: 405, button: "left", buttons: 1, clickCount: 1, modifiers: 0 },
-      { type: "mouse", action: "up", x: 720, y: 405, button: "left", buttons: 0, clickCount: 1, modifiers: 0 },
-    ]);
-
-    // 2. window blur while dragging sends safe mouse up (and duplicate blur is a no-op).
-    fake.inputCalls.length = 0;
-    await act(async () => {
-      stage.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, clientX: 400, clientY: 400, button: 0, buttons: 1, detail: 1 }));
+    expect(fake.inputCalls).toEqual([]);
+    await drag((stage) => stage.dispatchEvent(new MouseEvent("pointercancel", { ...center, buttons: 0 })));
+    await drag(() => {
       window.dispatchEvent(new Event("blur"));
       window.dispatchEvent(new Event("blur"));
     });
-    expect(fake.inputCalls).toEqual([
-      { type: "mouse", action: "down", x: 720, y: 405, button: "left", buttons: 1, clickCount: 1, modifiers: 0 },
-      { type: "mouse", action: "up", x: 720, y: 405, button: "left", buttons: 0, clickCount: 1, modifiers: 0 },
-    ]);
-
-    // 3. pointermove observing ev.buttons === 0 while dragging recovers with safe mouse up and continues non-drag move.
-    fake.inputCalls.length = 0;
-    await act(async () => {
-      stage.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, clientX: 400, clientY: 400, button: 0, buttons: 1, detail: 1 }));
-      stage.dispatchEvent(new MouseEvent("pointermove", { bubbles: true, clientX: 600, clientY: 400, buttons: 0 }));
-    });
-    expect(fake.inputCalls).toEqual([
-      { type: "mouse", action: "down", x: 720, y: 405, button: "left", buttons: 1, clickCount: 1, modifiers: 0 },
-      { type: "mouse", action: "up", x: 1080, y: 405, button: "left", buttons: 0, clickCount: 1, modifiers: 0 },
-    ]);
+    await drag((stage) => {
+      stage.dispatchEvent(new MouseEvent("pointermove", { ...center, clientX: 600, buttons: 0 }));
+    }, 1080);
     await act(async () => flushRaf());
     expect(fake.inputCalls[2]).toEqual({
-      type: "mouse",
-      action: "move",
-      x: 1080,
-      y: 405,
-      button: "none",
-      buttons: 0,
-      clickCount: 0,
-      modifiers: 0,
+      ...mouse, action: "move", x: 1080, button: "none", buttons: 0, clickCount: 0,
+    });
+
+    await drag((stage) => {
+      stage.dispatchEvent(new WheelEvent("wheel", { ...center, cancelable: true, deltaY: 30 }));
+      failCapture();
+    });
+    await act(async () => flushRaf());
+    expect(fake.inputCalls).toHaveLength(2);
+    expect(fake.client.liveViewInput).toHaveBeenLastCalledWith({
+      threadId: "t-perf", surface: "browser", tabId: "tab-1", event: { ...mouse, action: "up", buttons: 0 },
+    });
+    await act(async () => send(2));
+    await drag((stage) => {
+      failCapture();
+      stage.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Enter", code: "Enter", keyCode: 13 }));
+      stage.dispatchEvent(new MouseEvent("pointerup", { ...center, clientX: 600, buttons: 0 }));
     });
   });
 
@@ -378,12 +376,8 @@ describe("G2-LVW-4 RemoteBrowserLiveView rAF coalescing, drag recovery, and DPR 
     // Control is revoked while stage stays mounted before rAF runs.
     await act(async () => {
       fake.emitControl({
-        threadId: "t-perf",
-        surface: "browser",
-        tabId: "tab-1",
-        controller: "anotherViewer",
-        canOperate: false,
-        generation: 99,
+        threadId: "t-perf", surface: "browser", tabId: "tab-1",
+        controller: "anotherViewer", canOperate: false, generation: 99,
       });
     });
 
@@ -409,19 +403,13 @@ describe("G2-LVW-4 RemoteBrowserLiveView rAF coalescing, drag recovery, and DPR 
       const { fake } = await mountInteractive(1);
       expect(fake.previewSubs.at(-1)?.input).toMatchObject({ maxWidth: 960, frameIntervalMs: 125 });
 
-      // Transition 1: 1 -> 1.5 via matchMedia only (no resize).
-      await act(async () => {
-        setDpr(1.5);
-        for (const fn of [...(mediaListeners.get("(resolution: 1dppx)") ?? [])]) fn();
-      });
-      expect(fake.previewSubs.at(-1)?.input).toMatchObject({ maxWidth: 1440, frameIntervalMs: 125 });
-
-      // Transition 2: 1.5 -> 2 via re-armed matchMedia (no resize).
-      await act(async () => {
-        setDpr(2);
-        for (const fn of [...(mediaListeners.get("(resolution: 1.5dppx)") ?? [])]) fn();
-      });
-      expect(fake.previewSubs.at(-1)?.input).toMatchObject({ maxWidth: 1920, frameIntervalMs: 167 });
+      for (const [from, to, maxWidth, frameIntervalMs] of [[1, 1.5, 1440, 125], [1.5, 2, 1920, 167]] as const) {
+        await act(async () => {
+          setDpr(to);
+          for (const fn of [...(mediaListeners.get(`(resolution: ${from}dppx)`) ?? [])]) fn();
+        });
+        expect(fake.previewSubs.at(-1)?.input).toMatchObject({ maxWidth, frameIntervalMs });
+      }
     } finally {
       window.matchMedia = origMatchMedia;
     }

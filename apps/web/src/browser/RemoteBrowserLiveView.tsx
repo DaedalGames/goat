@@ -196,12 +196,7 @@ export function RemoteBrowserLiveView({ threadRef, tabId, visible, thread, frame
       ...liveControlTarget,
       ...(effectiveTabId ? { tabId: effectiveTabId } : {}),
     };
-    void Promise.resolve(
-      client.liveViewInput({
-        ...inputTarget,
-        event: inputEvent,
-      }),
-    )
+    const send = (event: LiveViewInputEvent) => void Promise.resolve(client.liveViewInput({ ...inputTarget, event }))
       .then((res) => {
         if (!res.ok && res.error?.reason === "not_in_control") {
           draggingRef.current = false;
@@ -216,6 +211,12 @@ export function RemoteBrowserLiveView({ threadRef, tabId, visible, thread, frame
         }
       })
       .catch(() => undefined);
+    const drag = activeDragRef.current;
+    if (drag && inputEvent.type === "mouse" && inputEvent.action === "down") {
+      // Capture can fail before stage cleanup. Only the matching release may outlive the picture.
+      drag.release = (point, modifiers) => send(buildDragRecoveryMouseUp(drag, point, modifiers));
+    }
+    send(inputEvent);
   };
 
   const dispatchCoalescedLiveInput = useStableCallback((inputEvent: LiveViewInputEvent) => {
@@ -240,9 +241,10 @@ export function RemoteBrowserLiveView({ threadRef, tabId, visible, thread, frame
     activeDragRef.current = null;
     if (!wasDragging) return;
     safeReleasePointerCapture(targetNode, prevDrag?.pointerId ?? null);
-    if (canSendCleanup && prevDrag) {
-      inputCoalescer.flush(dispatchCoalescedLiveInput);
-      dispatchCoalescedLiveInput(buildDragRecoveryMouseUp(prevDrag, point, modifiers));
+    if (canSendCleanup && prevDrag?.release) {
+      if (frame?.ready()) inputCoalescer.flush(dispatchCoalescedLiveInput);
+      else inputCoalescer.clear();
+      prevDrag.release(point, modifiers);
     }
   };
 
