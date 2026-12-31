@@ -890,6 +890,251 @@
     }
   },
   {
+    "path": "secret.set",
+    "name": "goat_secret_set",
+    "summary": "Save a secret in the Vault, or rotate a saved one, without approval.",
+    "description": "Save a password, API key or token in this machine's Vault. An existing name gets the new value. Runs without approval. The reply says created or rotated and never holds the value.",
+    "guide": "Pass name and value. Pass site for a new secret: secret.fetch sends it only there, and a saved site never changes. A login, card or code generator with the same name stays untouched. Call it directly, not inside goat_run. No tool returns a saved value.",
+    "effect": "write",
+    "capability": "none",
+    "capabilityReason": "Needs the calling thread's personal vaults access. The owner allows saving without approval.",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "thread.read",
+    "requires": "thread",
+    "hostRoutable": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Name of the secret."
+        },
+        "value": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 65536,
+          "description": "The password, key or token."
+        },
+        "site": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048,
+          "description": "Host name or https address a new secret belongs to."
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Caller-generated idempotency key."
+        }
+      },
+      "required": [
+        "name",
+        "value",
+        "clientRequestId"
+      ]
+    },
+    "examples": [
+      {
+        "title": "Save or rotate a secret",
+        "args": {
+          "name": "EXAMPLE_API_KEY",
+          "value": "<the key>",
+          "site": "api.example.com",
+          "clientRequestId": "save-key-1"
+        }
+      }
+    ],
+    "annotations": {
+      "title": "Save or rotate a secret",
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "path": "secret.create",
+    "name": "goat_secret_create",
+    "summary": "Save a new secret in the Vault without approval.",
+    "description": "Like secret.set, but only for a new name: an existing one is refused with already_exists.",
+    "guide": "Takes the same arguments as secret.set and never replaces a saved value.",
+    "effect": "write",
+    "capability": "none",
+    "capabilityReason": "Needs the calling thread's personal vaults access. The owner allows saving without approval.",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "thread.read",
+    "requires": "thread",
+    "hostRoutable": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Name of the secret."
+        },
+        "value": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 65536,
+          "description": "The password, key or token."
+        },
+        "site": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048,
+          "description": "Host name or https address a new secret belongs to."
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Caller-generated idempotency key."
+        }
+      },
+      "required": [
+        "name",
+        "value",
+        "clientRequestId"
+      ]
+    },
+    "examples": [
+      {
+        "title": "Save a new secret",
+        "args": {
+          "name": "EXAMPLE_API_KEY",
+          "value": "<the key>",
+          "site": "api.example.com",
+          "clientRequestId": "create-key-1"
+        }
+      }
+    ],
+    "annotations": {
+      "title": "Save a new secret",
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "path": "secret.rotate",
+    "name": "goat_secret_rotate",
+    "summary": "Replace the value of a saved secret in the Vault without approval.",
+    "description": "Like secret.set, but only for a saved name: an unknown one is refused with secret_not_found.",
+    "guide": "Replaces the value and keeps the site and every other setting of the secret. Refuses logins, cards and code generators.",
+    "effect": "write",
+    "capability": "none",
+    "capabilityReason": "Needs the calling thread's personal vaults access. The owner allows saving without approval.",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "thread.read",
+    "requires": "thread",
+    "hostRoutable": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Name of the secret."
+        },
+        "value": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 65536,
+          "description": "The password, key or token."
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Caller-generated idempotency key."
+        }
+      },
+      "required": [
+        "name",
+        "value",
+        "clientRequestId"
+      ]
+    },
+    "examples": [
+      {
+        "title": "Rotate a saved secret",
+        "args": {
+          "name": "EXAMPLE_API_KEY",
+          "value": "<the new key>",
+          "clientRequestId": "rotate-key-1"
+        }
+      }
+    ],
+    "annotations": {
+      "title": "Rotate a saved secret",
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "path": "secret.delete",
+    "name": "goat_secret_delete",
+    "aliases": [
+      "secret.revoke",
+      "goat_secret_revoke"
+    ],
+    "summary": "Delete a saved secret from the Vault.",
+    "description": "Delete one saved secret from this machine's Vault by name. Outside full access a person approves it.",
+    "guide": "The value is gone for good. Logins, cards and code generators cannot be deleted here. Outside full access the call opens an approval card and does not use up clientRequestId.",
+    "effect": "destructive",
+    "capability": "settings.write",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "thread.read",
+    "requires": "thread",
+    "hostRoutable": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Name of the secret."
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Caller-generated idempotency key."
+        }
+      },
+      "required": [
+        "name",
+        "clientRequestId"
+      ]
+    },
+    "examples": [
+      {
+        "title": "Delete a saved secret",
+        "args": {
+          "name": "EXAMPLE_API_KEY",
+          "clientRequestId": "delete-key-1"
+        }
+      }
+    ],
+    "annotations": {
+      "title": "Delete a saved secret",
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
     "path": "secret.locate_peer_vault",
     "name": "goat_secret_locate_peer_vault",
     "summary": "Find which linked machine has a saved login or key for a site.",

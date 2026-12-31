@@ -653,6 +653,8 @@ fn registry_schema_fields_match_structs() {
             "skill.set_enabled" => fields::<control_extended::SkillSetEnabledArgs>(e),
             "secret.list" => fields::<control_extended::SecretListArgs>(e),
             "secret.fetch" => fields::<control_extended::SecretFetchArgs>(e),
+            "secret.set" | "secret.create" | "secret.rotate" => fields::<control_extended::SecretSaveArgs>(e),
+            "secret.delete" => fields::<control_extended::SecretDeleteArgs>(e),
             "secret.locate_peer_vault" => {
                 fields::<goat2_host_ports::mcp::remote_vault::LocatePeerVaultArgs>(e)
             }

@@ -1958,9 +1958,9 @@ const [readRes, searchRes] = await goat.parallel([
   { path: "memory.search", args: { query: "Authorization: Bearer abcdefgh12345678" } }
 ]);
 const taskRes = await goat.task({ task: "Check Authorization: Bearer abcdefgh12345678" });
+try { await goat.call("secret.set", { name: "K", value: "abcdefgh12345678" }); } catch {}
 return {
-  described: Boolean(desc),
-  listed: list.threads.length,
+  described: Boolean(desc), listed: list.threads.length,
   readTitle: readRes.title,
   hits: searchRes.hits.length,
   taskId: taskRes.taskId
@@ -1983,7 +1983,7 @@ return {
     };
     assert_eq!(value["status"], "completed", "{value}");
     assert_eq!(value["title"], "Inspect workspace", "{value}");
-    assert_eq!(value["innerCallsTotal"], 5, "{value}");
+    assert_eq!(value["innerCallsTotal"], 6, "{value}");
     // Model-facing MCP result intentionally omits the full `innerCalls` array to protect the
     // Antigravity 8 KiB outbound cap; the UI receives full `innerCalls` via Host progress/CellRecovery.
     assert!(
@@ -2021,34 +2021,36 @@ return {
     let finished = host.finished_progress.lock().unwrap();
     assert_eq!(finished.len(), 1);
     assert_eq!(finished[0].0.as_deref(), Some("Inspect workspace"));
-    assert_eq!(finished[0].1.len(), 5);
-    assert_eq!(finished[0].2, 5);
+    assert_eq!((finished[0].1.len(), finished[0].2), (6, 6));
 
     let calls = &finished[0].1;
     let paths: Vec<&str> = calls.iter().map(|c| c.path.as_str()).collect();
-    assert!(paths.contains(&"goat.describe"), "{paths:?}");
-    assert!(paths.contains(&"thread.list"), "{paths:?}");
-    assert!(paths.contains(&"thread.read"), "{paths:?}");
-    assert!(paths.contains(&"memory.search"), "{paths:?}");
-    assert!(paths.contains(&"task.create"), "{paths:?}");
+    for path in [
+        "goat.describe",
+        "thread.list",
+        "thread.read",
+        "memory.search",
+        "task.create",
+        "secret.set",
+    ] {
+        assert!(paths.contains(&path), "{path} not in {paths:?}");
+    }
 
     for call in calls {
+        if call.path == "secret.set" {
+            assert!(
+                call.status != "completed" && call.args_summary.is_none(),
+                "{call:?}"
+            );
+            continue;
+        }
         assert_eq!(call.status, "completed", "{call:?}");
         assert!(call.duration_ms.is_some(), "{call:?}");
         if matches!(call.path.as_str(), "thread.read" | "memory.search") {
             assert_eq!(call.parallel, Some(true), "parallel flag missing: {call:?}");
         }
-        if let Some(args_sum) = call.args_summary.as_deref() {
-            assert!(
-                !args_sum.contains("abcdefgh12345678"),
-                "secret leaked in argsSummary: {args_sum}"
-            );
-        }
-        if let Some(sum) = call.summary.as_deref() {
-            assert!(
-                !sum.contains("abcdefgh12345678"),
-                "secret leaked in summary: {sum}"
-            );
+        for shown in [&call.args_summary, &call.summary].into_iter().flatten() {
+            assert!(!shown.contains("abcdefgh12345678"), "{shown}");
         }
     }
 }

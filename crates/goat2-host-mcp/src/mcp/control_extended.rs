@@ -4,7 +4,7 @@
 //! The host-backed handlers and `precheck_write` stay in goat2-host `mcp/control_extended.rs` (PART_HOT
 //! Wave 2 W2-mcp), which re-exports this module.
 
-use serde::de::DeserializeOwned;
+use serde::de::{DeserializeOwned, Error};
 use serde_json::Value;
 
 use goat2_host_ports::mcp::control_plane;
@@ -23,6 +23,7 @@ pub fn is_write_path(path: &str) -> bool {
             | "skill.set_enabled"
             | "workflow.run"
             | "secret.fetch"
+            | "secret.delete"
             | "control.run"
     )
 }
@@ -76,6 +77,12 @@ pub fn validate(path: &str, args: &Value) -> Option<Result<(), serde_json::Error
         "skill.set_enabled" => Some(check_decode::<SkillSetEnabledArgs>(args)),
         "secret.list" => Some(check_decode::<SecretListArgs>(args)),
         "secret.fetch" => Some(check_decode::<SecretFetchArgs>(args)),
+        _ if takes_secret_value(path) => Some(
+            decode_secret_save(path, args)
+                .map(drop)
+                .map_err(Error::custom),
+        ),
+        "secret.delete" => Some(decode_secret_delete(args).map(drop).map_err(Error::custom)),
         "secret.locate_peer_vault" => Some(check_decode::<
             goat2_host_ports::mcp::remote_vault::LocatePeerVaultArgs,
         >(args)),

@@ -308,6 +308,32 @@ impl ManagedSecretsVault {
         self.add(name, scope, domain, description, Content::Item(item))
     }
 
+    /// The entry that is read by this name. The sealed item decides, because the list can lose what kind an item is: a
+    /// login, a card or a code generator is never found. Refuses an item that is never shared with an agent.
+    pub fn find_by_name(&self, name: &str) -> Result<Option<ManagedSecretEntry>, VaultError> {
+        let name = validate_name(name)?;
+        let _dir_guard = self.dir_lock.lock().unwrap_or_else(|p| p.into_inner());
+        for entry in self.read_index()?.entries {
+            if !entry.name.eq_ignore_ascii_case(&name) {
+                continue;
+            }
+            if self.core.is_item(&managed_record(&entry))? {
+                let item = match self.read_item(&entry) {
+                    Err(_) if !is_listed_by_name(&entry) => continue,
+                    item => item?,
+                };
+                if !is_read_by_name(&item.kind()) || !item.name.eq_ignore_ascii_case(&name) {
+                    continue;
+                }
+                if item.access == VaultAgentAccessPolicy::NeverShare {
+                    return Err(VaultError::Refused);
+                }
+            }
+            return Ok(Some(entry));
+        }
+        Ok(None)
+    }
+
     pub(crate) fn read_item(&self, entry: &ManagedSecretEntry) -> Result<VaultItem, VaultError> {
         self.core
             .open_record_as(Format::Item, &managed_record(entry))?
