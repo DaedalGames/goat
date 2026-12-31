@@ -25,128 +25,71 @@ interface PreloadHarness {
   readonly overlayHosts: () => ReadonlyArray<FakeDomElement>;
 }
 
-interface FakeDomElement {
+type FakeEvent = Record<string, unknown>;
+class FakeDomElement {
   readonly tagName: string;
   readonly attributes: Map<string, string>;
-  readonly style: Record<string, string>;
-  readonly children: FakeDomElement[];
-  readonly listeners: Map<string, Array<(event: Record<string, unknown>) => void>>;
+  readonly style: Record<string, string> = {};
+  readonly children: FakeDomElement[] = [];
+  readonly listeners = new Map<string, Array<(event: FakeEvent) => void>>();
   className: string;
   type: string;
   value: string;
-  placeholder: string;
-  textContent: string;
-  parentElement: FakeDomElement | null;
-  shadowRoot: FakeDomElement | null;
-  shadowMode: string | null;
-  removed: boolean;
-  readonly setAttribute: (name: string, val: string) => void;
-  readonly getAttribute: (name: string) => string | null;
-  readonly hasAttribute: (name: string) => boolean;
-  readonly append: (...nodes: FakeDomElement[]) => void;
-  readonly remove: () => void;
-  readonly attachShadow: (init?: { readonly mode?: string }) => FakeDomElement;
-  readonly addEventListener: (type: string, fn: (event: Record<string, unknown>) => void) => void;
-  readonly dispatch: (type: string, event?: Record<string, unknown>) => void;
-  readonly focus: () => void;
-  readonly getBoundingClientRect: () => { left: number; top: number; width: number; height: number };
-  readonly cloneNode: () => FakeDomElement;
-  readonly querySelectorAll: (selector: string) => FakeDomElement[];
-  readonly outerHTML: string;
+  placeholder = "";
+  textContent = "";
+  parentElement: FakeDomElement | null = null;
+  shadowRoot: FakeDomElement | null = null;
+  shadowMode: string | null = null;
+  constructor(tag: string, attrs: Record<string, string> = {}) {
+    this.tagName = tag.toUpperCase();
+    this.attributes = new Map(Object.entries(attrs));
+    this.className = attrs["class"] ?? "";
+    this.type = attrs["type"] ?? "";
+    this.value = attrs["value"] ?? "";
+  }
+  setAttribute(name: string, value: string) { this.attributes.set(name, value); }
+  getAttribute(name: string) { return this.attributes.get(name) ?? null; }
+  hasAttribute(name: string) { return this.attributes.has(name); }
+  append(...nodes: FakeDomElement[]) {
+    for (const node of nodes) node.parentElement = this;
+    this.children.push(...nodes);
+  }
+  remove() {
+    const siblings = this.parentElement?.children ?? [];
+    if (siblings.includes(this)) siblings.splice(siblings.indexOf(this), 1);
+    this.parentElement = null;
+  }
+  attachShadow(init?: { readonly mode?: string }) {
+    this.shadowMode = init?.mode ?? null;
+    return (this.shadowRoot = new FakeDomElement("shadow-root"));
+  }
+  addEventListener(type: string, listener: (event: FakeEvent) => void) {
+    this.listeners.set(type, [...(this.listeners.get(type) ?? []), listener]);
+  }
+  dispatch(type: string, event: FakeEvent = {}) {
+    const ignore = () => undefined;
+    const full = { isTrusted: true, preventDefault: ignore, stopPropagation: ignore, stopImmediatePropagation: ignore, ...event };
+    for (const listener of this.listeners.get(type) ?? []) listener(full);
+  }
+  focus() {}
+  getBoundingClientRect() { return { left: 20, top: 40, width: 120, height: 36 }; }
+  cloneNode() {
+    const copy = new FakeDomElement(this.tagName, Object.fromEntries(this.attributes));
+    copy.textContent = this.textContent;
+    copy.append(...this.children.map((child) => child.cloneNode()));
+    return copy;
+  }
+  querySelectorAll(selector: string): FakeDomElement[] {
+    const wanted = selector.toUpperCase().split(",").map((part) => part.trim());
+    return this.children.flatMap((child) => [...(wanted.includes(child.tagName) ? [child] : []), ...child.querySelectorAll(selector)]);
+  }
+  get outerHTML(): string {
+    const attributes = [...this.attributes].map(([name, value]) => " " + name + '="' + value + '"').join("");
+    const tag = this.tagName.toLowerCase();
+    return "<" + tag + attributes + ">" + (this.children.map((child) => child.outerHTML).join("") || this.textContent) + "</" + tag + ">";
+  }
 }
-
-function makeFakeElement(tag: string, attrs: Record<string, string> = {}, rect = { left: 20, top: 40, width: 120, height: 36 }): FakeDomElement {
-  const attributes = new Map<string, string>(Object.entries(attrs));
-  const children: FakeDomElement[] = [];
-  const listeners = new Map<string, Array<(event: Record<string, unknown>) => void>>();
-  const el: FakeDomElement = {
-    tagName: tag.toUpperCase(),
-    attributes,
-    style: {},
-    children,
-    listeners,
-    className: attrs["class"] ?? "",
-    type: attrs["type"] ?? "",
-    value: attrs["value"] ?? "",
-    placeholder: "",
-    textContent: "",
-    parentElement: null,
-    shadowRoot: null,
-    shadowMode: null,
-    removed: false,
-    setAttribute(name: string, val: string) {
-      attributes.set(name, val);
-    },
-    getAttribute(name: string) {
-      return attributes.get(name) ?? null;
-    },
-    hasAttribute(name: string) {
-      return attributes.has(name);
-    },
-    append(...nodes: FakeDomElement[]) {
-      for (const node of nodes) {
-        node.parentElement = el;
-        node.removed = false;
-        children.push(node);
-      }
-    },
-    remove() {
-      el.removed = true;
-      if (el.parentElement) {
-        const idx = el.parentElement.children.indexOf(el);
-        if (idx >= 0) el.parentElement.children.splice(idx, 1);
-        el.parentElement = null;
-      }
-    },
-    attachShadow(init?: { readonly mode?: string }) {
-      const shadow = makeFakeElement("shadow-root");
-      el.shadowRoot = shadow;
-      el.shadowMode = init?.mode ?? null;
-      return shadow;
-    },
-    addEventListener(type: string, fn: (event: Record<string, unknown>) => void) {
-      const list = listeners.get(type) ?? [];
-      list.push(fn);
-      listeners.set(type, list);
-    },
-    dispatch(type: string, event: Record<string, unknown> = {}) {
-      const evt = {
-        isTrusted: true,
-        preventDefault: () => undefined,
-        stopPropagation: () => undefined,
-        stopImmediatePropagation: () => undefined,
-        ...event,
-      };
-      for (const fn of listeners.get(type) ?? []) fn(evt);
-    },
-    focus() {},
-    getBoundingClientRect: () => rect,
-    cloneNode() {
-      const copy = makeFakeElement(tag, Object.fromEntries(attributes.entries()), rect);
-      copy.textContent = el.textContent;
-      for (const child of children) copy.append(child.cloneNode());
-      return copy;
-    },
-    querySelectorAll(selector: string) {
-      const wanted = selector.split(",").map((s) => s.trim().toLowerCase());
-      const found: FakeDomElement[] = [];
-      const walk = (node: FakeDomElement) => {
-        for (const child of node.children) {
-          if (wanted.includes(child.tagName.toLowerCase())) found.push(child);
-          walk(child);
-        }
-      };
-      walk(el);
-      return found;
-    },
-    get outerHTML() {
-      const attrStr = [...attributes.entries()].map(([k, v]) => ` ${k}="${v}"`).join("");
-      const inner = children.length > 0 ? children.map((c) => c.outerHTML).join("") : el.textContent;
-      return `<${tag.toLowerCase()}${attrStr}>${inner}</${tag.toLowerCase()}>`;
-    },
-  };
-  return el;
-}
+const makeFakeElement = (tag: string, attrs?: Record<string, string>): FakeDomElement => new FakeDomElement(tag, attrs);
 
 const loadGuestPreload = (options?: Parameters<typeof loadPreload>[1]): PreloadHarness => loadPreload("guestPreload.cts", options);
 
