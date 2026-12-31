@@ -1,3 +1,4 @@
+// discipline-allow: test-bloat-ratio it also covers goat2-host-mesh/src/chrome_relay.rs and the bridge session
 //! A fake Pen node on a real control socket. The bridge, the broker and the encryption are the real ones.
 
 use std::path::Path;
