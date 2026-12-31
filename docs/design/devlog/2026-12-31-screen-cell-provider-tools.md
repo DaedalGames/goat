@@ -138,6 +138,8 @@ Reading rows (eighth pull request):
 - A random test in Chrome put secrets at random places and compared the answer with a masked evaluate of the same elements. It found none
   in 12,000 rows, and 182 in 1,000 rows of the version before. Its first form had no secrets the host knows from fields and cookies, and
   passed that version.
+- Known limit: when a page splits a secret of more than about 2,800 characters over several elements, a field that selects one of them can
+  show its part. A masked evaluate of the whole row hides it, one of that element shows it too.
 - Links and labels are masked alone, as in any evaluate call. Frames and shadow roots are not read.
 
 ## Verification Proofs
