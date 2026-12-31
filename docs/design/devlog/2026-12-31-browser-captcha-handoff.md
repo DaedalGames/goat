@@ -176,3 +176,33 @@ The review started at `41399dfc4ecd762d71a8dfc48ae1932886534586`. The comparison
   OpenSSL development files. The scoped library suites built in the existing worktree target.
 - NOT RUN: a live attached Chrome session, real phone or Desktop UI. The tests used local fixtures,
   the production transport event handler and the phone command path. No new live vendor checks were run.
+
+### Who may choose Done, and a page that changes during the look
+
+Code commit `88b15662f7556c8b78e16ab853f6fb2fd429ef63`, compared with goat2 at
+`24877dd4b5f1a7957df2e0a37dbdac12c05f6e8c`, which already holds the detection change.
+
+- Done on a CAPTCHA card is taken only from the app window of this computer and from a phone paired with this host.
+  A browser that is only signed in to the account, a temporary web session and a browser that holds the token are
+  refused in `crates/goat2-host-ws/src/ws/connection.rs` before the command runs. All of them can still dismiss the card.
+  The rule matches the exact id prefix of these cards, so no other request is affected.
+- The look for a CAPTCHA waits for the page. It ran after the last check that the page is still the same document, so a
+  document that took over during the look could get the key press. In `crates/goat2-host-screen/src/direct_cdp/ops.rs` the
+  document is now compared after the look. That check covers the ops that send input.
+- Proof: `only_this_window_and_a_paired_phone_finish_a_captcha_card` fails without the refusal of an account browser and
+  without the refusal of a token browser. `a_document_that_takes_over_during_the_captcha_look_gets_no_input` fails with
+  the old order, where the key press was sent.
+- Library suites with `--features goat2-host-kit/test-support`: host-ws 854 passed and one ignored, host-core 854 passed
+  and three ignored, host-mcp-dispatch 962 passed and one ignored. Screen passed 1,424 with one ignored and failed the two
+  known selector and WebGL cases.
+- host-mcp passed 625 with one ignored and one failure, `dns_resolution_failure_keeps_pending_revocation_for_retry`. The
+  resolver of the test machine answers `.invalid` names with an address, and the test needs that lookup to fail.
+- After these suites a test-only commit gave the repeated values of `direct_cdp/contract_tests.rs` one name each, with every
+  case and assertion kept. All 11 tests of that file passed again.
+- Discipline reported zero findings and the ratchets passed. Net changes are +549 production lines, −1 test line and −1 line
+  in host-core. The production count is above the advisory 500.
+- Desktop screen and preview automation tests: 344 passed and two failed. `AutomationSecretFence.test.ts` uses syntax that
+  Node 22 on the test machine cannot parse, and the repository asks for Node 26. `AutomationFailedOpen.test.ts` failed its
+  known case. Type check, build and the boot bundle test passed. The browser-core package passed 149.
+- Left for a following change: a hold for Desktop tabs borrowed from a person, and a card for the first refusal in Code Mode.
+- NOT RUN: the workspace suite, the packaged app, a real paired phone and an attached Chrome session.
