@@ -18,8 +18,8 @@ import type { TabLifecycleManager, TabLifecycleSessionSnapshot } from "./tabLife
 import type { UrlGuard } from "./urlGuard.ts";
 
 export const SESSION_STATE_KEY = "goatBridge.sessionState";
-/** In local storage: a pause also outlives an update of the extension and a restart of the browser. */
-export const AGENT_PAUSED_KEY = "goatBridge.agentPaused";
+/** In local storage, so a pause outlives an update and a browser restart: the tabs it took, or null without a pause. */
+export const AGENT_PAUSE_KEY = "goatBridge.agentPause";
 
 export interface PersistedSessionState {
   readonly agentTabIds: readonly number[];
@@ -187,8 +187,10 @@ export async function buildUiSnapshotHelper(deps: BridgeStateDeps): Promise<Brid
 }
 
 export async function rehydrateSessionStateHelper(deps: BridgeStateDeps): Promise<void> {
-  const kept = await deps.api.storage.local.get([AGENT_PAUSED_KEY]);
-  deps.humanYield.rehydrateAgentPause(kept[AGENT_PAUSED_KEY] === true);
+  // A pause that cannot be read may be there, so it counts as one.
+  const kept = await deps.api.storage.local.get([AGENT_PAUSE_KEY]).catch(() => ({ [AGENT_PAUSE_KEY]: [] }));
+  const taken = kept[AGENT_PAUSE_KEY];
+  deps.humanYield.rehydrateAgentPause(Array.isArray(taken) ? taken.filter((v): v is number => typeof v === "number") : null);
   const sessionArea = deps.api.storage.session;
   if (!sessionArea) return;
   try {

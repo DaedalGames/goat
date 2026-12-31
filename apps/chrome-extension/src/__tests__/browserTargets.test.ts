@@ -157,10 +157,7 @@ describe("browserTargets: 3-target manifest generation & contract validation", (
     expect(safari["minimum_chrome_version"]).toBeUndefined();
     expect(safari["browser_specific_settings"]).toBeUndefined();
     expect(Object.prototype.hasOwnProperty.call(safari, "incognito")).toBe(false);
-    expect(safari["background"]).toEqual({
-      service_worker: "background.js",
-      type: "module",
-    });
+    expect(safari["background"]).toEqual({ service_worker: "background.js", type: "module" });
     expect(safari["permissions"]).not.toContain("debugger");
     expect(safari["permissions"]).not.toContain("tabGroups");
     expect(safari["permissions"]).toContain("webNavigation");
@@ -204,9 +201,7 @@ describe("browserRuntime & auth: cross-browser detection and safe boot without C
     expect(validateExtensionIdForBrowser("a".repeat(32), "chrome")).toBe(true);
     expect(validateExtensionIdForBrowser("browser-bridge@goat.si", "chrome")).toBe(false);
     expect(validateExtensionIdForBrowser("browser-bridge@goat.si", "firefox")).toBe(true);
-    expect(validateExtensionIdForBrowser("{12345678-1234-1234-1234-123456789abc}", "firefox")).toBe(
-      true,
-    );
+    expect(validateExtensionIdForBrowser("{12345678-1234-1234-1234-123456789abc}", "firefox")).toBe(true);
     expect(validateExtensionIdForBrowser("si.goat.browser-bridge.safari", "safari")).toBe(true);
   });
 
@@ -227,10 +222,15 @@ describe("browserRuntime & auth: cross-browser detection and safe boot without C
     await expect(controller.start()).resolves.toBeUndefined();
     controller.nativePort.disconnect();
 
-    // The person's pause holds in the next worker, which has no session state to read.
+    // The person's pause holds in the next worker, which has no session state to read. A resume leaves a tab they took before.
     const [hear] = vi.mocked(minimalSafariApi.runtime.onMessage.addListener).mock.calls[0]!;
-    const reply = await new Promise((resolve) => hear({ type: "goat.ui.set_agent_paused", paused: true }, { id: minimalSafariApi.runtime.id }, resolve));
-    expect(reply).toMatchObject({ ok: true, data: { agentPaused: true } });
+    const tell = (message: object) => new Promise((resolve) => hear(message, { id: minimalSafariApi.runtime.id }, resolve));
+    await tell({ type: "goat.ui.take_over_tab", tabId: 5 });
+    const pause = tell({ type: "goat.ui.set_agent_paused", paused: true });
+    await tell({ type: "goat.ui.set_agent_paused", paused: false });
+    expect([5, 6].map((tabId) => controller.humanYield.isPaused(tabId))).toEqual([true, false]);
+    expect(await pause).toMatchObject({ ok: true });
+    expect(await tell({ type: "goat.ui.set_agent_paused", paused: true })).toMatchObject({ data: { agentPaused: true } });
     const next = new BridgeController(minimalSafariApi);
     await next.start();
     next.nativePort.disconnect();
@@ -239,7 +239,7 @@ describe("browserRuntime & auth: cross-browser detection and safe boot without C
 
   it("keeps every tab from a paused agent but those handed back since, one that was being opened too", async () => {
     const humanYield = new HumanYieldManager({ emitYield: vi.fn(), emitResume: vi.fn(), detachTabOnYield: async () => {} });
-    const openTab = vi.fn(async () => (humanYield.setAgentPaused(true), { externalTabId: 7 }));
+    const openTab = vi.fn(async () => (humanYield.setAgentPause([]), { externalTabId: 7 }));
     const open = () => handleLifecycleReqHelper({ humanYield, tabLifecycle: { openTab } } as never, { v: 1, t: "lifecycle.req", reqId: "r", deadlineMs: 0, budgetMs: 0, op: "open_tab", payload: { url: "https://example.com/" } });
     await open();
     humanYield.handBack(8);

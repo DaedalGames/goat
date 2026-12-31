@@ -217,7 +217,9 @@ export class HumanYieldManager {
   private readonly activeOverlayTabs = new Set<number>();
   private readonly activeWatcherTabs = new Set<number>();
   private readonly unusedTabs = new Set<number>();
-  private agentPaused = false;
+  /** While the agent as a whole is paused, the tabs that pause took from it. */
+  private agentPause: Set<number> | null = null;
+  private pauseChanges: Promise<unknown> = Promise.resolve();
   /** The tabs handed back one by one while the agent as a whole is paused. */
   private readonly releasedTabs = new Set<number>();
 
@@ -242,19 +244,31 @@ export class HumanYieldManager {
   }
 
   /** Brings back the pause of an earlier service worker, without the callbacks that would save the state again. */
-  rehydrateAgentPause(paused: boolean): void {
-    this.agentPaused = paused;
+  rehydrateAgentPause(takenTabIds: readonly number[] | null): void {
+    this.agentPause = takenTabIds && new Set(takenTabIds);
   }
 
   /** Whether the person paused the agent as a whole. No tab is the agent's then but those handed back since. */
   isAgentPaused(): boolean {
-    return this.agentPaused;
+    return this.agentPause !== null;
   }
 
-  setAgentPaused(paused: boolean): void {
-    this.agentPaused = paused;
+  /** The tabs the pause took that nobody handed back since. */
+  getTabsTakenByPause(): number[] {
+    return [...(this.agentPause ?? [])].filter((tabId) => this.pausedTabs.has(tabId));
+  }
+
+  setAgentPause(takenTabIds: readonly number[] | null): void {
+    this.rehydrateAgentPause(takenTabIds);
     this.releasedTabs.clear();
     this.callbacks.onPauseStateChanged?.(this.getPausedTabIds());
+  }
+
+  /** Runs a change of the pause after the ones before it, so the last thing the person asked for is what holds. */
+  changeAgentPause(change: () => Promise<void>): Promise<void> {
+    const changed = this.pauseChanges.then(change);
+    this.pauseChanges = changed.catch(() => {});
+    return changed;
   }
 
   getPausedTabIds(): number[] {
@@ -270,7 +284,7 @@ export class HumanYieldManager {
   }
 
   isPaused(tabId: number): boolean {
-    return this.pausedTabs.has(tabId) || (this.agentPaused && !this.releasedTabs.has(tabId));
+    return this.pausedTabs.has(tabId) || (this.isAgentPaused() && !this.releasedTabs.has(tabId));
   }
 
   isMustLookAgain(tabId: number): boolean {
@@ -365,7 +379,10 @@ export class HumanYieldManager {
    */
   handBack(tabId: number): void {
     this.pausedTabs.delete(tabId);
-    if (this.agentPaused) this.releasedTabs.add(tabId);
+    if (this.agentPause !== null) {
+      this.agentPause.delete(tabId);
+      this.releasedTabs.add(tabId);
+    }
     this.mustLookAgainTabs.add(tabId);
     this.callbacks.onPauseStateChanged?.(this.getPausedTabIds());
     this.callbacks.onMustLookAgainChanged?.(this.getMustLookAgainTabIds());

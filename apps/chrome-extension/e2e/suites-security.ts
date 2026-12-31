@@ -86,8 +86,8 @@ export async function runSuite4HumanYieldAndMustLookAgain(
     // A pause of the whole browser takes the tab, and refuses new and claimed ones until the person resumes.
     const read = () => harness.cdpCall(tabId, "Accessibility.getFullAXTree");
     await tell({ type: "goat.ui.set_agent_paused", paused: true });
-    const refused = [await read(), await harness.lifecycleReq("attach_tab", { externalTabId: tabId }), await harness.lifecycleReq("open_tab", { url: `${fixtures.originA}/login` }), await harness.lifecycleReq("claim_user_tab", { externalTabId: tabId })];
-    assert.deepEqual(refused.map((reply) => reply.error?.code), Array(4).fill("user_in_control"));
+    const refused = [await read(), await harness.lifecycleReq("attach_tab", { externalTabId: tabId }), await harness.lifecycleReq("open_tab", { url: `${fixtures.originA}/login` }), await harness.lifecycleReq("claim_user_tab", { externalTabId: tabId }), await harness.lifecycleReq("close_tab", { externalTabId: tabId })];
+    assert.deepEqual(refused.map((reply) => reply.error?.code), Array(5).fill("user_in_control"));
     await tell({ type: "goat.ui.set_agent_paused", paused: false });
     assertOkResult(await read(), "the tab is GOAT's again");
 

@@ -2,7 +2,7 @@
 
 import { findScript, type ScriptCatalog } from "@goat2/browser-core/scriptCatalog";
 import type { PersistentIdentityStore, ProfileIdentity } from "./auth.ts";
-import { AGENT_PAUSED_KEY } from "./backgroundState.ts";
+import { AGENT_PAUSE_KEY } from "./backgroundState.ts";
 import type { BrowserRuntimeCapabilities } from "./browserRuntime.ts";
 import type { DebuggerManager } from "./debugger.ts";
 import type { DownloadGuardManager } from "./downloads.ts";
@@ -126,16 +126,23 @@ function assertAgentNotPaused({ humanYield }: BridgeRoutesDeps): void {
   });
 }
 
-/** Pauses or resumes the agent as a whole, and gives every tab it controls to the person or back. */
+/** Takes every tab from the agent, or gives it back those the pause took. A tab the person held before stays theirs. */
 async function setAgentPaused(deps: BridgeRoutesDeps, paused: boolean): Promise<void> {
-  deps.humanYield.setAgentPaused(paused);
+  const { humanYield } = deps;
+  const save = (takenTabIds: readonly number[] | null) => deps.api.storage.local.set({ [AGENT_PAUSE_KEY]: takenTabIds });
+  if (paused === humanYield.isAgentPaused()) return;
+  if (!paused) {
+    await save(null);
+    const taken = humanYield.getTabsTakenByPause();
+    humanYield.setAgentPause(null);
+    for (const tabId of taken) humanYield.handBack(tabId);
+    return;
+  }
+  humanYield.setAgentPause([]);
   const { controlledTabs } = await deps.buildUiSnapshot();
-  await Promise.all(
-    controlledTabs
-      .filter((tab) => (tab.pauseReason === undefined) === paused)
-      .map(({ tabId }) => (paused ? deps.humanYield.triggerYield(tabId, "take_over_button") : deps.humanYield.handBack(tabId))),
-  );
-  await deps.api.storage.local.set({ [AGENT_PAUSED_KEY]: paused });
+  const taken = controlledTabs.filter((tab) => tab.pauseReason === undefined).map((tab) => tab.tabId);
+  humanYield.setAgentPause(taken);
+  await Promise.all([save(taken), ...taken.map((tabId) => humanYield.triggerYield(tabId, "take_over_button"))]);
 }
 
 export async function handleLifecycleReqHelper(
@@ -181,6 +188,7 @@ export async function handleLifecycleReqHelper(
     }
     case "close_tab": {
       const tabId = readRequiredNumber(payload, "externalTabId", "tabId");
+      if (deps.humanYield.isPaused(tabId)) assertAgentNotPaused(deps);
       const allowUserOwned = payload["allowUserOwned"] === true;
       deps.tabLifecycle.assertCanCloseTab(tabId, { allowUserOwned });
       const unused = await deps.humanYield.isUnusedByPerson(tabId);
@@ -333,7 +341,7 @@ export async function handleUiMessageHelper(
       deps.humanYield.handBack(message.tabId);
       return deps.buildUiSnapshot();
     case "goat.ui.set_agent_paused":
-      await setAgentPaused(deps, message.paused === true);
+      await deps.humanYield.changeAgentPause(() => setAgentPaused(deps, message.paused === true));
       return deps.buildUiSnapshot();
     case "goat.ui.detach_all":
       await deps.debuggerManager.detachAll();
