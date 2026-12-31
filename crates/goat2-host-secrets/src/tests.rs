@@ -611,8 +611,8 @@ async fn an_unreadable_provider_answer_leaves_the_request_pending_for_retry() {
         ..Options::default()
     });
     assert_eq!(
-        reason(h.answer(reference()).await),
-        Reason::ReferenceUnreadable
+        h.refusal(reference()).await,
+        Some(Reason::ReferenceUnreadable)
     );
     assert!(h.recorded().is_empty());
     h.answer(reference()).await.unwrap();
@@ -624,8 +624,8 @@ async fn an_unreadable_provider_answer_leaves_the_request_pending_for_retry() {
 async fn without_a_provider_a_reference_answer_is_unreadable() {
     let h = Harness::new(Options::default());
     assert_eq!(
-        reason(h.answer(reference()).await),
-        Reason::ReferenceUnreadable
+        h.refusal(reference()).await,
+        Some(Reason::ReferenceUnreadable)
     );
     assert!(h.saved_ref().is_none());
 }
@@ -860,8 +860,8 @@ async fn a_save_that_loses_to_the_card_closing_deletes_the_value_and_says_so() {
         ..Options::default()
     });
     assert_eq!(
-        reason(h.answer(save("ghp_secret")).await),
-        Reason::AgentStopped
+        h.refusal(save("ghp_secret")).await,
+        Some(Reason::AgentStopped)
     );
     assert!(!h.store.values().iter().any(|v| v.contains("ghp_secret")));
 }
@@ -873,8 +873,8 @@ async fn a_save_whose_record_failed_can_be_saved_again() {
         ..Options::default()
     });
     assert_eq!(
-        reason(h.answer(save("ghp_secret")).await),
-        Reason::RecordFailed
+        h.refusal(save("ghp_secret")).await,
+        Some(Reason::RecordFailed)
     );
     assert!(h.store.values().is_empty());
     h.answer(save("ghp_secret")).await.unwrap();
@@ -1164,81 +1164,29 @@ async fn generic_consumption_and_file_delivery_refuse_a_bound_ref_without_consum
 
 #[tokio::test]
 async fn an_answer_the_request_cannot_take_is_refused_and_neither_stored_nor_recorded() {
+    use Reason::{AnswerMismatch, InvalidCard, OriginRequired, TooShortForSignIn};
     use SecretRequestKind::{Card, Code, Login, Secret, Unknown};
     let site = Some(ORIGIN);
     let with_key = |key| login("user", "password", Some(key));
-    let mismatch = Reason::AnswerMismatch;
     let bad_key = Reason::InvalidAuthenticatorSetupKey;
     let mut cases = vec![
-        (
-            "secret for a login",
-            Login,
-            site,
-            save("test-password"),
-            mismatch.clone(),
-        ),
-        (
-            "card for a login",
-            Login,
-            site,
-            card_answer("003"),
-            mismatch.clone(),
-        ),
-        (
-            "login for a secret",
-            Secret,
-            site,
-            test_login(),
-            mismatch.clone(),
-        ),
-        (
-            "card for a secret",
-            Secret,
-            site,
-            card_answer("003"),
-            mismatch.clone(),
-        ),
-        (
-            "three characters",
-            Secret,
-            site,
-            save("abc"),
-            Reason::TooShortForSignIn,
-        ),
-        (
-            "bad security code",
-            Card,
-            site,
-            card_answer("x"),
-            Reason::InvalidCard,
-        ),
-        (
-            "card without a site",
-            Card,
-            None,
-            card_answer("003"),
-            Reason::OriginRequired,
-        ),
-        ("bad setup key", Login, site, with_key("invalid1"), bad_key),
-        (
-            "setup key without a site",
-            Login,
-            None,
-            with_key(KEY),
-            Reason::OriginRequired,
-        ),
+        (Login, site, save("test-password"), AnswerMismatch),
+        (Login, site, card_answer("003"), AnswerMismatch),
+        (Secret, site, test_login(), AnswerMismatch),
+        (Secret, site, card_answer("003"), AnswerMismatch),
+        (Secret, site, save("abc"), TooShortForSignIn),
+        (Card, site, card_answer("x"), InvalidCard),
+        (Card, None, card_answer("003"), OriginRequired),
+        (Login, site, with_key("invalid1"), bad_key),
+        (Login, None, with_key(KEY), OriginRequired),
     ];
-    for (case, kind) in [
-        ("saved card for a login", Login),
-        ("saved card for a code", Code),
-        ("saved card for a secret", Secret),
-        ("saved card for a newer kind", Unknown("passkey".into())),
-    ] {
+    for kind in [Login, Code, Secret, Unknown("passkey".into())] {
         let (vault_item_id, cvc) = ("sec_1".into(), "003".into());
         let answer = SecretRequestAnswer::UseSavedCard { vault_item_id, cvc };
-        cases.push((case, kind, site, answer, mismatch.clone()));
+        cases.push((kind, site, answer, AnswerMismatch));
     }
-    for (case, kind, site_origin, answer, refusal) in cases {
+    for (at, (kind, site_origin, answer, refusal)) in cases.into_iter().enumerate() {
+        let case = format!("case {at}: {kind:?}, {refusal:?}");
         let h = Harness::new(Options {
             kind: Some(kind),
             site_origin,
@@ -1259,8 +1207,8 @@ async fn a_code_request_takes_a_one_line_value_bound_to_its_origin() {
         ..site_options()
     });
     assert_eq!(
-        reason(h.answer(login("u", "123456", None)).await),
-        Reason::AnswerMismatch
+        h.refusal(login("u", "123456", None)).await,
+        Some(Reason::AnswerMismatch)
     );
     h.answer(save("123456")).await.unwrap();
     let secret_ref = h.saved_ref().unwrap();
@@ -1273,10 +1221,7 @@ async fn a_kind_from_a_newer_build_accepts_only_a_decline() {
         kind: Some(SecretRequestKind::Unknown("passkey".into())),
         ..Options::default()
     });
-    assert_eq!(
-        reason(h.answer(save("value")).await),
-        Reason::AnswerMismatch
-    );
+    assert_eq!(h.refusal(save("value")).await, Some(Reason::AnswerMismatch));
     h.answer(SecretRequestAnswer::Decline).await.unwrap();
 }
 
