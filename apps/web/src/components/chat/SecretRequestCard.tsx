@@ -57,6 +57,7 @@ import { RemoteVaultLocationBanner } from "../../secrets/RemoteVaultLocationBann
 import { SecretBrowserPreviewFrame } from "../../secrets/SecretBrowserPreviewFrame.tsx";
 import { SecretReceipt, secretReceiptText } from "../../secrets/SecretReceipt.tsx";
 import { EMPTY_CARD, SecretCardFields, SecretLoginFields, SecretValueField } from "../../secrets/SecretRequestFields.tsx";
+import { secretAnswer } from "../../secrets/secretAnswer.ts";
 import { SecretSystemHeader } from "../../secrets/SecretSystemHeader.tsx";
 import { SecretVaultChoices } from "../../secrets/SecretVaultChoices.tsx";
 
@@ -88,7 +89,6 @@ const SKIP_KEYS: Readonly<Record<VaultSkipReason, WebTranslationKey>> = {
   account_choice: "secret.skip.accountChoice",
   vault_locked: "secret.skip.vaultLocked",
   other_machine: "secret.skip.otherMachine",
-  sandbox_bypass: "secret.skip.sandboxBypass",
   no_secret: "secret.skip.noSecret",
   field_kind: "secret.skip.fieldKind",
   agent_script: "secret.skip.agentScript",
@@ -167,6 +167,7 @@ function SecretRequestCardContent({
     secretRequestDrafts.write(draftKey, { ...secretRequestDrafts.read(draftKey), [field]: value });
   };
   const [cardValues, setCardValues] = useState(EMPTY_CARD);
+  const [savedCardId, setSavedCardId] = useState<string | null>(null);
   const [saveOn, setSaveOn] = useState(false);
   const [vaultName, setVaultName] = useState(() => suggestVaultName(item.label));
   const [takenOver, setTakenOver] = useState(false);
@@ -285,6 +286,7 @@ function SecretRequestCardContent({
   const items = reported && (reported.vaultSkip !== null || reported.vaultChoices.length > 0) ? reported : extras;
   const vaultSkip = items?.vaultSkip ?? null;
   const choices = items?.vaultChoices ?? [];
+  const savedCard = kind === "card" ? choices.find((choice) => choice.id === savedCardId) : undefined;
   const origin = actions.originConflict ? null : canonicalSecretOrigin(item.siteOrigin);
   const canInteract = !disabled && !submitting && Boolean(onSubmit || onDecline || client);
   const canEnter = canInteract && !actions.inputLocked;
@@ -295,8 +297,7 @@ function SecretRequestCardContent({
     hostFacts !== undefined &&
     canSaveSecretToVault(kind) &&
     actions.canSave &&
-    !isReference &&
-    vaultSkip !== "sandbox_bypass";
+    !isReference;
   const saves = offersSave && saveOn;
   const suggested = suggestedVaultChoice({
     origin: item.siteOrigin,
@@ -305,35 +306,12 @@ function SecretRequestCardContent({
     protectedHosts: PROTECTED_HOSTS,
   });
 
-  const buildAnswer = (): SecretRequestAnswer | null => {
-    if (kind === "card") {
-      const [number, expiryMonth, expiryYear, cvc, name] = [
-        cardValues.number,
-        cardValues.expiryMonth,
-        cardValues.expiryYear,
-        cardValues.cvc,
-        cardValues.name,
-      ].map((value) => value.trim());
-      if (!number || !expiryMonth || !expiryYear || !cvc || !name) return null;
-      return { type: "save_card", number, expiryMonth, expiryYear, cvc, name };
-    }
-    if (draft.secret.length === 0) return null;
-    if (kind === "login") {
-      const username = draft.username.trim();
-      if (!username) return null;
-      const setupKey = draft.setupKey.trim();
-      return {
-        type: "save_login",
-        username,
-        password: draft.secret,
-        ...(setupKey ? { authenticatorSetupKey: setupKey } : {}),
-      };
-    }
-    if (reference !== null) {
-      return { type: "reference", reference: { provider: account?.id ?? "1password", reference } };
-    }
-    return { type: "save", secret: draft.secret };
-  };
+  const answerNow = secretAnswer({
+    kind, draft, reference,
+    card: cardValues,
+    savedCardId: savedCard?.id,
+    referenceProvider: account?.id ?? "1password",
+  });
 
   const send = async (answer: SecretRequestAnswer, vaultItemName?: string) => {
     setSubmitting(true);
@@ -363,12 +341,16 @@ function SecretRequestCardContent({
     }
   };
 
-  const useChoice = (choice: SecretVaultChoice) => void send(vaultChoiceAnswer(choice), choice.name);
+  const useChoice = (choice: SecretVaultChoice) => {
+    if (kind !== "card") return void send(vaultChoiceAnswer(choice), choice.name);
+    // A card still needs its security code. What was typed belongs to another card.
+    setCardValues(EMPTY_CARD);
+    setSavedCardId(choice.id === savedCard?.id ? null : choice.id);
+  };
 
   const handleFormSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const answer = buildAnswer();
-    if (answer && canEnter && saveNameValid) void send(answer);
+    if (answerNow && canEnter && saveNameValid) void send(answerNow, savedCard?.name);
   };
 
   const takeOver = async () => {
@@ -386,7 +368,7 @@ function SecretRequestCardContent({
   };
 
   const saveNameValid = !saves || isValidPendingKeyName(vaultName.trim());
-  const canSubmit = canEnter && !actions.settling && saveNameValid && buildAnswer() !== null;
+  const canSubmit = canEnter && !actions.settling && saveNameValid && answerNow !== null;
   const errorKey = error === null ? undefined : ERROR_KEYS[error];
   const ids = {
     secret: secretId,
@@ -469,6 +451,7 @@ function SecretRequestCardContent({
       <SecretVaultChoices
         choices={choices}
         suggestedId={suggested?.id ?? null}
+        pickedId={kind === "card" ? (savedCard?.id ?? null) : undefined}
         disabled={!canEnter}
         onUse={useChoice}
       />
@@ -477,6 +460,7 @@ function SecretRequestCardContent({
         <SecretCardFields
           idPrefix={secretId}
           values={cardValues}
+          savedCardName={savedCard?.name}
           revealed={protectedSecret.revealed}
           disabled={!canEnter}
           onField={(key, value) => setCardValues((prev) => ({ ...prev, [key]: value }))}

@@ -414,11 +414,21 @@ describe("saved items", () => {
     expect(find('[data-suggested="true"]')).toBeNull();
   });
 
-  it("hides saved items and saving while the host's sandbox is off, and says why", async () => {
-    await mount(makeHost({ secrets: true }), { vaultChoices: choices, vaultSkip: "sandbox_bypass" });
-    expect(sfind("vault-choices")).toBeNull();
-    expect(sfind("save-toggle")).toBeNull();
-    expect(sfind("vault-skip")?.textContent).toContain("One-time entry only");
+  it("asks only for the security code of a picked card, and sends no card number", async () => {
+    const host = makeHost({ secrets: true });
+    await mount(host, { kind: "card", siteOrigin: ORIGIN, vaultChoices: choices });
+    const inputs = () => [...document.querySelectorAll<HTMLInputElement>("[data-secret-request-card] input")].map((input) => input.value);
+    type("4111111111111111");
+    await click('[data-secret-vault-choice="s1"]');
+    expect([inputs(), find('[aria-pressed="true"]')?.dataset.secretVaultChoice, answers(host)]).toEqual([[""], "s1", []]);
+    await submit();
+    expect(answers(host)).toEqual([]);
+    await click('[data-secret-vault-choice="s1"]');
+    expect(inputs()).toEqual(["", "", "", "", ""]);
+    await click('[data-secret-vault-choice="s1"]');
+    await typeAndSubmit("123");
+    expect(answers(host)).toEqual([{ type: "use_saved_card", vaultItemId: "s1", cvc: "123" }]);
+    expect(sfind("receipt")?.dataset.secretReceipt).toBe("vault_item_sent");
   });
 
   it("sends a typed 1Password reference as a reference", async () => {

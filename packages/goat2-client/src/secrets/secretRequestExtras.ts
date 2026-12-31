@@ -20,7 +20,6 @@ export const VAULT_SKIP_REASONS = [
   "account_choice",
   "vault_locked",
   "other_machine",
-  "sandbox_bypass",
   "no_secret",
   "field_kind",
   "agent_script",
@@ -116,8 +115,7 @@ export function readSecretRequestExtras(value: unknown): SecretRequestExtras {
   }
   const vaultSkip = VAULT_SKIP_REASONS.find((reason) => reason === source.vaultSkip) ?? null;
   return {
-    // Without its sandbox the host refuses every saved item, even one the person picks.
-    vaultChoices: vaultSkip === "sandbox_bypass" ? [] : choices,
+    vaultChoices: choices,
     vaultSkip,
     previewImageDataUrl: readPreview(source.previewImageDataUrl),
   };
