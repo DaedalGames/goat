@@ -79,6 +79,9 @@ export function storageRequestBody(message: BridgeMessage, frameGeneration: numb
   ) {
     body.expectedRev = message.args.expectedRev;
   }
+  if (message.op === "set" && typeof message.args.keepConflict === "boolean") {
+    body.keepConflict = message.args.keepConflict;
+  }
   if (message.op === "keys" && typeof message.args.prefix === "string") {
     body.prefix = message.args.prefix;
   }
@@ -91,6 +94,7 @@ export interface StorageReply {
   readonly rev?: number;
   readonly code?: string;
   readonly currentRev?: number;
+  readonly conflictKey?: string;
 }
 
 /** Sends one storage call to the host with the handle; never throws. */
@@ -111,6 +115,7 @@ export async function forwardStorageCall(fetcher: typeof fetch, base: string | n
         ok: false,
         code,
         ...(typeof json?.currentRev === "number" ? { currentRev: json.currentRev } : {}),
+        ...(typeof json?.conflictKey === "string" ? { conflictKey: json.conflictKey } : {}),
       };
     }
     const rev = typeof json?.rev === "number" ? json.rev : undefined;
@@ -309,12 +314,17 @@ export function attachArtifactBridge(
           typeof message.args.expectedRev === "number" && Number.isSafeInteger(message.args.expectedRev)
             ? message.args.expectedRev
             : undefined;
+        const keepConflict =
+          message.op === "set" && typeof message.args.keepConflict === "boolean"
+            ? message.args.keepConflict
+            : undefined;
         options.offlineOutbox.enqueue({
           appId: options.appId ?? render.artifactId,
           key: message.args.key,
           op: message.op,
           ...(message.op === "set" && typeof message.args.value === "string" ? { value: message.args.value } : {}),
           ...(expectedRev !== undefined ? { expectedRev } : {}),
+          ...(keepConflict !== undefined ? { keepConflict } : {}),
         });
         if (port === own) {
           own.postMessage({

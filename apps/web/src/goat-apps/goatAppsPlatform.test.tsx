@@ -12,7 +12,7 @@ import { useRightPanelStore, selectThreadRightPanelState } from "../rightPanelSt
 import { rightPanelThreadRef } from "../rightPanel/rightPanelControls.ts";
 import {
   listGoatApps,
-  previewGitHubImport,
+  previewGitHubApp,
   setAppsHttpTransportForTest,
   type AppsHttpTransport,
 } from "./appsApi.ts";
@@ -186,27 +186,88 @@ describe("GoatAppsOutbox offline buffering & INV-07 conflict copy preservation",
   });
 });
 
-describe("GitHub Import Modal (INV-03), Level 2 Sidecar consent, Permissions (INV-05), Publish (INV-02) & Right Dock open/close", () => {
-  it("rejects non-40-char SHAs, keeps shaVerified false before host install, and requires Level 2 sidecar consent", () => {
-    const badSha = previewGitHubImport("https://github.com/goat-si/goat-canvas", "main");
+describe("GitHub Import Modal (INV-03), preview_github, Level 2 Sidecar consent + bundleId, Permissions (INV-05), Publish (INV-02) & Right Dock open/close", () => {
+  it("rejects non-40-char SHAs, fetches real manifest via preview_github, and follows install_github with set_permissions { sidecarConsent: true, bundleId }", async () => {
+    const badSha = await previewGitHubApp({ repoUrl: "https://github.com/goat-si/goat-canvas", commitSha: "main" });
     expect(badSha.ok).toBe(false);
 
-    const openPeach = OFFICIAL_APPS_CATALOG.find((c) => c.id === "openpeach");
-    expect(openPeach?.manifest.level).toBe(2);
-    const preview = previewGitHubImport(openPeach?.repoUrl ?? "", openPeach?.pinnedSha ?? "", openPeach?.manifest);
-    expect(preview.ok).toBe(true);
-    if (preview.ok) expect(preview.value.shaVerified).toBe(false);
+    const openPeach = OFFICIAL_APPS_CATALOG.find((c) => c.id === "openpeach")!;
+    expect(openPeach.manifest.level).toBe(2);
 
+    const rpcCalls: Array<{ path: string; body: Record<string, unknown> }> = [];
+    const installedOpenPeach: InstalledGoatApp = {
+      manifest: openPeach.manifest,
+      permissions: { ...openPeach.manifest.permissions },
+      source: { kind: "github", repoUrl: openPeach.repoUrl, commitSha: openPeach.pinnedSha },
+      installedAtMs: 1735600000000,
+      updatedAtMs: 1735600000000,
+      bundleId: "bundle_openpeach_v1_sha256",
+      notGranted: ["sidecar"],
+      sidecarConsentAccepted: false,
+    };
+
+    setAppsHttpTransportForTest({
+      base: "http://127.0.0.1:4567",
+      token: "ui-tok-test",
+      fetcher: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const path = url.slice(url.indexOf("/api/"));
+        const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+        rpcCalls.push({ path, body });
+        if (path === "/api/apps/rpc/preview_github") {
+          return new Response(
+            JSON.stringify({
+              preview: {
+                repoUrl: openPeach.repoUrl,
+                commitSha: openPeach.pinnedSha,
+                manifest: openPeach.manifest,
+                bundleId: "bundle_openpeach_v1_sha256",
+                shaVerified: true,
+              },
+            }),
+            { status: 200 },
+          );
+        }
+        if (path === "/api/apps/rpc/install_github") {
+          return new Response(JSON.stringify({ app: installedOpenPeach }), { status: 200 });
+        }
+        if (path === "/api/apps/rpc/set_permissions") {
+          return new Response(
+            JSON.stringify({
+              app: { ...installedOpenPeach, sidecarConsentAccepted: true, notGranted: [] },
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify({ code: "not_found", message: url }), { status: 404 });
+      }) as unknown as typeof fetch,
+    });
+
+    const onInstalled = vi.fn();
+    const onClose = vi.fn();
     const host = mount(
       createElement(GitHubImportModal, {
-        initialRepoUrl: openPeach?.repoUrl,
-        initialCommitSha: openPeach?.pinnedSha,
-        initialManifest: openPeach?.manifest,
-        onClose: vi.fn(),
+        initialRepoUrl: openPeach.repoUrl,
+        initialCommitSha: openPeach.pinnedSha,
+        onInstalled,
+        onClose,
       }),
     );
 
+    // Wait for auto preview_github call on mount to populate the real manifest, tools, bundleId & consent card.
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(rpcCalls[0]).toEqual({
+      path: "/api/apps/rpc/preview_github",
+      body: { repoUrl: openPeach.repoUrl, commitSha: openPeach.pinnedSha },
+    });
+    expect(host.querySelector("[data-preview-tools]")?.textContent).toContain("inspect_workspace");
+    expect(host.querySelector("[data-preview-bundle-id]")?.textContent).toBe("bundle_openpeach_v1_sha256");
     expect(host.querySelector("[data-sidecar-consent-card]")).not.toBeNull();
+
     const confirmBtn = host.querySelector<HTMLButtonElement>("[data-confirm-import]");
     expect(confirmBtn?.disabled).toBe(true);
 
@@ -215,6 +276,27 @@ describe("GitHub Import Modal (INV-03), Level 2 Sidecar consent, Permissions (IN
       checkbox?.click();
     });
     expect(confirmBtn?.disabled).toBe(false);
+
+    await act(async () => {
+      confirmBtn?.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(rpcCalls[1]).toEqual({
+      path: "/api/apps/rpc/install_github",
+      body: { repoUrl: openPeach.repoUrl, commitSha: openPeach.pinnedSha },
+    });
+    expect(rpcCalls[2]).toEqual({
+      path: "/api/apps/rpc/set_permissions",
+      body: {
+        appId: "openpeach",
+        sidecarConsent: true,
+        bundleId: "bundle_openpeach_v1_sha256",
+      },
+    });
+    expect(onInstalled).toHaveBeenCalledWith("openpeach");
+    expect(onClose).toHaveBeenCalled();
   });
 
   it("enforces 4-way permission defaults, INV-02 publish gate, and calls /api/apps/rpc/open + /api/apps/rpc/close when mounting Right Dock", async () => {
@@ -278,8 +360,6 @@ describe("GitHub Import Modal (INV-03), Level 2 Sidecar consent, Permissions (IN
     const installRes = await goatAppsStore.install({
       repoUrl: canvasCatalog!.repoUrl,
       commitSha: canvasCatalog!.pinnedSha,
-      manifest: canvasCatalog!.manifest,
-      acceptSidecarConsent: true,
     });
     expect(installRes.ok).toBe(true);
     const app = goatAppsStore.getSnapshot().installed[0] as InstalledGoatApp;
@@ -363,6 +443,7 @@ describe("GitHub Import Modal (INV-03), Level 2 Sidecar consent, Permissions (IN
         permissions: { ...baseApp.manifest.permissions, network: true, bots: true },
       },
       permissions: { ...baseApp.permissions, network: true, bots: true },
+      notGranted: ["network", "bots"],
       source: { ...baseApp.source, commitSha: "1111111111222222222233333333334444444444" },
     };
 
@@ -384,8 +465,6 @@ describe("GitHub Import Modal (INV-03), Level 2 Sidecar consent, Permissions (IN
     await goatAppsStore.install({
       repoUrl: canvasCatalog.repoUrl,
       commitSha: canvasCatalog.pinnedSha,
-      manifest: baseApp.manifest,
-      acceptSidecarConsent: true,
     });
     const updated = await goatAppsStore.updateSha("goat-canvas", "1111111111222222222233333333334444444444");
     expect(updated.ok).toBe(true);
@@ -393,6 +472,14 @@ describe("GitHub Import Modal (INV-03), Level 2 Sidecar consent, Permissions (IN
       expect(updated.value.permissions.network).toBe(false);
       expect(updated.value.permissions.bots).toBe(false);
       expect(updated.value.widenedPermissionsReconsent).toEqual(["network", "bots"]);
+      expect(updated.value.notGranted).toEqual(["network", "bots"]);
+
+      // AppPermissionsPanel renders host-reported app.notGranted items & pending row tags.
+      const permsHost = mount(createElement(AppPermissionsPanel, { app: updated.value }));
+      expect(permsHost.querySelector("[data-not-granted-banner]")).not.toBeNull();
+      expect(permsHost.querySelector('[data-not-granted-item="network"]')).not.toBeNull();
+      expect(permsHost.querySelector('[data-not-granted-item="bots"]')).not.toBeNull();
+      expect(permsHost.querySelector('[data-permission-pending="network"]')).not.toBeNull();
     }
 
     const remixHost = mount(

@@ -1044,6 +1044,32 @@
   gap: 8px;
 }
 
+.goat-app-not-granted-box {
+  background: var(--surface-code-well);
+  border: var(--hairline-width, 1px) solid var(--border-subtle);
+  border-radius: var(--radius-control);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+}
+.goat-app-not-granted-head {
+  color: var(--fg-primary);
+  font-size: 12px;
+  line-height: 16px;
+}
+.goat-app-not-granted-body {
+  color: var(--fg-muted);
+  font-size: 12px;
+  line-height: 18px;
+  margin: 0;
+}
+.goat-app-not-granted-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
 @media (max-width: 640px) {
   .goat-apps-hub-scroll {
     padding: 16px;

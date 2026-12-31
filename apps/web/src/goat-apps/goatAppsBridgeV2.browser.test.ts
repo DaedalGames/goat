@@ -22,7 +22,7 @@ function buildTestAppBootstrap(): string {
     "if(typeof m.id==='number'&&pending.has(m.id)){var slot=pending.get(m.id);pending.delete(m.id);if(m.ok){slot.resolve(m.value);}else{var e=new Error(m.code||'bridge_error');e.code=m.code||'bridge_error';if(typeof m.currentRev==='number')e.currentRev=m.currentRev;slot.reject(e);}}};",
     "window.parent.postMessage({type:'goat.bridge.hello',bridges:['storage','composer','tools']},'*',[ch.port2]);",
     "var goat=window.goat||{};",
-    "Object.defineProperty(goat,'storage',{enumerable:true,value:Object.freeze({get:function(k){return invoke('goat.storage','get',{key:String(k)});},getWithRev:function(k){return invoke('goat.storage','getWithRev',{key:String(k)});},set:function(k,v,o){var a={key:String(k),value:String(v)};if(o&&typeof o.expectedRev==='number')a.expectedRev=o.expectedRev;return invoke('goat.storage','set',a);},delete:function(k,o){var a={key:String(k)};if(o&&typeof o.expectedRev==='number')a.expectedRev=o.expectedRev;return invoke('goat.storage','delete',a);},keys:function(p){var a={};if(typeof p==='string')a.prefix=p;return invoke('goat.storage','keys',a);},onChange:function(cb){if(typeof cb==='function')kvSubs.add(cb);return function(){kvSubs.delete(cb);};}})});",
+    "Object.defineProperty(goat,'storage',{enumerable:true,value:Object.freeze({get:function(k){return invoke('goat.storage','get',{key:String(k)});},getWithRev:function(k){return invoke('goat.storage','getWithRev',{key:String(k)});},set:function(k,v,o){var a={key:String(k),value:String(v)};if(o&&typeof o.expectedRev==='number')a.expectedRev=o.expectedRev;if(o&&typeof o.keepConflict==='boolean')a.keepConflict=o.keepConflict;return invoke('goat.storage','set',a);},delete:function(k,o){var a={key:String(k)};if(o&&typeof o.expectedRev==='number')a.expectedRev=o.expectedRev;return invoke('goat.storage','delete',a);},keys:function(p){var a={};if(typeof p==='string')a.prefix=p;return invoke('goat.storage','keys',a);},onChange:function(cb){if(typeof cb==='function')kvSubs.add(cb);return function(){kvSubs.delete(cb);};}})});",
     "Object.defineProperty(goat,'composer',{enumerable:true,value:Object.freeze({attachChip:function(chip){return invoke('goat.composer','attachChip',{chip:chip});}})});",
     "Object.defineProperty(goat,'tools',{enumerable:true,value:Object.freeze({handle:function(name,fn){if(typeof name==='string'&&typeof fn==='function'){toolHandlers.set(name,fn);}return function(){if(toolHandlers.get(name)===fn)toolHandlers.delete(name);};}})});",
     "window.goat=goat;})();</script>",
@@ -71,6 +71,7 @@ describe("GOAT Apps Shell Bridge v2 + /api/artifacts/storage/events long-poll (C
     setActiveComposerDraftKey("thread-canvas-1");
 
     const kv = new Map<string, { value: string; rev: number }>();
+    const setRequests: Array<Record<string, unknown>> = [];
     const toolResultsPosted: Array<{ url: string; auth: string | null; body: AppToolResultPayload }> = [];
     const queuedPollEvents: Array<Record<string, unknown>> = [];
     let pollWaiter: (() => void) | null = null;
@@ -117,10 +118,23 @@ describe("GOAT Apps Shell Bridge v2 + /api/artifacts/storage/events long-poll (C
         const expectedRev = typeof body.expectedRev === "number" ? body.expectedRev : undefined;
 
         if (op === "set") {
+          setRequests.push(body);
           const cur = kv.get(key);
           const curRev = cur?.rev ?? 0;
           if (expectedRev !== undefined && expectedRev !== curRev) {
-            return new Response(JSON.stringify({ code: "conflict", currentRev: curRev }), { status: 409 });
+            let conflictKey: string | undefined;
+            if (body.keepConflict === true) {
+              conflictKey = `conflict/${key}/1735600001234`;
+              kv.set(conflictKey, { value: String(body.value ?? ""), rev: 1 });
+            }
+            return new Response(
+              JSON.stringify({
+                code: "conflict",
+                currentRev: curRev,
+                ...(conflictKey ? { conflictKey } : {}),
+              }),
+              { status: 409 },
+            );
           }
           const nextRev = curRev + 1;
           kv.set(key, { value: String(body.value ?? ""), rev: nextRev });
@@ -190,7 +204,7 @@ describe("GOAT Apps Shell Bridge v2 + /api/artifacts/storage/events long-poll (C
         var docKeys = await window.goat.storage.keys('doc/');
         var conflictErr = null;
         try {
-          await window.goat.storage.set('doc/hero', 'stale', { expectedRev: 0 });
+          await window.goat.storage.set('doc/hero', 'stale', { expectedRev: 0, keepConflict: true });
         } catch (err) {
           conflictErr = err.message;
         }
@@ -234,6 +248,16 @@ describe("GOAT Apps Shell Bridge v2 + /api/artifacts/storage/events long-poll (C
     expect(phase1.r2).toEqual({ value: "v1", rev: 1 });
     expect(phase1.docKeys).toEqual(["doc/hero"]);
     expect(phase1.conflictErr).toBe("conflict");
+    // Verify expectedRev: 0 is forwarded (never dropped as falsy) and keepConflict: true creates conflict copy on 409.
+    expect(setRequests[0]).toEqual({ frameGeneration: 9, key: "doc/hero", value: "v1", expectedRev: 0 });
+    expect(setRequests[2]).toEqual({
+      frameGeneration: 9,
+      key: "doc/hero",
+      value: "stale",
+      expectedRev: 0,
+      keepConflict: true,
+    });
+    expect(kv.get("conflict/doc/hero/1735600001234")?.value).toBe("stale");
 
     const chips = getAppComposerChips("thread-canvas-1");
     expect(chips).toHaveLength(1);

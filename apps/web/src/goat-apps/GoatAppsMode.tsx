@@ -54,7 +54,6 @@ export function GoatAppsMode(props: GoatAppsModeProps) {
   const [importSeed, setImportSeed] = useState<{
     readonly repoUrl?: string;
     readonly commitSha?: string;
-    readonly manifest?: CatalogAppEntry["manifest"];
   } | null>(null);
   const [permissionsAppId, setPermissionsAppId] = useState<string | null>(null);
   const [drawerState, setDrawerState] = useState<{
@@ -84,11 +83,10 @@ export function GoatAppsMode(props: GoatAppsModeProps) {
 
   const handleCatalogInstall = async (entry: CatalogAppEntry) => {
     if (entry.manifest.level === 2) {
-      // Level 2 Sidecar requires explicit consent card before install.
+      // Level 2 Sidecar requires preview_github + explicit consent card bound to bundleId before install.
       setImportSeed({
         repoUrl: entry.repoUrl,
         commitSha: entry.pinnedSha,
-        manifest: entry.manifest,
       });
       return;
     }
@@ -96,8 +94,6 @@ export function GoatAppsMode(props: GoatAppsModeProps) {
     await goatAppsStore.install({
       repoUrl: entry.repoUrl,
       commitSha: entry.pinnedSha,
-      manifest: entry.manifest,
-      acceptSidecarConsent: true,
     });
     setBusyAppId(null);
   };
@@ -365,13 +361,21 @@ export function GoatAppsMode(props: GoatAppsModeProps) {
                                   </>
                                 ) : null}
                               </div>
-                              {app.widenedPermissionsReconsent && app.widenedPermissionsReconsent.length > 0 ? (
-                                <div className="goat-app-inline-error" role="status" data-reconsent-notice="">
-                                  {t("goatApps.update.reconsentNotice", {
-                                    permissions: app.widenedPermissionsReconsent.join(", "),
-                                  })}
-                                </div>
-                              ) : null}
+                              {(() => {
+                                const pendingApproval = Array.from(
+                                  new Set([
+                                    ...(app.notGranted ?? []),
+                                    ...(app.widenedPermissionsReconsent ?? []),
+                                  ]),
+                                );
+                                return pendingApproval.length > 0 ? (
+                                  <div className="goat-app-inline-error" role="status" data-reconsent-notice="">
+                                    {t("goatApps.update.reconsentNotice", {
+                                      permissions: pendingApproval.join(", "),
+                                    })}
+                                  </div>
+                                ) : null;
+                              })()}
                             </div>
                           </div>
 
@@ -589,7 +593,6 @@ export function GoatAppsMode(props: GoatAppsModeProps) {
         <GitHubImportModal
           initialRepoUrl={importSeed.repoUrl}
           initialCommitSha={importSeed.commitSha}
-          initialManifest={importSeed.manifest}
           onClose={() => setImportSeed(null)}
         />
       ) : null}

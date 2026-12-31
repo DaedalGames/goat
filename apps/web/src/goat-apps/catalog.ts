@@ -159,10 +159,6 @@ export const OFFICIAL_APPS_CATALOG: readonly CatalogAppEntry[] = Object.freeze([
   },
 ]);
 
-export function findCatalogApp(appId: string): CatalogAppEntry | null {
-  return OFFICIAL_APPS_CATALOG.find((entry) => entry.id === appId) ?? null;
-}
-
 export function filterCatalogApps(
   entries: readonly CatalogAppEntry[],
   query: string,

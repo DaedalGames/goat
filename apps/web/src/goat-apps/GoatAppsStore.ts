@@ -14,7 +14,6 @@ import {
   type AppsHttpTransport,
 } from "./appsApi.ts";
 import type {
-  GoatAppManifest,
   GoatAppPermissions,
   InstalledGoatApp,
   LocalRemixResult,
@@ -107,18 +106,73 @@ class GoatAppsStore {
     input: {
       readonly repoUrl: string;
       readonly commitSha: string;
-      readonly manifest?: GoatAppManifest | undefined;
       readonly acceptSidecarConsent?: boolean | undefined;
+      readonly bundleId?: string | undefined;
     },
     transport?: AppsHttpTransport | null,
   ): Promise<AppsApiResult<InstalledGoatApp>> {
-    const res = await installGitHubApp(input, transport);
-    if (res.ok) {
-      const rest = this.snapshot.installed.filter((a) => a.manifest.id !== res.value.manifest.id);
+    const res = await installGitHubApp(
+      { repoUrl: input.repoUrl, commitSha: input.commitSha },
+      transport,
+    );
+    if (!res.ok) {
+      this.set({ error: res.message });
+      return res;
+    }
+
+    let installedApp = res.value;
+    const upsertInstalled = (app: InstalledGoatApp) => {
+      const rest = this.snapshot.installed.filter((a) => a.manifest.id !== app.manifest.id);
       this.set({
         loaded: true,
         error: null,
-        installed: Object.freeze([res.value, ...rest]),
+        installed: Object.freeze([app, ...rest]),
+      });
+    };
+    upsertInstalled(installedApp);
+
+    // Track A-Core contract: install_github ignores acceptSidecarConsent; Level 2 consent is granted
+    // explicitly via POST /api/apps/rpc/set_permissions { appId, sidecarConsent: true, bundleId }.
+    if (input.acceptSidecarConsent === true && installedApp.manifest.level === 2) {
+      const consentBundleId = input.bundleId ?? installedApp.bundleId;
+      const consentRes = await setAppPermissions(
+        installedApp.manifest.id,
+        {
+          sidecarConsent: true,
+          ...(consentBundleId ? { bundleId: consentBundleId } : {}),
+        },
+        transport,
+      );
+      if (!consentRes.ok) {
+        this.set({ error: consentRes.message });
+        return consentRes;
+      }
+      installedApp = consentRes.value;
+      upsertInstalled(installedApp);
+    }
+
+    return { ok: true, value: installedApp };
+  }
+
+  async approveSidecarConsent(
+    appId: string,
+    bundleId?: string | undefined,
+    transport?: AppsHttpTransport | null,
+  ): Promise<AppsApiResult<InstalledGoatApp>> {
+    const res = await setAppPermissions(
+      appId,
+      {
+        sidecarConsent: true,
+        ...(bundleId ? { bundleId } : {}),
+      },
+      transport,
+    );
+    if (res.ok) {
+      this.set({
+        error: null,
+        installed: Object.freeze(
+          this.snapshot.installed.map((a) => (a.manifest.id === appId ? res.value : a)),
+        ),
       });
     } else {
       this.set({ error: res.message });
@@ -203,7 +257,7 @@ class GoatAppsStore {
     permissions: Partial<Pick<GoatAppPermissions, "localAgent" | "bots" | "externalAcp" | "network">>,
     transport?: AppsHttpTransport | null,
   ): Promise<AppsApiResult<InstalledGoatApp>> {
-    const res = await setAppPermissions(appId, permissions, transport);
+    const res = await setAppPermissions(appId, { permissions }, transport);
     if (res.ok) {
       this.set({
         error: null,

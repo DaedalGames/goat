@@ -88,6 +88,8 @@ export interface InstalledGoatApp {
     readonly diffSummary: string;
     readonly updatedAtMs: number;
   } | undefined;
+  readonly bundleId?: string | undefined;
+  readonly notGranted?: readonly string[] | undefined;
   readonly sidecarConsentAccepted?: boolean | undefined;
   readonly widenedPermissionsReconsent?: readonly string[] | undefined;
 }
@@ -136,6 +138,7 @@ export interface GitHubImportPreview {
   readonly repoUrl: string;
   readonly commitSha: string;
   readonly manifest: GoatAppManifest;
+  readonly bundleId?: string | undefined;
   readonly bundleBytes?: number | undefined;
   readonly shaVerified: boolean;
 }

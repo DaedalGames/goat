@@ -5,7 +5,7 @@ import "../i18n/groups/goatApps.ts";
 import { useWebT } from "../i18n/index.ts";
 import { composerDraftKeyForThread } from "../composer/composerDraftStore.ts";
 import { AppPermissionsPanel } from "./AppPermissionsPanel.tsx";
-import { findCatalogApp } from "./catalog.ts";
+import { OFFICIAL_APPS_CATALOG } from "./catalog.ts";
 import { ConflictResolverDrawer } from "./ConflictResolverDrawer.tsx";
 import { GoatAppFrame } from "./GoatAppFrame.tsx";
 import { goatAppsStore, useGoatAppsState } from "./GoatAppsStore.ts";
@@ -28,7 +28,7 @@ export function GoatAppDockSurface(props: {
   }
 
   const installedApp = snap.installed.find((entry) => entry.manifest.id === props.appId) ?? null;
-  const catalogFallback = !installedApp ? findCatalogApp(props.appId) : null;
+  const catalogFallback = !installedApp ? (OFFICIAL_APPS_CATALOG.find((entry) => entry.id === props.appId) ?? null) : null;
   const targetDraftKey = composerDraftKeyForThread(props.threadId);
 
   if (!installedApp) {
@@ -37,7 +37,7 @@ export function GoatAppDockSurface(props: {
         <p className="goat-app-dock-empty-title">{props.title}</p>
         <p className="goat-app-dock-empty-body">{t("goatApps.dock.notInstalled")}</p>
         <div className="goat-app-dock-empty-actions">
-          {catalogFallback ? (
+          {catalogFallback && catalogFallback.manifest.level === 1 ? (
             <button
               type="button"
               className="goat-app-btn-primary"
@@ -45,8 +45,6 @@ export function GoatAppDockSurface(props: {
                 void goatAppsStore.install({
                   repoUrl: catalogFallback.repoUrl,
                   commitSha: catalogFallback.pinnedSha,
-                  manifest: catalogFallback.manifest,
-                  acceptSidecarConsent: catalogFallback.manifest.level === 1,
                 });
               }}
             >

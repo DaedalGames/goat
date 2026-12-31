@@ -1,71 +1,90 @@
 // Opaque Recessed Precision GitHub Import Modal (INV-03 pinned 40-char SHA, INV-06 opaque overlay).
-// Shows manifest capability & UI slot summary plus explicit Level 2 Sidecar consent card when level === 2.
-import { useState, type KeyboardEvent } from "react";
+// Fetches the real manifest (slots, permissions, MCP tools, Level 2 sidecar, bundleId) via
+// POST /api/apps/rpc/preview_github — never guesses manifest fields client-side.
+import { useRef, useState, type KeyboardEvent } from "react";
 import "../i18n/groups/goatApps.ts";
 import { useWebT } from "../i18n/index.ts";
+import { useStableCallback } from "../lib/useLatest.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
-import { previewGitHubImport } from "./appsApi.ts";
+import { previewGitHubApp } from "./appsApi.ts";
 import { goatAppsStore } from "./GoatAppsStore.ts";
 import { CloseGlyph, GitBranchIcon, ShieldCheckIcon } from "./GoatAppsIcons.tsx";
-import { isLevel2Runtime, isValidCommitSha, type GitHubImportPreview, type GoatAppManifest } from "./types.ts";
+import { isLevel2Runtime, isValidCommitSha, type GitHubImportPreview } from "./types.ts";
 
 export function GitHubImportModal(props: {
   readonly initialRepoUrl?: string | undefined;
   readonly initialCommitSha?: string | undefined;
-  readonly initialManifest?: GoatAppManifest | undefined;
   readonly onClose: () => void;
   readonly onInstalled?: ((appId: string) => void) | undefined;
 }) {
   const t = useWebT();
   const [repoUrl, setRepoUrl] = useState(props.initialRepoUrl ?? "https://github.com/goat-si/goat-canvas");
   const [commitSha, setCommitSha] = useState(props.initialCommitSha ?? "");
-  const [preview, setPreview] = useState<GitHubImportPreview | null>(() => {
-    if (props.initialRepoUrl && props.initialCommitSha) {
-      const res = previewGitHubImport(props.initialRepoUrl, props.initialCommitSha, props.initialManifest);
-      return res.ok ? res.value : null;
-    }
-    return null;
-  });
+  const [preview, setPreview] = useState<GitHubImportPreview | null>(null);
+  const [previewing, setPreviewing] = useState(false);
   const [sidecarConsent, setSidecarConsent] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [installing, setInstalling] = useState(false);
+  const previewAbortRef = useRef<AbortController | null>(null);
+  const previewSeqRef = useRef(0);
 
   const shaValid = isValidCommitSha(commitSha);
 
-  const runPreview = () => {
+  const fetchPreview = useStableCallback(async (targetUrl: string, targetSha: string): Promise<GitHubImportPreview | null> => {
+    previewAbortRef.current?.abort();
+    const controller = new AbortController();
+    previewAbortRef.current = controller;
+    const seq = ++previewSeqRef.current;
+
+    setPreviewing(true);
     setError(null);
-    const res = previewGitHubImport(repoUrl, commitSha, props.initialManifest);
+    setSidecarConsent(false);
+
+    const res = await previewGitHubApp(
+      { repoUrl: targetUrl, commitSha: targetSha },
+      { signal: controller.signal },
+    );
+    if (previewSeqRef.current !== seq) return null;
+    setPreviewing(false);
     if (!res.ok) {
-      setPreview(null);
-      setError(res.message);
-      return;
+      if (res.code !== "aborted") {
+        setPreview(null);
+        setError(res.message);
+      }
+      return null;
     }
     setPreview(res.value);
-    setSidecarConsent(false);
-  };
+    return res.value;
+  });
+
+  // React 19 ref cleanup: auto-preview when opened with seeded URL + 40-char SHA, and abort in-flight preview on unmount.
+  const attachModalLifecycle = useStableCallback((node: HTMLDivElement | null) => {
+    if (!node) return;
+    if (props.initialRepoUrl && props.initialCommitSha && isValidCommitSha(props.initialCommitSha)) {
+      void fetchPreview(props.initialRepoUrl, props.initialCommitSha);
+    }
+    return () => {
+      previewAbortRef.current?.abort();
+      previewAbortRef.current = null;
+    };
+  });
 
   const handleInstall = async () => {
-    const activePreview = preview ?? (() => {
-      const res = previewGitHubImport(repoUrl, commitSha, props.initialManifest);
-      if (!res.ok) {
-        setError(res.message);
-        return null;
-      }
-      setPreview(res.value);
-      return res.value;
-    })();
-    if (!activePreview) return;
-    if (activePreview.manifest.level === 2 && !sidecarConsent) {
+    if (!preview) {
+      setError(t("goatApps.import.previewRequired"));
+      return;
+    }
+    if (preview.manifest.level === 2 && !sidecarConsent) {
       setError(t("goatApps.import.sidecarConsentRequired"));
       return;
     }
     setInstalling(true);
     setError(null);
     const res = await goatAppsStore.install({
-      repoUrl: activePreview.repoUrl,
-      commitSha: activePreview.commitSha,
-      manifest: activePreview.manifest,
-      acceptSidecarConsent: activePreview.manifest.level === 2 ? sidecarConsent : true,
+      repoUrl: preview.repoUrl,
+      commitSha: preview.commitSha,
+      acceptSidecarConsent: preview.manifest.level === 2 ? sidecarConsent : false,
+      ...(preview.bundleId ? { bundleId: preview.bundleId } : {}),
     });
     setInstalling(false);
     if (!res.ok) {
@@ -85,16 +104,27 @@ export function GitHubImportModal(props: {
     }
     if (event.key === "Enter") {
       event.preventDefault();
-      runPreview();
+      void fetchPreview(repoUrl, commitSha);
     }
   };
 
   const isLevel2 = preview?.manifest.level === 2;
   const sidecarSpec = preview && isLevel2Runtime(preview.manifest.runtime) ? preview.manifest.runtime.sidecar : null;
+  const requestedPerms = preview
+    ? [
+        preview.manifest.permissions.storage ? "storage" : null,
+        preview.manifest.permissions.composerChip ? "composerChip" : null,
+        preview.manifest.permissions.localAgent ? "localAgent" : null,
+        preview.manifest.permissions.bots ? "bots" : null,
+        preview.manifest.permissions.externalAcp ? "externalAcp" : null,
+        preview.manifest.permissions.network ? "network" : "network:off",
+      ].filter((item): item is string => item !== null)
+    : [];
 
   return (
     <div className="goat-app-modal-backdrop" role="presentation" onClick={props.onClose}>
       <div
+        ref={attachModalLifecycle}
         className="goat-app-modal"
         role="dialog"
         aria-modal="true"
@@ -124,7 +154,11 @@ export function GitHubImportModal(props: {
             className="goat-app-input"
             type="url"
             value={repoUrl}
-            onChange={(e) => setRepoUrl(e.target.value)}
+            onChange={(e) => {
+              setRepoUrl(e.target.value);
+              setPreview(null);
+              setSidecarConsent(false);
+            }}
             onKeyDown={onInputKeyDown}
             placeholder={t("goatApps.import.urlPlaceholder")}
           />
@@ -147,12 +181,22 @@ export function GitHubImportModal(props: {
               type="text"
               maxLength={40}
               value={commitSha}
-              onChange={(e) => setCommitSha(e.target.value)}
+              onChange={(e) => {
+                setCommitSha(e.target.value);
+                setPreview(null);
+                setSidecarConsent(false);
+              }}
               onKeyDown={onInputKeyDown}
               placeholder="a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
             />
-            <button type="button" className="goat-app-btn-secondary" data-preview-import="" onClick={runPreview}>
-              {t("goatApps.import.preview")}
+            <button
+              type="button"
+              className="goat-app-btn-secondary"
+              data-preview-import=""
+              disabled={previewing}
+              onClick={() => void fetchPreview(repoUrl, commitSha)}
+            >
+              {previewing ? t("goatApps.import.previewing") : t("goatApps.import.preview")}
             </button>
           </div>
         </div>
@@ -188,7 +232,7 @@ export function GitHubImportModal(props: {
             <dl className="goat-app-summary-grid">
               <div>
                 <dt>{t("goatApps.import.slots")}</dt>
-                <dd>{preview.manifest.ui.slots.join(", ")}</dd>
+                <dd data-preview-slots="">{preview.manifest.ui.slots.join(", ")}</dd>
               </div>
               <div>
                 <dt>{t("goatApps.import.namespace")}</dt>
@@ -196,16 +240,24 @@ export function GitHubImportModal(props: {
               </div>
               <div>
                 <dt>{t("goatApps.import.capabilities")}</dt>
-                <dd>
-                  {[
-                    preview.manifest.permissions.storage ? "storage" : null,
-                    preview.manifest.permissions.composerChip ? "composerChip" : null,
-                    preview.manifest.permissions.network ? "network" : "network:off",
-                  ]
-                    .filter(Boolean)
-                    .join(" · ")}
+                <dd data-preview-permissions="">{requestedPerms.join(" · ")}</dd>
+              </div>
+              <div>
+                <dt>{t("goatApps.import.tools")}</dt>
+                <dd className="goat-app-mono" data-preview-tools="">
+                  {preview.manifest.mcp.tools.length > 0
+                    ? preview.manifest.mcp.tools.map((tool) => tool.name).join(", ")
+                    : t("goatApps.import.noTools")}
                 </dd>
               </div>
+              {preview.bundleId ? (
+                <div>
+                  <dt>{t("goatApps.import.bundleId")}</dt>
+                  <dd className="goat-app-mono" data-preview-bundle-id="">
+                    {preview.bundleId}
+                  </dd>
+                </div>
+              ) : null}
             </dl>
 
             {isLevel2 && sidecarSpec ? (
@@ -243,7 +295,7 @@ export function GitHubImportModal(props: {
             type="button"
             className="goat-app-btn-primary"
             data-confirm-import=""
-            disabled={installing || !shaValid || (isLevel2 && !sidecarConsent)}
+            disabled={installing || previewing || !preview || !shaValid || (isLevel2 && !sidecarConsent)}
             onClick={() => void handleInstall()}
           >
             {installing ? t("goatApps.import.installing") : t("goatApps.import.install")}

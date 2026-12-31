@@ -40,17 +40,25 @@ export function createHostStorageExecutor(options: {
       return { value: obj.value, rev: obj.rev };
     },
     async set(_appId, key, value, opts) {
+      const args: Record<string, unknown> = { key, value };
+      if (typeof opts?.expectedRev === "number" && Number.isSafeInteger(opts.expectedRev)) {
+        args.expectedRev = opts.expectedRev;
+      }
+      if (typeof opts?.keepConflict === "boolean") {
+        args.keepConflict = opts.keepConflict;
+      }
       const reply = await forwardStorageCall(fetcher, options.base, options.bridgeHandle, options.frameGeneration, {
         type: "goat.storage",
         id: 0,
         op: "set",
-        args: { key, value, ...(opts?.expectedRev !== undefined ? { expectedRev: opts.expectedRev } : {}) },
+        args,
       });
       if (!reply.ok) {
         return {
           ok: false,
           code: reply.code ?? "storage_failed",
           ...(reply.currentRev !== undefined ? { currentRev: reply.currentRev } : {}),
+          ...(reply.conflictKey !== undefined ? { conflictKey: reply.conflictKey } : {}),
         };
       }
       const valObj = reply.value && typeof reply.value === "object" ? (reply.value as Record<string, unknown>) : null;
@@ -58,11 +66,15 @@ export function createHostStorageExecutor(options: {
       return { ok: true, rev };
     },
     async delete(_appId, key, opts) {
+      const args: Record<string, unknown> = { key };
+      if (typeof opts?.expectedRev === "number" && Number.isSafeInteger(opts.expectedRev)) {
+        args.expectedRev = opts.expectedRev;
+      }
       const reply = await forwardStorageCall(fetcher, options.base, options.bridgeHandle, options.frameGeneration, {
         type: "goat.storage",
         id: 0,
         op: "delete",
-        args: { key, ...(opts?.expectedRev !== undefined ? { expectedRev: opts.expectedRev } : {}) },
+        args,
       });
       if (!reply.ok) {
         return {

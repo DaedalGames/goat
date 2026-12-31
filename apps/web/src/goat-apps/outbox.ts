@@ -12,6 +12,7 @@ export interface AppStorageOutboxEntry {
   readonly op: "set" | "delete";
   readonly value?: string | undefined;
   readonly expectedRev?: number | undefined;
+  readonly keepConflict?: boolean | undefined;
   readonly queuedAtMs: number;
 }
 
@@ -21,8 +22,11 @@ export interface StorageExecutor {
     appId: string,
     key: string,
     value: string,
-    opts?: { readonly expectedRev?: number },
-  ) => Promise<{ readonly ok: true; readonly rev: number } | { readonly ok: false; readonly code: string; readonly currentRev?: number }>;
+    opts?: { readonly expectedRev?: number; readonly keepConflict?: boolean },
+  ) => Promise<
+    | { readonly ok: true; readonly rev: number }
+    | { readonly ok: false; readonly code: string; readonly currentRev?: number; readonly conflictKey?: string }
+  >;
   readonly delete: (
     appId: string,
     key: string,
@@ -156,6 +160,7 @@ export class GoatAppsOutbox {
     readonly op: "set" | "delete";
     readonly value?: string | undefined;
     readonly expectedRev?: number | undefined;
+    readonly keepConflict?: boolean | undefined;
   }): AppStorageOutboxEntry {
     this.seq += 1;
     const entry: AppStorageOutboxEntry = {
@@ -165,6 +170,7 @@ export class GoatAppsOutbox {
       op: input.op,
       ...(input.value !== undefined ? { value: input.value } : {}),
       ...(input.expectedRev !== undefined ? { expectedRev: input.expectedRev } : {}),
+      ...(input.keepConflict !== undefined ? { keepConflict: input.keepConflict } : {}),
       queuedAtMs: this.now(),
     };
     this.pending = [...this.pending, entry];
@@ -214,11 +220,18 @@ export class GoatAppsOutbox {
     for (let i = 0; i < queue.length; i += 1) {
       const entry = queue[i];
       if (!entry) continue;
-      const opts = entry.expectedRev !== undefined ? { expectedRev: entry.expectedRev } : undefined;
+      const setOpts =
+        entry.expectedRev !== undefined || entry.keepConflict !== undefined
+          ? {
+              ...(entry.expectedRev !== undefined ? { expectedRev: entry.expectedRev } : {}),
+              keepConflict: entry.keepConflict ?? true,
+            }
+          : undefined;
+      const deleteOpts = entry.expectedRev !== undefined ? { expectedRev: entry.expectedRev } : undefined;
       const result =
         entry.op === "set"
-          ? await executor.set(entry.appId, entry.key, entry.value ?? "", opts)
-          : await executor.delete(entry.appId, entry.key, opts);
+          ? await executor.set(entry.appId, entry.key, entry.value ?? "", setOpts)
+          : await executor.delete(entry.appId, entry.key, deleteOpts);
 
       if (result.ok) {
         applied += 1;
@@ -228,18 +241,21 @@ export class GoatAppsOutbox {
       if (result.code === "conflict") {
         // INV-07: Preserve the offline payload under conflict/<key>/<ts> without overwriting remote.
         const ts = this.now();
-        const cKey = conflictCopyKey(entry.key, ts);
+        const hostConflictKey = "conflictKey" in result && typeof result.conflictKey === "string" ? result.conflictKey : null;
+        const cKey = hostConflictKey ?? conflictCopyKey(entry.key, ts);
         const remoteCurrent = await executor.getWithRev(entry.appId, entry.key).catch(() => null);
-        const conflictPayload =
-          entry.op === "set"
-            ? (entry.value ?? "")
-            : JSON.stringify({
-                op: "delete",
-                originalKey: entry.key,
-                expectedRev: entry.expectedRev ?? null,
-                queuedAtMs: entry.queuedAtMs,
-              });
-        await executor.set(entry.appId, cKey, conflictPayload).catch(() => null);
+        if (!hostConflictKey) {
+          const conflictPayload =
+            entry.op === "set"
+              ? (entry.value ?? "")
+              : JSON.stringify({
+                  op: "delete",
+                  originalKey: entry.key,
+                  expectedRev: entry.expectedRev ?? null,
+                  queuedAtMs: entry.queuedAtMs,
+                });
+          await executor.set(entry.appId, cKey, conflictPayload).catch(() => null);
+        }
         const record = this.recordConflict({
           appId: entry.appId,
           originalKey: entry.key,
