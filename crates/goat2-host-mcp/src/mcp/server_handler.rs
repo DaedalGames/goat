@@ -376,7 +376,7 @@ impl ServerHandler for CircuitGuardedService {
             Err(refused) => return Ok(outbound::tool_result(*refused)?.into()),
         };
         let mut args = Value::Object(args);
-        let taken_out = aside_turn::clean(&mut args);
+        let taken_out = self.inner.replace_turns(&mut args);
         let headers = grant.client.as_ref().and_then(|_| {
             let parts = ctx.extensions.get::<axum::http::request::Parts>()?;
             Some(CallerHeaders::read(|name| {
@@ -614,6 +614,7 @@ impl ServerHandler for CircuitGuardedService {
                 }
             }
         }
+        let taken_out = taken_out.then_some(aside_turn::TAKEN_OUT);
         for note in [note, taken_out].into_iter().flatten() {
             output.content.push(rmcp::model::ContentBlock::text(note));
         }
