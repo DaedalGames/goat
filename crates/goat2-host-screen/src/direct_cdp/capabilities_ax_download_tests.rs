@@ -1,20 +1,16 @@
 //! Exact 64-bit number field values, safe download file names, page script timers and OOPIF detach.
 
-use super::browser::{Browser, SessionRole};
+use super::browser::SessionRole;
 use super::download_filename::{MAX_DOWNLOAD_FILENAME_BYTES, sanitize_download_filename};
-use super::egress::AgentPolicy;
-use super::guard::LoopbackGrants;
-use super::lifecycle::HeadlessChromiumLifecycle;
 use super::redact::{ObserveLimits, finalize_observation};
-use super::socks::{EgressProxy, ProxyConfig};
+use super::security_fetch_webauthn_tests::make_test_browser;
 use super::stability::cleanup_detached_oopif;
-use super::tab::{Context, TabEntry};
+use super::tab::TabEntry;
 use super::transport::{CdpError, CdpTarget, CdpTransport};
 use async_trait::async_trait;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::Arc;
-use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 #[test]
@@ -112,38 +108,7 @@ impl CdpTransport for DummyTransport {
 
 #[tokio::test]
 async fn leak_free_oopif_detach_cleans_sessions_frame_sessions_and_frames() {
-    let transport = Arc::new(DummyTransport);
-    let policy = Arc::new(|| AgentPolicy {
-        agent_access: true,
-        blocked_hosts: Vec::new(),
-        capture_redaction: None,
-    });
-    let lifecycle = Arc::new(HeadlessChromiumLifecycle::new(transport.clone()));
-    let (_tx, rx) = mpsc::unbounded_channel();
-    let browser = Browser::from_external_transport(
-        transport,
-        lifecycle,
-        rx,
-        policy.clone(),
-        true,
-        "lf".to_owned(),
-        (8, 32),
-    );
-    let proxy = EgressProxy::start(ProxyConfig {
-        allow_loopback: true,
-        authorize_loopback: None,
-        policy,
-        lookup: None,
-    })
-    .await
-    .unwrap();
-    let ctx = Arc::new(Context {
-        id: "ctx-1".to_owned(),
-        thread_key: "thread-1".to_owned(),
-        ephemeral: false,
-        grants: LoopbackGrants::default(),
-        _proxy: Some(proxy),
-    });
+    let (browser, ctx, _events) = make_test_browser(Arc::new(DummyTransport), Vec::new()).await;
     let mut state = browser.state.lock().unwrap();
     state
         .frames

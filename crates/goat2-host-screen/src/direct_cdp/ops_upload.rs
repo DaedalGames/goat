@@ -34,7 +34,7 @@ const DISARM_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
 pub(crate) const MAX_STAGED_DIRS_PER_TAB: usize = 64;
 
 /// Checks the input and holds one part of the files. The last part attaches them all.
-const UPLOAD_PARTS_FN: &str =
+pub(super) const UPLOAD_PARTS_FN: &str =
     include_str!("../../../../packages/browser-core/src/page-scripts/upload_parts.js");
 /// File bytes in one part. In base64 one stays below the size at which the Chrome bridge splits a message.
 pub(super) const PART_BYTES: usize = 255 * 1024;
@@ -361,16 +361,24 @@ async fn send_part(
             _ if is_last => Err(lost_channel()),
             _ => Err(refused("field_mismatch")),
         },
-        // The extension names a page it leaves to the person before it sends anything. File access gets past a
-        // password field somewhere on the page, so Chrome's own refusal of the paths stands.
+        // The extension checks the page before it sends anything. File access gets an upload past a password field
+        // somewhere on the page, so Chrome's own refusal of the paths stands. Nothing gets one past a payment page.
         Err(CdpError::Protocol { message, .. }) if message.starts_with("sensitive_surface:") => {
-            Err(refused("file_access_not_enabled"))
+            Err(refused(if message.contains("secret fields") {
+                "file_access_not_enabled"
+            } else {
+                "unavailable"
+            }))
         }
         Err(_) if is_last => Err(lost_channel()),
         Err(err) => {
             let blocked = handle.with_tab(|t| blocked_by(Some(t))).flatten();
             Err(refused(blocked.unwrap_or(match err {
                 CdpError::Timeout => "expired",
+                // The extension knows of a takeover before it tells the host.
+                CdpError::Protocol { message, .. } if message.starts_with("user_in_control:") => {
+                    "user_in_control"
+                }
                 _ => "unavailable",
             })))
         }

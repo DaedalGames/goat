@@ -131,10 +131,11 @@ fn refusal(reason: &str) -> Value {
     json!({"kind": "refused", "reason": reason})
 }
 
-fn not_allowed() -> CdpError {
+/// A refusal of the Chrome extension, as the bridge hands it on.
+fn extension_refusal(message: &str) -> CdpError {
     CdpError::Protocol {
         code: -32000,
-        message: "Not allowed".to_owned(),
+        message: message.to_owned(),
     }
 }
 
@@ -322,6 +323,9 @@ async fn uploads_without_file_access_go_in_parts() {
     let folder = tempfile::tempdir().unwrap();
     let root = folder.path().canonicalize().unwrap();
     let file = root.join("a.txt");
+    let secret = "sensitive_surface: Typing or filling secret fields requires the person.";
+    let payment = "sensitive_surface: Payment and checkout actions require the person.";
+    let yielded = "user_in_control: Tab 1 is under user control";
     // What happens, the size, the parts sent, and the answer for an input and for a button that opens one.
     for (event, size, sent, on_input, on_button) in [
         ("", 5, 1, "ok", "ok"),
@@ -334,13 +338,23 @@ async fn uploads_without_file_access_go_in_parts() {
         ("taken before", 5, 0, "user_in_control", "lost_channel"),
         ("taken", PART + 1, 1, "user_in_control", "lost_channel"),
         ("dialog", PART + 1, 1, "unavailable", "lost_channel"),
-        ("secret field", 5, 1, NO_ACCESS, NO_ACCESS),
+        (yielded, PART + 1, 1, "user_in_control", "lost_channel"),
+        (payment, 5, 1, "unavailable", "lost_channel"),
+        (secret, 5, 1, NO_ACCESS, NO_ACCESS),
         ("", 32 * 1024 * 1024 + 1, 0, NO_ACCESS, NO_ACCESS),
     ] {
         let bytes: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
         std::fs::write(&file, &bytes).unwrap();
-        for (tag, kind, expected) in [("INPUT", "file", on_input), ("BUTTON", "button", on_button)]
-        {
+        // The first input is an ordinary one. The other two targets sit in a closed shadow root.
+        let shadow = super::pierce::CLOSED_SHADOW_ID_OFFSET + 7;
+        for (tag, kind, id, expected) in [
+            ("INPUT", "file", 7, on_input),
+            ("INPUT", "file", shadow, on_input),
+            ("BUTTON", "button", shadow, on_button),
+        ] {
+            if id == 7 && event == "navigated" {
+                continue; // Its object goes with the document.
+            }
             let page: Arc<OnceLock<Weak<Browser>>> = Arc::default();
             let browser = page.clone();
             let emit = move |method: &str, params: Value| {
@@ -367,7 +381,7 @@ async fn uploads_without_file_access_go_in_parts() {
                         json!({})
                     }
                     "DOM.setFileInputFiles" if event == "lost by path" => return Some(Err(CdpError::Closed)),
-                    "DOM.setFileInputFiles" => return Some(Err(not_allowed())),
+                    "DOM.setFileInputFiles" => return Some(Err(extension_refusal("file_access_not_enabled: Chrome denied local file access"))),
                     "DOM.resolveNode" => {
                         match event {
                             "navigated" => emit("Page.frameNavigated", json!({"frame": {"id": "main-frame-1", "loaderId": "next", "url": "https://app.example/"}})),
@@ -375,6 +389,12 @@ async fn uploads_without_file_access_go_in_parts() {
                             _ => {}
                         }
                         json!({"object": {"objectId": "input"}})
+                    }
+                    "Runtime.callFunctionOn" if params["functionDeclaration"] == super::scripts::FILE_INPUT_BY_ID_FN => {
+                        if event == "taken before" {
+                            take();
+                        }
+                        json!({"result": {"subtype": "node", "objectId": "input"}})
                     }
                     "Runtime.callFunctionOn" if params["objectId"] == "input" => {
                         let part = &params["arguments"][0]["value"];
@@ -384,7 +404,7 @@ async fn uploads_without_file_access_go_in_parts() {
                             "taken" => drop(tokio::spawn(async move { take() })),
                             "dialog" => drop(tokio::spawn(async move { emit("Page.javascriptDialogOpening", json!({"type": "prompt", "message": "Name?", "url": "https://app.example/"})) })),
                             "lost" => return Some(Err(CdpError::Closed)),
-                            "secret field" => return Some(Err(CdpError::Protocol { code: -32000, message: "sensitive_surface: no".to_owned() })),
+                            _ if event.contains(':') => return Some(Err(extension_refusal(event))),
                             "changed" => return Some(Ok(json!({"result": {"value": "field_mismatch"}}))),
                             _ if part["seq"].as_u64().unwrap() + 1 == part["total"] => return Some(Ok(json!({"result": {"value": "attached"}}))),
                             _ => return Some(Ok(json!({"result": {"value": "held"}}))),
@@ -399,17 +419,21 @@ async fn uploads_without_file_access_go_in_parts() {
             fixture
                 .handle
                 .with_tab(|t| t.pierced_closed_nodes.insert(7));
-            let id = super::pierce::CLOSED_SHADOW_ID_OFFSET + 7;
             let target = json!({"kind": "ref", "elementRef": {"backendNodeId": id}});
             let request = json!({"target": target, "files": [file.to_string_lossy()]});
             let outcome = fixture
                 .op_with("upload", request, std::slice::from_ref(&root))
                 .await;
             let answer = outcome.get("reason").unwrap_or(&outcome["kind"]);
-            assert_eq!(answer, expected, "{event} {size} {tag}");
+            assert_eq!(answer, expected, "{event} {size} {tag} {id}");
             let mut parts = fixture.transport.sent("Runtime.callFunctionOn");
             parts.retain(|call| call["objectId"] == "input");
-            assert_eq!(parts.len(), sent, "{event} {size} {tag}");
+            assert_eq!(parts.len(), sent, "{event} {size} {tag} {id}");
+            let calls = fixture.transport.calls.lock().unwrap();
+            let last = calls
+                .iter()
+                .rfind(|(_, params)| params["objectId"] == "input");
+            assert!(last.is_none_or(|(method, _)| method == "Runtime.releaseObject"));
             let mut received = Vec::new();
             for (seq, call) in parts.iter().enumerate() {
                 let part = &call["arguments"][0]["value"];

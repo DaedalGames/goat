@@ -38,7 +38,18 @@ async fn upload(
         .iter()
         .map(|f| f.to_string_lossy().into_owned())
         .collect();
-    let request = json!({"op": "upload", "tabRef": tab, "target": {"kind": "selector", "selector": selector}, "files": files});
+    let target = json!({"kind": "selector", "selector": selector});
+    upload_to(port, tab, target, json!(files), roots).await
+}
+
+async fn upload_to(
+    port: &super::DirectCdpTabPort,
+    tab: &Value,
+    target: Value,
+    files: Value,
+    roots: &[PathBuf],
+) -> ScreenTabOutcome {
+    let request = json!({"op": "upload", "tabRef": tab, "target": target, "files": files});
     match port
         .send(
             &thread(),
@@ -223,6 +234,36 @@ async fn files_sent_in_parts_reach_the_page_whole() {
         let seen = evaluate("(async () => [out.textContent, ...[...many.files].map(f => f.type), ...(many.files[0] ? [await many.files[0].text()] : [])])()").await;
         assert!(seen["value"] == page, "{outcome}");
     }
+    // An input the page changes between two parts gets nothing.
+    let input = evaluate("window.many").await["objectId"].take();
+    for (change, undo) in [
+        ("many.multiple = false", "many.multiple = true"),
+        (
+            "many.webkitdirectory = true",
+            "many.webkitdirectory = false",
+        ),
+        ("many.type = 'text'", "many.type = 'file'"),
+        ("many.disabled = true", "many.disabled = false"),
+        (
+            "window.many = many; many.remove()",
+            "document.body.append(many)",
+        ),
+    ] {
+        evaluate("many.disabled = false").await;
+        for (seq, answer) in ["held", "field_mismatch"].into_iter().enumerate() {
+            let part = json!({"uploadId": "u", "seq": seq, "total": 2, "chunkBase64": "YQ==", "fileName": "a"});
+            let call = json!({"objectId": input, "functionDeclaration": super::ops_upload::UPLOAD_PARTS_FN, "arguments": [{"value": part}], "returnByValue": true});
+            let answered = handle.cdp("Runtime.callFunctionOn", call).await.unwrap();
+            assert_eq!(answered["result"]["value"], answer, "{change}");
+            evaluate(change).await;
+        }
+        assert_eq!(
+            evaluate("(many.files || []).length").await["value"],
+            0,
+            "{change}"
+        );
+        evaluate(undo).await;
+    }
     port.shutdown().await;
 }
 
@@ -328,18 +369,7 @@ async fn a_button_in_a_child_frame_uploads_through_its_chooser() {
         let tab = open(&port, &page.url(&format!("/?cross={cross}"))).await;
         for who in ["Cross", "Same"] {
             let target = labelled(&port, &tab, &format!("{who} pick")).await;
-            let request = json!({"op": "upload", "tabRef": tab, "target": target, "files": [file]});
-            let sent = port
-                .send(
-                    &thread(),
-                    serde_json::from_value(request).unwrap(),
-                    soon(),
-                    &roots,
-                )
-                .await;
-            let TabSend::Answered(outcome) = sent else {
-                panic!("not answered")
-            };
+            let outcome = upload_to(&port, &tab, target, json!([file]), &roots).await;
             assert!(
                 matches!(outcome, ScreenTabOutcome::Ok { .. }),
                 "{who} own_process={own_process}: {outcome:?}"
@@ -399,18 +429,7 @@ async fn a_trigger_cannot_open_the_chooser_of_a_sibling_frame() {
     let tab = open(&port, &server.url("/")).await;
     labelled(&port, &tab, "Waiting").await;
     let target = labelled(&port, &tab, "Pick").await;
-    let request = json!({"op": "upload", "tabRef": tab, "target": target, "files": [file]});
-    let sent = port
-        .send(
-            &thread(),
-            serde_json::from_value(request).unwrap(),
-            soon(),
-            &roots,
-        )
-        .await;
-    let TabSend::Answered(outcome) = sent else {
-        panic!("not answered")
-    };
+    let outcome = upload_to(&port, &tab, target, json!([file]), &roots).await;
     assert!(
         matches!(outcome, ScreenTabOutcome::Unknown { .. }),
         "{outcome:?}"

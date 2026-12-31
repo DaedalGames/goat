@@ -30,7 +30,7 @@ blocks drops are all taken below.
 - An upload that ends before its last part is refused, because nothing was attached. After a click on a button, or once the
   last part went out, it is `lost_channel`. `file_access_not_enabled` stays a refusal after a click, as before.
 - The extension lets no script act on a page with a password field. Such an upload keeps `file_access_not_enabled`, since
-  turning file access on does get it through.
+  turning file access on does get it through. A payment page refuses either way, so there it is `unavailable`.
 - Folders and uploads over 32 MiB keep it too: a page script cannot set `webkitRelativePath`.
 - Parts nobody finishes are dropped by a timer in the page, because the host cannot send to a tab a person took over.
 
@@ -41,5 +41,7 @@ The pull requests list the commands and results for their final heads.
   socket, and the refusals and interruptions ran against a scripted browser.
 
 ## Open Gaps
+- The `input` and `change` events of an upload in parts are not trusted, unlike Chrome's own. A page that ignores such events
+  does not process the files, and the agent still hears that they were attached.
 - `scripts.rs` and the script catalog belong to other changes, so `ops_upload.rs` includes `upload_parts.js` itself.
 - The direct engine still answers `lost_channel` for a drop zone that opens no chooser.
