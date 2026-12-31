@@ -3,21 +3,21 @@ package si.goat.mobile.features.threads.detail
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.WarningAmber
@@ -45,6 +45,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -57,6 +59,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import si.goat.mobile.R
+import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.threads.ComposerAttachment
@@ -231,7 +234,7 @@ private fun ThreadSingleRemoteReportCard(
                 title = title,
                 machine = report.machine,
                 status = statusLabel,
-                statusColor = statusColor,
+                reportColor = statusColor,
                 preview = report.preview,
                 expanded = expanded,
                 onToggle = { expanded = !expanded },
@@ -403,7 +406,8 @@ internal fun ThreadInternalDeliveryCard(
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             // A child wake can put the outcome in its summary and only the diagnostic in its body.
-            val independentSummary = isCrossThread && !presentation.body.startsWith(presentation.summary)
+            val independentSummary = isCrossThread && presentation.summary.isNotBlank() &&
+                presentation.body.lineSequence().firstOrNull { it.isNotBlank() }?.trim() != presentation.summary.trim()
             val separateSummary = !isCrossThread || isChildResult || independentSummary
             if (noticeIcon == null) {
                 DeliveryHeader(
@@ -412,7 +416,6 @@ internal fun ThreadInternalDeliveryCard(
                     title = title,
                     machine = presentation.senderMachine?.takeUnless { it == resolvedSenderDisplay },
                     status = timestampLabel,
-                    statusColor = colors.foregroundMuted,
                     preview = if (separateSummary) "" else presentation.summary,
                     expanded = expanded,
                     onToggle = { expanded = !expanded },
@@ -528,7 +531,7 @@ internal fun ThreadInternalDeliveryCard(
                         .padding(start = 14.dp, end = 14.dp, bottom = 12.dp, top = 2.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    if (independentSummary && presentation.summary.isNotBlank()) {
+                    if (independentSummary) {
                         Text(
                             text = presentation.summary,
                             style = MaterialTheme.typography.bodyMedium,
@@ -581,18 +584,19 @@ private fun DeliveryHeader(
     title: String,
     machine: String?,
     status: String,
-    statusColor: Color,
     preview: String,
     expanded: Boolean,
     onToggle: () -> Unit,
     openLabel: String,
     onOpen: (() -> Unit)?,
+    reportColor: Color? = null,
 ) {
     val colors = GoatTheme.colors
     val state = stringResource(if (expanded) R.string.rich_details_expanded else R.string.rich_details_collapsed)
     val action = stringResource(if (expanded) R.string.rich_details_collapse else R.string.rich_details_expand)
     val summary = preview.takeUnless { expanded || it.isBlank() }
-    val computer = machine?.takeIf { it.isNotBlank() && it != title }
+    val computer = machine?.trim()?.takeIf { it.isNotEmpty() && it != title }
+    val stacked = LocalDensity.current.fontScale * GoatTheme.textAppearance.textScale >= 1.3f
     val disclosure = Modifier
         .testTag("$tag-toggle-$id")
         .clickable(role = Role.Button, onClickLabel = action, onClick = onToggle)
@@ -604,84 +608,116 @@ private fun DeliveryHeader(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = GoatTokens.MinTouchTarget)
-            .height(IntrinsicSize.Min)
+            .heightIn(min = 58.dp)
             .then(if (onOpen == null) disclosure else Modifier),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(
+        Box(
             modifier = Modifier
-                .weight(0.4f)
-                .fillMaxHeight()
+                .size(GoatTokens.MinTouchTarget)
                 .then(
                     if (onOpen == null) Modifier else Modifier
                         .testTag("$tag-open-$id")
                         .clickable(role = Role.Button, onClick = onOpen)
                         .clearAndSetSemantics { contentDescription = openLabel },
-                )
-                .padding(start = 14.dp, end = 6.dp, top = 13.dp, bottom = 13.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp, if (summary == null) Alignment.CenterVertically else Alignment.Top),
+                ),
+            contentAlignment = Alignment.Center,
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    text = title,
-                    style = ThreadWorkLogMetrics.LabelStyle.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.foreground,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                if (onOpen != null) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                        contentDescription = null,
-                        tint = colors.foregroundMuted,
-                        modifier = Modifier.size(14.dp),
+            if (reportColor != null) {
+                Box(Modifier.size(GoatLayout.AttentionDotSize).background(reportColor, CircleShape))
+            } else {
+                Icon(Icons.Outlined.Forum, contentDescription = null, tint = colors.foregroundMuted, modifier = Modifier.size(18.dp))
+            }
+        }
+        // Only the two full-size controls are focusable. The text offers the same gestures to a finger.
+        Column(
+            modifier = Modifier.weight(1f).clearAndSetSemantics {}.padding(vertical = 9.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            val noteStyle = ThreadWorkLogMetrics.ProseNoteStyle
+            val toggleText = if (onOpen == null) Modifier else Modifier.pointerInput(onToggle) {
+                detectTapGestures { onToggle() }
+            }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    modifier = Modifier.weight(1f).then(
+                        if (onOpen == null) Modifier else Modifier.pointerInput(onOpen) { detectTapGestures { onOpen() } },
+                    ),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = title,
+                        style = ThreadWorkLogMetrics.LabelStyle.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.foreground,
+                        maxLines = when {
+                            expanded -> Int.MAX_VALUE
+                            stacked -> 3
+                            else -> 1
+                        },
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (onOpen != null) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                            contentDescription = null,
+                            tint = colors.foregroundMuted,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                }
+                if (!stacked && status.isNotBlank()) {
+                    Text(
+                        text = status,
+                        style = noteStyle.copy(fontWeight = FontWeight.Medium),
+                        color = colors.foregroundMuted,
+                        modifier = toggleText.padding(start = 6.dp).widthIn(max = 120.dp),
                     )
                 }
             }
-            if (computer != null) {
+            if (stacked && status.isNotBlank()) {
+                Text(status, modifier = toggleText, style = noteStyle, color = colors.foregroundMuted)
+            }
+            if (computer != null || (summary != null && !stacked)) {
+                Row(Modifier.fillMaxWidth().then(toggleText), verticalAlignment = Alignment.CenterVertically) {
+                    if (computer != null) {
+                        Text(
+                            text = computer,
+                            style = noteStyle.copy(fontWeight = FontWeight.Medium),
+                            color = colors.foregroundMuted,
+                            maxLines = if (expanded || stacked) Int.MAX_VALUE else 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = if (summary == null || stacked) Modifier else Modifier.widthIn(max = 108.dp),
+                        )
+                    }
+                    if (summary != null && !stacked) {
+                        if (computer != null) Text("·", Modifier.padding(horizontal = 5.dp), style = noteStyle, color = colors.foregroundMuted)
+                        Text(
+                            text = summary,
+                            style = noteStyle,
+                            color = colors.foregroundMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+            if (stacked && summary != null) {
                 Text(
-                    text = computer,
-                    style = ThreadWorkLogMetrics.ProseNoteStyle,
+                    text = summary,
+                    modifier = Modifier.fillMaxWidth().then(toggleText),
+                    style = noteStyle,
                     color = colors.foregroundMuted,
-                    maxLines = 1,
+                    maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
         }
-        Row(
-            modifier = Modifier
-                .weight(0.6f)
-                .fillMaxHeight()
-                .then(if (onOpen != null) disclosure else Modifier)
-                .padding(start = 4.dp, end = 12.dp, top = 13.dp, bottom = 13.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        Box(
+            modifier = Modifier.size(GoatTokens.MinTouchTarget).then(if (onOpen != null) disclosure else Modifier),
+            contentAlignment = Alignment.Center,
         ) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                if (status.isNotBlank()) {
-                    Text(
-                        text = status,
-                        style = ThreadWorkLogMetrics.ProseNoteStyle.copy(
-                            fontWeight = FontWeight.SemiBold,
-                            lineHeight = ThreadWorkLogMetrics.LabelStyle.lineHeight,
-                        ),
-                        color = statusColor,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                if (summary != null) {
-                    Text(
-                        text = summary,
-                        style = ThreadWorkLogMetrics.ProseNoteStyle,
-                        color = colors.foregroundMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
             Icon(
                 imageVector = if (expanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
                 contentDescription = null,

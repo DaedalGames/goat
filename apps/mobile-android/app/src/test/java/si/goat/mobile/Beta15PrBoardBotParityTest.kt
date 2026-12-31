@@ -84,6 +84,7 @@ import si.goat.mobile.features.threads.board.BoardWriteResult
 import si.goat.mobile.features.threads.board.ThreadBoardClient
 import si.goat.mobile.features.threads.board.ThreadBoardViewModel
 import si.goat.mobile.features.threads.ComposerSelection
+import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadMessageKind
 import si.goat.mobile.features.threads.detail.PrWatchEventKind
 import si.goat.mobile.features.threads.detail.PrWatchStatus
@@ -790,6 +791,9 @@ class Beta15PrBoardBotParityTest {
             rawText = """[GOAT: the agent in GOAT thread "thr_shuffle_99" on linked environment "mbp-hub (3c8c75d1-921f-40c9-9642-4a7c436875bf)" sent this message, not the user.]""" + "\n\nPlease inspect remote report navigation.",
             isSystemRole = true,
         )!!
+        val headerless = ThreadInternalDeliveryClassifier.classify(
+            ThreadFeedItem("lead", ThreadMessageKind.SYSTEM, "System", "\n\nReview the release notes.", "", deliverySenderThreadId = "thr_docs"),
+        )!!
         val failure = ThreadInternalDeliveryClassifier.classify(
             "[child thread thr_a \"Docs\" workspace preparation failed]\nNo such branch.", isSystemRole = true,
         )!!
@@ -825,6 +829,7 @@ class Beta15PrBoardBotParityTest {
                             resolveSource = ::resolve,
                         )
                         ThreadInternalDeliveryCard("failed", failure, "21:12", emptyList(), {}, null)
+                        ThreadInternalDeliveryCard("lead", headerless, "", emptyList(), {}, null)
                         ThreadPrWatchEventRow(
                             id = "pr-nav",
                             wake = prWake,
@@ -887,6 +892,10 @@ class Beta15PrBoardBotParityTest {
             click("delivery-toggle-ct-1")
             assertEquals(1, visible().count { crossPresentation.summary in it })
             click("delivery-toggle-ct-1")
+            click("delivery-toggle-lead")
+            assertEquals("Review the release notes.", headerless.summary)
+            assertEquals(1, visible().count { headerless.summary in it })
+            click("delivery-toggle-lead")
             click("thread-pr-watch-open-pr-nav")
             click("thread-board-wake-open-bw-nav")
 
