@@ -670,12 +670,14 @@ export function captureRedactionPage(
       if (!(element instanceof ShadowRoot) || text.parentNode === element) found.push(text.nodeValue ?? "");
     });
     const block = element instanceof ShadowRoot ? element : blockContainerOf(element) ?? element;
-    const segs: LiveTextGroupSegment[] = [];
-    eachTextWithSep(block, (text, leadingSep) => {
+    const segs: LiveTextGroupSegment[] = generated?.runIn(block, element) ?? [];
+    let previous: Node | null = null, groupId = 0;
+    eachTextWithSep(block, (text, leadingSep, current) => {
+      if (previous !== current) { groupId++; previous = current; }
       const own = element instanceof ShadowRoot ? text.parentNode === element : element.contains(text);
-      segs.push({ text: text.nodeValue ?? "", ...(leadingSep ? { leadingSep } : {}), ...(own ? { own: true } : {}) });
+      segs.push({ groupId, text: text.nodeValue ?? "", ...(leadingSep ? { leadingSep } : {}), ...(own ? { own: true } : {}) });
     });
-    const groupTexts = generated?.runIn(block, element) ?? (segs.length >= 2 ? segs : undefined);
+    const groupTexts = segs.length >= 2 ? segs : undefined;
     const maskedByCss = hasTextSecurityMask(element instanceof ShadowRoot ? element.host : element);
     return { found, groupTexts, maskedByCss, snapshot: JSON.stringify([maskedByCss, found, groupTexts]) };
   };

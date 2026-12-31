@@ -73,11 +73,7 @@ export const decideLive = (
         if (redactText(joined) !== joined || matchesFilledSecret(joined, options?.filledSecrets)) return false;
       }
       if (text.groupTexts && text.groupTexts.length >= 2) {
-        const run: CollectedText[] = text.groupTexts.map((seg, idx) => ({
-          index: idx,
-          text: seg.text,
-          ...(seg.leadingSep ? { leadingSep: seg.leadingSep } : {}),
-        }));
+        const run: CollectedText[] = text.groupTexts.map((segment, index) => ({ ...segment, index }));
         const masked = new Set<number>();
         markSplitSecretNodes(run, options?.filledSecrets, masked);
         for (let idx = 0; idx < text.groupTexts.length; idx += 1) {
