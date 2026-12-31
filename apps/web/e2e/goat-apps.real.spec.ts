@@ -716,6 +716,31 @@ test.describe("refusals that say what to do next", () => {
     expect(again!.text).toContain(NOVEL.id);
   });
 
+  test("an answer that the owner gives opens the apps to the run, and after a restart one more message does", async ({ rig }) => {
+    await install(rig, NOVEL);
+    const list = { path: "goat_apps.list" };
+    const ask = { path: "request.ask", args: { kind: "question", title: "May I use your apps?" } };
+    const { threadId } = await rig.agent([]);
+    const made = await rig.ws.command({ type: "create_scheduled_task", title: "Asks", prompt: prompt([list, ask, list]), schedule: { type: "interval", everyMs: 3_600_000 }, boundThreadId: threadId });
+    const { scheduledTaskId } = made.scheduledTask as { scheduledTaskId: string };
+    const question = rig.nextRequest(threadId);
+    const answers = await rig.answersOf(threadId, 3, async () => {
+      await rig.ws.command({ type: "run_scheduled_task", scheduledTaskId });
+      await rig.ws.command({ type: "resolve_request", threadId, requestId: await question, outcome: "answered", text: "Yes" });
+    });
+    expect(answers[0]!.text).toContain("write one more message here");
+    expect(answers[1]!.text, said(answers[1])).toContain("Yes");
+    expect(answers[2]!.text, said(answers[2])).toContain("goat-novel");
+    await rig.stopHost();
+    await rig.startHost();
+    const later = rig.nextRequest(threadId);
+    const [refused] = await rig.answersOf(threadId, 1, () => rig.ws.command({ type: "run_scheduled_task", scheduledTaskId }));
+    expect(refused!.text).toContain("write one more message here");
+    await rig.ws.command({ type: "resolve_request", threadId, requestId: await later, outcome: "declined" });
+    const [again] = await rig.tell(threadId, [list]);
+    expect(again!.text, said(again)).toContain("goat-novel");
+  });
+
   test("an app that needs a secret, a webhook or a server of its own is refused in window, RPC and tools", async ({ page, rig }) => {
     const { path } = localApp(rig, "needy", (manifest) => {
       manifest.secrets = [{ slot: "signature", label: "Signature", target: "webhook_hmac" }];

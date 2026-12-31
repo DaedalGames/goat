@@ -173,6 +173,24 @@ export class AppsRig {
     return this.answersOf(threadId, calls.length, () => this.ws.command({ type: "send_input", threadId, text: prompt(calls), mode: "followup", ...options }));
   }
 
+  /** The id of the next question that the thread asks a person. */
+  async nextRequest(threadId: string) {
+    const asked = Promise.withResolvers<string>();
+    let live = false;
+    const stop = this.ws.listen(frame => {
+      if (!live || frame.threadId !== threadId) return;
+      const lines = (frame.type === "thread_event" ? [frame.line] : frame.type === "thread_event_batch" ? frame.lines : []) as Array<{ type: string; requestId?: string }>;
+      const id = lines.find(line => line.type === "request.opened")?.requestId;
+      if (id) asked.resolve(id);
+    });
+    const { subId } = await this.ws.subscribe({ type: "subscribe_thread", threadId, after: null }, "thread_caught_up");
+    live = true;
+    const id = await asked.promise;
+    stop();
+    this.ws.send({ type: "unsubscribe", subId });
+    return id;
+  }
+
   /** What the agent of a thread answers to a run that something else starts. */
   async answersOf(threadId: string, count: number, start: () => Promise<unknown>) {
     const before = (await this.answers(threadId, 0)).map(answer => answer.id);
