@@ -83,6 +83,10 @@ tab another page can be the newest one by then, and taking control before the fi
 view drops its picture when its stream starts again. The test fails on `1e6b9dda87`. The worker also watches the selected tab itself now, so
 no quick change of tabs is missed.
 
+Round 10 at `9de87c3c29`: NO-GO for two findings of the same kind, both in a browser without a selected tab. Text typed for one page could be sent
+to the next before its first picture. Such a view takes no input now until it has a picture. And the numbers of its streams started anew each
+time it opened, so an older picture could stand for a new one that was still being decoded. They differ now. Both tests fail on `9de87c3c29`.
+
 ## Verification Proofs
 
 Linux x86_64.

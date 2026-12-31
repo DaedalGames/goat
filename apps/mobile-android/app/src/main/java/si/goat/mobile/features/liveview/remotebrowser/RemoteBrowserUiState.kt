@@ -129,7 +129,12 @@ data class RemoteBrowserUiState(
 
     val canInteract: Boolean
         get() = hasControlLease && phoneMayOperate && hostAdvertisesControl &&
-            liveAccess == RemoteBrowserLiveAccess.CONTROL && !stopInFlight && !desktopStopped && unavailableReason == null
+            liveAccess == RemoteBrowserLiveAccess.CONTROL && !stopInFlight && !desktopStopped && unavailableReason == null &&
+            (frame != null || !showsNewestTab)
+
+    /** Without a selected tab a browser shows the newest one. Only the picture says which page that is. */
+    val showsNewestTab: Boolean
+        get() = control.surface == RemoteBrowserSurface.BROWSER && selectedTabId.isNullOrBlank()
 
     /** The host opens a page for anyone who may operate here, without control of a tab (live_control/navigate.rs). */
     val canOpenPage: Boolean

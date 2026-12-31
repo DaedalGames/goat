@@ -255,10 +255,7 @@ class AndroidTF5EWireAndWave11FTest {
                                     "boardAction",
                                     JSONObject().put("action", "read").put(
                                         "result",
-                                        JSONObject()
-                                            .put("boardId", "brd_1")
-                                            .put("epoch", "ep-1")
-                                            .put("highWater", 5L)
+                                        JSONObject().put("boardId", "brd_1").put("epoch", "ep-1").put("highWater", 5L)
                                             .put(
                                                 "events",
                                                 JSONArray()
@@ -284,10 +281,7 @@ class AndroidTF5EWireAndWave11FTest {
                                             .put(
                                                 "resolvedReceipts",
                                                 JSONArray().put(
-                                                    JSONObject()
-                                                        .put("eventId", "ev-1")
-                                                        .put("memberId", "m-1")
-                                                        .put("state", "resolved"),
+                                                    JSONObject().put("eventId", "ev-1").put("memberId", "m-1").put("state", "resolved"),
                                                 ),
                                             ),
                                     ),
@@ -303,13 +297,8 @@ class AndroidTF5EWireAndWave11FTest {
                                         "memberships",
                                         JSONArray()
                                             .put(
-                                                JSONObject()
-                                                    .put("memberId", "m-1")
-                                                    .put("threadKey", "thr-1")
-                                                    .put("origin", "owner")
-                                                    .put("active", true)
-                                                    .put("muted", true)
-                                                    .put("alias", "lead"),
+                                                JSONObject().put("memberId", "m-1").put("threadKey", "thr-1").put("origin", "owner")
+                                                    .put("active", true).put("muted", true).put("alias", "lead"),
                                             )
                                             .put(
                                                 JSONObject()

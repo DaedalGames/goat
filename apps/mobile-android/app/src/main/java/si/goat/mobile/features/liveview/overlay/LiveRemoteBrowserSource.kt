@@ -417,7 +417,8 @@ internal class LiveRemoteBrowserSource(
                                 bytes = bytes,
                                 capturedAtMs = capturedAt,
                                 cursor = cursor,
-                                stream = ownGeneration,
+                                // A view of a selected tab goes on with its last picture when it opens again. One of the newest tab does not.
+                                stream = if (cleanTabId == null) (feedId shl 32) + ownGeneration else ownGeneration,
                             ),
                         )
                     }

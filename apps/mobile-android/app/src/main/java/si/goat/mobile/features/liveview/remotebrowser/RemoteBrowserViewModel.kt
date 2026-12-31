@@ -113,7 +113,7 @@ class RemoteBrowserViewModel(
     }
 
     /** Without a selected tab the new stream shows the newest one, which need not be the one in the last picture. */
-    fun onStreamStarts() = _uiState.update { if (it.selectedTabId == null && it.control.surface == RemoteBrowserSurface.BROWSER) it.copy(frame = null) else it }
+    fun onStreamStarts() = _uiState.update { if (it.showsNewestTab) it.copy(frame = null) else it }
 
     /** [isFor] says whether the frame belongs to the tab that is selected at the moment it is shown. */
     fun onFrame(frame: RemoteBrowserFrame, isFor: (selectedTabId: String?) -> Boolean = { true }) {

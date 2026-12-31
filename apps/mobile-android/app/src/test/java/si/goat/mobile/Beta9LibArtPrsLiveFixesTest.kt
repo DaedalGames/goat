@@ -667,8 +667,14 @@ class Beta9LibArtPrsLiveFixesTest {
         assertTrue(running.isEmpty())
         // Back from the background, the newest tab can be another one than the one in the last picture.
         val newest = RemoteBrowserViewModel(browserSource.client, control.copy(tabId = null)).apply { onFrame(RemoteBrowserFrame.Image(1L, 640, 360, bytes = byteArrayOf(1))) }
-        browserSource.connect("hub-1::thr-1", newest).close()
-        assertNull(newest.uiState.value.frame)
+        val streams = List(2) {
+            browserSource.connect("hub-1::thr-1", newest).use {
+                assertNull(newest.uiState.value.frame)
+                listeners.getValue(running.keys.single())(frame(1L))
+                newest.uiState.value.frame!!.stream
+            }
+        }
+        assertEquals("a picture of the first is not taken for one of the second", 2, streams.toSet().size)
     }
 
     // ---- P1: PairingPenFlow Android-accurate clipboard copy ----

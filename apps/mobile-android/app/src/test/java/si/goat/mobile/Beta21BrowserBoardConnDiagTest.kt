@@ -191,10 +191,7 @@ class Beta21BrowserBoardConnDiagTest {
     fun closingAListedTabMovesToTheNextOneWithoutReleasingTheClosedTab() = browserTest {
         val client = BrowserClient()
         val vm = browserViewModel(client, tabId = "tab-1", controller = RemoteBrowserController.YOU)
-        vm.onTabs(
-            listOf(RemoteBrowserTab("tab-1", RemoteBrowserTabOwner.AGENT), RemoteBrowserTab("tab-2", RemoteBrowserTabOwner.AGENT)),
-            ownersReady = true,
-        )
+        vm.onTabs(listOf(RemoteBrowserTab("tab-1", RemoteBrowserTabOwner.AGENT), RemoteBrowserTab("tab-2", RemoteBrowserTabOwner.AGENT)), ownersReady = true)
         vm.closeTab("tab-1")
         runCurrent()
         val state = vm.uiState.value
@@ -227,6 +224,9 @@ class Beta21BrowserBoardConnDiagTest {
         fun take() = vm.takeControl().also { runCurrent() }.let { vm.uiState.value.run { listOf(selectedTabId, control.tabId) } }
         vm.onControlState(RemoteBrowserControlState("thr-1", RemoteBrowserSurface.BROWSER, "tab-9", RemoteBrowserController.AGENT))
         assertEquals("the page on screen, not the last one of the agent. Its stream stays", listOf(null, "tab-a"), take())
+        assertFalse("no key before the page is seen", vm.uiState.value.canInteract)
+        vm.onFrame(image(1L))
+        assertTrue(vm.uiState.value.canInteract)
         // Another page became the newest while the connection was away, so that is the one on screen now.
         client.newestTab = "tab-b"
         vm.onDisconnected()
