@@ -418,25 +418,28 @@ async fn a_silent_remote_control_hands_over_to_the_cli_within_seventeen_seconds(
 #[cfg(unix)]
 #[tokio::test]
 async fn an_aside_without_goat_tools_is_noticed_once_and_never_inside_an_answer() {
-    for (looks_for, printed, state, exit, at) in [
-        ("0", "missing", json!("missing"), 0, Some(0)),
-        ("0.4", "off", json!("off"), 0, Some(2)),
+    for (is_late, printed, state, exit, at) in [
+        (false, "missing", json!("missing"), 0, Some(0)),
+        (true, "off", json!("off"), 0, Some(2)),
         // A turn that fails has told it too.
-        ("0", "no_tools", json!("no_tools"), 1, Some(0)),
-        ("0", "connected", json!("connected"), 0, None),
-        ("0", "Error: no such setting", Value::Null, 0, None),
+        (false, "no_tools", json!("no_tools"), 1, Some(0)),
+        (false, "connected", json!("connected"), 0, None),
+        (false, "Error: no such setting", Value::Null, 0, None),
     ] {
         let dir = tempfile::tempdir().expect("tempdir");
+        // The look and the answer wait for each other, so that a slow computer keeps their order.
         let script = format!(
-            "case $1 in repl) case $* in *127.0.0.1:2/mcp*) sleep {looks_for}; echo '{printed}' ;; esac ;;
-            exec|session) echo 'created new session: ses_1' >&2; sleep 0.2; printf 'The first '; sleep 0.8; printf 'half.'; exit {exit} ;; esac"
+            "cd '{}'; after() {{ until [ -e $1 ]; do sleep 0.02; done; sleep 0.3; }}
+            case $1 in repl) case $* in *127.0.0.1:2/mcp*) if {is_late}; then after begun; fi; echo '{printed}'; touch looked ;; esac ;;
+            exec|session) echo 'created new session: ses_1' >&2
+            if {is_late}; then printf 'The first '; touch begun; after looked; else after looked; printf 'The first '; fi
+            sleep 0.1; printf 'half.'; exit {exit} ;; esac",
+            dir.path().display()
         );
         let cfg = AsideAcpConfig {
             goat_mcp_url: Some("http://127.0.0.1:2/mcp".to_owned()),
             ..cli_config(dir.path(), fake_cli(dir.path(), &script))
         };
-        let found = goat2_aside_acp::goat_tools::check(&cfg).await;
-        assert_eq!(json!(found), state);
         let mut client = TestClient::start(cfg.clone());
         let (opened, _) = client.call("session/new", json!({"cwd": ""})).await;
         let session = opened["result"]["sessionId"].clone();
@@ -456,6 +459,8 @@ async fn an_aside_without_goat_tools_is_noticed_once_and_never_inside_an_answer(
         };
         let first = client.call("session/prompt", prompt.clone()).await.1;
         assert_eq!(place(first), at, "{state}");
+        let found = goat2_aside_acp::goat_tools::check(&cfg).await;
+        assert_eq!(json!(found), state);
         client.shutdown().await;
         let mut client = TestClient::start(cfg);
         let load = json!({"sessionId": session, "cwd": "", "mcpServers": []});
