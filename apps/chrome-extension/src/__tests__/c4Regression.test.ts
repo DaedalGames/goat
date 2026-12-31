@@ -1,108 +1,16 @@
 import { describe, expect, it, vi } from "vitest";
 import { buildPanelFallbackApi } from "../backgroundAdapters.ts";
-import { DebuggerManager, type DebuggerChromeApi } from "../debugger.ts";
-import { DownloadGuardManager, type DownloadsChromeApi } from "../downloads.ts";
+import { OVERLAY_ASIDE_SCRIPT, OVERLAY_RESTORE_SCRIPT } from "../controlBar.ts";
 import {
   injectableHideForeignExtensionIframes,
   injectableRestoreForeignExtensionIframes,
   type MinimalIframeElement,
 } from "../extensionOriginBarrier.ts";
-import { HumanYieldManager } from "../humanYield.ts";
 import { AppModePopupFallbackManager, type PanelFallbackChromeApi } from "../uiPanelFallback.ts";
-import { UrlGuard } from "../urlGuard.ts";
 import { VaultPermissionGate } from "../vaultPermissionGate.ts";
-import { FakeClock } from "./testHelpers.ts";
+import { FakeClock, OWN_EXT_ID, makeDebuggerHarness, makeDownloadGuard, makeTab } from "./testHelpers.ts";
 
-const OWN_EXT_ID = "abcdefghijklmnopabcdefghijklmnop";
 const FOREIGN_EXT_ID = "ponmlkjihgfedcbaponmlkjihgfedcba";
-
-function makeTab(id: number, url: string, pendingUrl?: string): chrome.tabs.Tab {
-  return {
-    id,
-    windowId: 1,
-    url,
-    ...(pendingUrl !== undefined ? { pendingUrl } : {}),
-    title: `Tab ${id}`,
-    active: true,
-    pinned: false,
-    incognito: false,
-    discarded: false,
-  };
-}
-
-function makeDebuggerHarness(options: {
-  readonly tabs?: Map<number, chrome.tabs.Tab>;
-  readonly targets?: ChromeDebuggerTargetInfo[];
-  readonly drivenTabs?: Set<number>;
-  readonly vaultGate?: VaultPermissionGate;
-  readonly attachImpl?: () => Promise<void>;
-  readonly mitigateImpl?: (tabId: number) => Promise<number>;
-  readonly restoreImpl?: (tabId: number) => Promise<void>;
-  readonly onCdpNetworkInspect?: () => boolean;
-  readonly sendCommandImpl?: (target: ChromeDebuggee, method: string, params?: Record<string, unknown>) => Promise<Record<string, unknown>>;
-} = {}) {
-  const clock = new FakeClock();
-  const urlGuard = new UrlGuard();
-  const tabs = options.tabs ?? new Map<number, chrome.tabs.Tab>([[10, makeTab(10, "https://app.example.com/")]]);
-  const sent: Array<{ target: ChromeDebuggee; method: string; params?: Record<string, unknown> }> = [];
-  const events: string[] = [];
-  const whenAttachedChanged: Array<[canceled: number[], isReattaching: boolean]> = [];
-  const attachSpy = vi.fn(async () => {
-    if (options.attachImpl) await options.attachImpl();
-  });
-  const detachSpy = vi.fn(async () => {});
-  const restoreSpy = options.restoreImpl ? vi.fn(options.restoreImpl) : undefined;
-
-  const api: DebuggerChromeApi = {
-    attach: attachSpy,
-    detach: detachSpy,
-    sendCommand: vi.fn(async (target, method, params) => {
-      sent.push({ target, method, ...(params !== undefined ? { params } : {}) });
-      if (options.sendCommandImpl) return options.sendCommandImpl(target, method, params);
-      if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "main" } } };
-      if (method === "Page.createIsolatedWorld") return { executionContextId: 1 };
-      if (method === "Runtime.evaluate") return { result: { value: { pageKind: null, targetKind: null, hasSecretInputs: false } } };
-      return {};
-    }),
-    getTargets: async () => options.targets ?? [],
-    getTab: async (id) => tabs.get(id) ?? null,
-    getWindow: async () => ({ id: 1, focused: true, incognito: false, state: "normal" }),
-    isAllowedFileSchemeAccess: async () => false,
-    getExtensionId: () => OWN_EXT_ID,
-    ...(options.drivenTabs ? { isDrivenTab: (id: number) => options.drivenTabs?.has(id) === true } : {}),
-    ...(options.mitigateImpl ? { mitigateForeignExtensionIframes: options.mitigateImpl } : {}),
-    ...(restoreSpy ? { restoreForeignExtensionIframes: restoreSpy } : {}),
-  };
-
-  let dbg: DebuggerManager;
-  const humanYield = new HumanYieldManager(
-    {
-      emitYield: () => {},
-      emitResume: () => {},
-      detachTabOnYield: async (id) => {
-        await dbg.detachTab(id);
-      },
-    },
-    clock,
-  );
-  dbg = new DebuggerManager(
-    api,
-    urlGuard,
-    humanYield,
-    {
-      emitCdpEvent: ({ method }) => events.push(method),
-      emitCdpDetach: () => {},
-      emitHumanYield: () => {},
-      emitTabRemoved: () => {},
-      onAttachedTabsChanged: () => whenAttachedChanged.push([dbg.getUserCanceledTabIds(), dbg.isReattaching()]),
-      ...(options.onCdpNetworkInspect ? { onCdpNetworkInspect: options.onCdpNetworkInspect } : {}),
-    },
-    clock,
-    options.vaultGate,
-  );
-
-  return { dbg, clock, tabs, sent, events, whenAttachedChanged, attachSpy, detachSpy, restoreSpy, humanYield, urlGuard };
-}
 
 describe("C4 Round-1 Regressions: P0 #1 (Target.*, sessionId, history navigation)", () => {
   it("blocks dangerous Target.* commands, mismatched Target.getTargetInfo, and unregistered sessionId", async () => {
@@ -244,13 +152,26 @@ describe("Input and pictures of the page the agent looked at", () => {
     await expect(h.dbg.sendCommand(10, "Input.dispatchMouseEvent", { ...press, type: "mouseReleased" })).resolves.toBeDefined();
     expect(looks() - before).toBe(3);
     await expect(h.dbg.sendCommand(10, "Input.dispatchMouseEvent", press)).rejects.toMatchObject({ code: "user_in_control" });
+    // The same while the page is looked at, where the look fails too.
+    h.humanYield.handBack(10);
+    h.dbg.grantUserReconsent(10);
+    h.humanYield.recordObservationCompleted(10, "Page.captureScreenshot");
+    await h.dbg.attachTab(10);
+    // Typing into a frame of another site, while the page around it becomes a payment page.
+    emit("Target.attachedToTarget", { sessionId: "s", targetInfo: { targetId: "sub", type: "iframe", url: "https://b.test/" } })();
+    goTo(h, "E");
+    during = emit("Page.navigatedWithinDocument", { frameId: "main", url: "https://app.example.com/checkout" });
+    await expect(h.dbg.sendCommand(10, "Input.insertText", { text: "a" }, "s")).rejects.toMatchObject({ code: "sensitive_surface", nothingSent: true });
+    goTo(h, "F");
+    during = () => { void h.dbg.handleDebuggerDetach({ tabId: 10 }, "canceled_by_user"); throw new Error("Debugger is not attached"); };
+    await expect(h.dbg.sendCommand(10, "Input.dispatchMouseEvent", press)).rejects.toMatchObject({ code: "user_in_control" });
   });
 
   it("hands over no picture that a navigation overtook, and keeps the wait for a new look", async () => {
     let during = (): void => {};
     const h = makeDebuggerHarness({
       sendCommandImpl: async (_target, method) => {
-        if (method === "Page.captureScreenshot") during();
+        if (method === "Page.captureScreenshot" || method === "Page.printToPDF") during();
         return method === "Page.createIsolatedWorld" ? { executionContextId: 1 } : { frameTree: { frame: { id: "main" } }, data: "png" };
       },
     });
@@ -263,6 +184,17 @@ describe("Input and pictures of the page the agent looked at", () => {
     during = () => {};
     await expect(h.dbg.sendCommand(10, "Page.captureScreenshot")).resolves.toMatchObject({ data: "png" });
     expect(h.humanYield.isMustLookAgain(10)).toBe(false);
+    // Nor one from while a person takes the tab, and none is taken once they have it.
+    during = () => void h.humanYield.triggerYield(10, "take_over_button");
+    for (const method of ["Page.captureScreenshot", "Page.printToPDF"]) {
+      await expect(h.dbg.sendCommand(10, method), method).rejects.toMatchObject({ code: "user_in_control" });
+      h.humanYield.handBack(10);
+      h.humanYield.recordObservationCompleted(10, "Page.captureScreenshot");
+    }
+    vi.spyOn(h.humanYield, "setOverlayHiddenForScreenshot").mockImplementationOnce(async () => during());
+    const sent = h.sent.length;
+    await expect(h.dbg.sendCommand(10, "Page.captureScreenshot")).rejects.toMatchObject({ code: "user_in_control" });
+    expect(h.sent.slice(sent).some(({ method }) => method === "Page.captureScreenshot")).toBe(false);
   });
 
   it("keeps the agent off the clipboard and middle clicks, and a person or an older host free", async () => {
@@ -283,6 +215,19 @@ describe("Input and pictures of the page the agent looked at", () => {
     const typing = [key({ key: "ć", code: "KeyC", windowsVirtualKeyCode: 67, modifiers: 3 }), key({ key: "j", code: "KeyC", modifiers: 2 }), key({ key: "ㅓ", code: "KeyC", windowsVirtualKeyCode: 74, modifiers: 2 })];
     for (const [method, params] of [...typing, key({ key: "c" }), key({ key: "a", modifiers: 4, commands: ["selectAll"] }), key({ key: "Delete" }), key({ type: "keyUp", key: "c", modifiers: 4 }), mouse({})]) {
       await expect(h.dbg.sendCommand(10, method, params, undefined, undefined, { actor: "agent" }), JSON.stringify(params)).resolves.toEqual({});
+    }
+  });
+
+  it("moves the control bar aside for as long as a hit test runs, and for no other script", async () => {
+    const h = makeDebuggerHarness({ isWatched: true, sendCommandImpl: async (_target, method, params) => (params?.["awaitPromise"] === true ? new Promise(() => {}) : method === "Page.createIsolatedWorld" ? { executionContextId: 1 } : { frameTree: { frame: { id: "main" } }, result: { value: { pageKind: null, targetKind: null, hasSecretInputs: false } } }) });
+    await h.dbg.attachTab(10);
+    // Right after a navigation, too, when the bar is only being put up.
+    h.humanYield.resetOverlayForNavigation(10);
+    for (const effect of ["read", "hit_test"] as const) {
+      const before = h.sent.length;
+      await h.dbg.sendCommand(10, "Runtime.callFunctionOn", { functionDeclaration: "f" }, undefined, undefined, { effect });
+      const steps = h.sent.slice(before).map(({ method, params }) => params?.["expression"] ?? method).filter((step) => /callFunctionOn|OverlayMode/u.test(String(step)));
+      expect(steps).toEqual(effect === "read" ? ["Runtime.callFunctionOn"] : [OVERLAY_ASIDE_SCRIPT, "Runtime.callFunctionOn", OVERLAY_RESTORE_SCRIPT]);
     }
   });
 
@@ -796,38 +741,13 @@ describe("C4 Round-1 Regressions: P1 #5, #6, #7, #8", () => {
   });
 
   it("P1 #7: correlated download from an unarmed tab is NOT misattributed to another tab's guard window", async () => {
-    const clock = new FakeClock();
-    const listeners: {
-      filename: ((item: chrome.downloads.DownloadItem, suggest: (s?: chrome.downloads.FilenameSuggestion) => void) => boolean | undefined) | null;
-      created: ((item: chrome.downloads.DownloadItem) => void) | null;
-    } = { filename: null, created: null };
-    const api: DownloadsChromeApi = {
-      hasDownloadsPermission: async () => true,
-      hasNotificationsPermission: async () => false,
-      cancelDownload: async () => {},
-      addDeterminingFilenameListener: (fn) => {
-        listeners.filename = fn;
-      },
-      removeDeterminingFilenameListener: () => {},
-      addChangedListener: () => {},
-      removeChangedListener: () => {},
-      addCreatedListener: (fn) => {
-        listeners.created = fn;
-      },
-      removeCreatedListener: () => {},
-    };
-    const mgr = new DownloadGuardManager(api, () => {}, clock);
+    const { mgr, suggested, download } = makeDownloadGuard();
     // Only Tab 20 is armed; Tab 10 is NOT armed
     await mgr.armDownloadGuard(20, "tab-twenty", 30_000);
     mgr.recordCdpDownloadWillBegin({ tabId: 10, url: "https://a.example/file.csv", suggestedFilename: "file.csv" });
-    listeners.created?.({ id: 500, url: "https://a.example/file.csv", filename: "file.csv" });
-
-    const suggestions: Array<chrome.downloads.FilenameSuggestion | undefined> = [];
-    listeners.filename?.({ id: 500, url: "https://a.example/file.csv", filename: "file.csv" }, (s) =>
-      suggestions.push(s),
-    );
+    download(500, "https://a.example/file.csv", "file.csv");
     // Must NOT isolate into tab-twenty!
-    expect(suggestions).toEqual([undefined]);
+    expect(suggested).toEqual([undefined]);
   });
 
   it("P1 #8: normal sidePanel and app-mode popup opens do not coalesce across windows, and popup URL uses manifest default_popup", async () => {
