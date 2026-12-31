@@ -337,11 +337,13 @@ export class HumanYieldManager {
 
   /** Runs a hit test with the control bar out of its way. */
   async runThroughOverlay<T>(tabId: number, hitTest: () => Promise<T>): Promise<T> {
-    await this.evalInputWindow(tabId, OVERLAY_ASIDE_SCRIPT);
+    // Also while the bar is only being put up, right after a navigation.
+    const run = (script: string) => this.callbacks.sendIsolatedEval?.(tabId, script, false).catch(() => {});
+    await run(OVERLAY_ASIDE_SCRIPT);
     try {
       return await hitTest();
     } finally {
-      await this.evalInputWindow(tabId, OVERLAY_RESTORE_SCRIPT);
+      await run(OVERLAY_RESTORE_SCRIPT);
     }
   }
 

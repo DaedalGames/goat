@@ -29,6 +29,9 @@ export function buildOverlayInstallScript(autoFadeMs: number = OVERLAY_AUTO_FADE
     host.style.zIndex = "2147483647";
     host.style.pointerEvents = "auto";
     host.style.display = "block";
+    host.style.opacity = "1";
+    // Before Chrome 148 a new debugger session has a world of its own, which does not know the bar of the one before.
+    for (const el of [...rootEl.children]) if (el.localName === "div" && !el.firstChild && el.style.cssText === host.style.cssText) el.remove();
     const shadow = host.attachShadow({ mode: "closed" });
     // Changes to this sheet are no page mutations, so a screenshot's before and after checks still agree.
     const mode = new CSSStyleSheet();
@@ -92,8 +95,6 @@ export function buildOverlayInstallScript(autoFadeMs: number = OVERLAY_AUTO_FADE
     rootEl.appendChild(host);
     globalThis.__goat2OverlayHost = host;
 
-    host.style.display = "block";
-    host.style.opacity = "1";
     if (typeof host.animate === "function") {
       try {
         host.animate([{ opacity: 0.01 }, { opacity: 1 }], { duration: 120, fill: "forwards" });
@@ -154,7 +155,7 @@ export function pointerTarget(method: string, params: Record<string, unknown> = 
 export function buildOverlayPassScript(point: Point | null): string {
   if (point === null) return "";
   return `{
-    const box = globalThis.__goat2OverlayHost?.getBoundingClientRect();
+    const box = ${OWN_BAR}?.getBoundingClientRect();
     if (box && ${point.x} >= box.left && ${point.x} <= box.right && ${point.y} >= box.top && ${point.y} <= box.bottom) {
       ${OVERLAY_ASIDE_SCRIPT}
     }

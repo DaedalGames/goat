@@ -129,7 +129,9 @@ async fn evaluate_failures_are_named_on_a_real_page() {
     // Where the page hides the frames, a parse error and a throw look alike: neither is called unsent.
     for hide in [
         "Error.stackTraceLimit = 0",
-        "delete Error.stackTraceLimit; Error.stackTraceLimit = 10; Error.prepareStackTrace = () => 'none'; 1",
+        "Error.stackTraceLimit = '50'",
+        "Error.stackTraceLimit = 10; Function.prototype.prepareStackTrace = () => 'none'; 1",
+        "delete Function.prototype.prepareStackTrace; Error.stackTraceLimit = 10; Error.prepareStackTrace = () => 'none'; 1",
     ] {
         evaluate(hide).await;
         for expression in [

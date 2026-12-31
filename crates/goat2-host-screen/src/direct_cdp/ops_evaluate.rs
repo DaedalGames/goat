@@ -39,8 +39,8 @@ fn looks_unparsed(evaluated: &Value) -> bool {
 /// (`Error.stackTraceLimit`, `Error.prepareStackTrace`); then a throw looks like a parse error.
 /// Only read: an error thrown to find out would run the page's own `prepareStackTrace`.
 const FRAMES_SHOWN: &str = r#"(() => {
-  const own = (name) => Object.getOwnPropertyDescriptor(Error, name);
-  return own("prepareStackTrace") === undefined && own("stackTraceLimit")?.value >= 1;
+  const limit = Object.getOwnPropertyDescriptor(Error, "stackTraceLimit")?.value;
+  return !("prepareStackTrace" in Error) && typeof limit === "number" && limit >= 1;
 })()"#;
 
 async fn errors_show_frames(handle: &TabHandle) -> bool {
