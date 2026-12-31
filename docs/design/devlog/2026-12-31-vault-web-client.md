@@ -99,8 +99,11 @@ after it. Prompt history kept every sent message in browser storage, also after 
   leaves that composer. Its value is kept in memory only.
 - When the detector cannot load, or takes longer than 3 seconds, the message goes out. A message must not get stuck because of that.
   When the text changed while it loaded, nothing is sent.
+- An earlier message that is edited and sent again is asked about too. That box is plain text, so it uses `useTextSecretCheck.tsx`.
 - A second way to send, such as to the main thread, replaces the first one while the message waits.
-- A private key is replaced as a whole, also when it is quoted or its end is missing.
+- Sending to the main thread looks at that thread again after the choice. When it takes no message by then, the side chat says why.
+- A private key is replaced from its first line to its END line, whatever stands before the lines, for example in a diff or a comment.
+  Without an END line it goes on as long as the lines have key text. Its time grows with the length of the text only.
 - A saved key gets a site, prefilled when its shape names one provider. The host stores a host name or an https origin with a port.
 - Names are limited to letters, digits, dots, dashes and underscores, so that `vault:NAME` ends where the name ends.
 - Keys are looked for in the text as it is and without the characters that have no width. Both results are merged at their real places.
@@ -110,13 +113,20 @@ after it. Prompt history kept every sent message in browser storage, also after 
 
 **Known limits.**
 
+- Three plain boxes that reach an agent are not checked yet: a quick steer on a board, the task of a handoff to the cloud, and a typed
+  answer in the Inbox. They can use `useTextSecretCheck.tsx`.
 - The Submit button of a question in the dock is not checked when it is clicked. Enter is.
 - Text inside a collapsed paste, line comments and browser notes that go with a message are not checked again.
+- When a private key has no END line, a last line of fewer than 16 characters can stay.
+- Enter asks about a key also while an upload, a model change or another send is under way. After the choice the text then stays in the
+  box and has to be sent again.
+- Hold once keeps a key for the side chat, also when the message then goes to the main thread. No host answers a hold yet.
+- An edit that is made and undone while the detector loads does not end the wait. The text is compared again before it is sent.
 - ArrowUp can still bring back a message with a key from the thread itself. Sending it asks again.
 
 **Proof.** The composer suites through the real editor and the real history hook. Breaks that made a test fail: a message that is not held,
 a second Enter that sends twice, a closed composer that sends, a forgotten choice, an edit that keeps waiting, only the raw or only the
-joined text, a site that is dropped or not checked, a key in history, a scrub that is ignored or repeated, and the global list left as it
-was.
+joined text, a site that is dropped or not checked, a key in history, a scrub that is ignored or repeated, the global list left as it
+was, an edited message that is not held, a key that goes out because the detector loaded late, and an older attempt that sends as well.
 
 NOT RUN: a live host that saves, holds or scrubs.

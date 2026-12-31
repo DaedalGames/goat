@@ -1,5 +1,6 @@
 // Holds a message that contains a key before it is sent. The person decides in the same bar as for a paste, and then the
 // message goes out. Text without a key is sent at once.
+import type { Editor } from "@tiptap/core";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import type { EditorView } from "@tiptap/pm/view";
 import { withSecretChips } from "./composerSecretRef.ts";
@@ -27,28 +28,45 @@ function readMessage(doc: ProseMirrorNode): { readonly text: string; readonly pl
 
 const LOAD_LIMIT_MS = 3_000;
 
-/** Messages that wait for the detector to load, with the way to send each. A second Enter must not send one twice. */
-const loading = new Map<string, () => void>();
-/** The detector did not load for these composers. A message must never be stuck because of that, so their next send goes through. */
+/** The last attempt to send of each composer while the detector loads. Only that one goes on, so nothing is sent twice. */
+const loading = new Map<string, object>();
+/** Composers whose message goes out now although the detector did not load. A message must never be stuck because of that. */
 const unchecked = new Set<string>();
 
-/** True when the message has to wait. The latest resend runs once it may go. */
-export function holdMessage(scopeKey: string, read: () => ProseMirrorNode, resend: () => void): boolean {
-  const { text } = readMessage(read());
+/** Holds the message of an editor. Any change to it ends the wait, because it is not the message that was asked about. */
+export function holdMessage(editor: Editor | null, scopeKey: string, resend: () => void): boolean {
+  if (editor === null || editor.isDestroyed || !holdText(scopeKey, () => readMessage(editor.state.doc).text, resend)) return false;
+  const end = () => {
+    editor.off("transaction", onTransaction);
+    editor.off("destroy", end);
+    dropWaitingMessage(scopeKey);
+  };
+  const onTransaction = ({ transaction }: { readonly transaction: { readonly docChanged: boolean } }) => { if (transaction.docChanged) end(); };
+  editor.on("transaction", onTransaction);
+  editor.on("destroy", end);
+  return true;
+}
+
+/** True when the text has to wait. Resend sends it, once nothing in it is undecided. The latest one counts. */
+export function holdText(scopeKey: string, read: () => string, resend: () => void): boolean {
+  const text = read();
   if (!mightContainSecret(text)) return false;
   const find = loadedSecretFinder();
   if (find === null) {
-    if (unchecked.delete(scopeKey)) return false;
-    const waits = loading.has(scopeKey);
-    loading.set(scopeKey, resend);
-    if (waits) return true;
+    if (unchecked.has(scopeKey)) return false;
+    const attempt = {};
+    loading.set(scopeKey, attempt);
     const stillOpen = beginShieldCheck(scopeKey);
     const goOn = (loaded: boolean) => {
-      const send = loading.get(scopeKey);
+      const open = stillOpen();
+      if (loading.get(scopeKey) !== attempt) return;
+      loading.delete(scopeKey);
       // The person may have left, or written on: then this is not the message that was sent.
-      if (!send || !loading.delete(scopeKey) || !stillOpen() || readMessage(read()).text !== text) return;
+      if (!open || read() !== text) return;
+      if (loaded && holdText(scopeKey, read, resend)) return;
       if (!loaded) unchecked.add(scopeKey);
-      send();
+      resend();
+      unchecked.delete(scopeKey);
     };
     const limit = setTimeout(() => goOn(false), LOAD_LIMIT_MS);
     void loadSecretFinder().then(() => true, () => false).then((loaded) => { clearTimeout(limit); goOn(loaded); });

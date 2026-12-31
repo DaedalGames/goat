@@ -263,7 +263,7 @@
   "composer.secretNameInvalid": "Используйте латинские буквы, цифры, точки, дефисы или подчёркивания. Имя не может содержать секрет.",
   "composer.secretNameLabel": "Имя",
   "composer.secretSavingToVault": "Сохранение...",
-  "composer.secretVaultDescription": "Сохранено из сообщения, вставленного в поле ввода",
+  "composer.secretVaultDescription": "Сохранено из сообщения в поле ввода",
   "composer.secretVaultNameTaken": "В хранилище уже есть {name}. Переименуйте этот ключ или используйте сохранённый.",
   "composer.send.clickQueue": "Нажмите, чтобы поставить в очередь; {modifier}+нажатие — направить",
   "composer.send.clickSteer": "Нажмите, чтобы направить; {modifier}+нажатие — поставить в очередь",

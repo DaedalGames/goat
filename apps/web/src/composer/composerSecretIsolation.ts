@@ -210,21 +210,38 @@ interface IsolationSpan {
   readonly name?: string;
 }
 
-/** A quoted or cut key matches only with its first line. The lines of the key after it belong to it too. */
-function endOfPrivateKey(text: string, headerEnd: number): number {
-  let end = headerEnd;
-  let at = text.indexOf("\n", headerEnd);
-  while (at !== -1) {
-    const next = text.indexOf("\n", at + 1);
-    const lineEnd = next === -1 ? text.length : next;
-    const line = text.slice(at + 1, lineEnd).replace(/^[\s>]+/, "").trimEnd();
-    if (line.startsWith("-----END ")) return lineEnd;
-    const isKeyLine = /^[A-Za-z0-9+/=]{16,}$/.test(line) || /^(?:Proc-Type|DEK-Info):/.test(line);
-    if (!isKeyLine && line !== "" && !/^[A-Za-z0-9+/]*={1,2}$/.test(line)) break;
-    if (line !== "") end = lineEnd;
-    at = next;
-  }
-  return end;
+/** Where the key text of a line ends, or 0 without any. A shorter run counts only when the line has no other words. */
+function keyTextEnd(line: string): number {
+  const runs = [...line.matchAll(/[A-Za-z0-9+/]{16,}={0,2}|[A-Za-z0-9+/]{1,15}={1,2}/g)];
+  const last = runs.at(-1);
+  if (!last) return 0;
+  const words = line.replace(/[A-Za-z0-9+/]{16,}|[A-Za-z0-9+/]{1,15}=|\\[nr]/g, "");
+  return runs.some((run) => run[0].length >= 32) || !/[A-Za-z]/.test(words) ? last.index + last[0].length : 0;
+}
+
+/**
+ * A key that is quoted, commented, in a diff or cut matches only with its first line. It goes on to its END line, whatever stands
+ * before each line, and without one as long as the lines have key text. The answers are for headers in the order of the text.
+ */
+function privateKeyEnds(text: string): (headerEnd: number) => number {
+  let closing = text.indexOf("-----END ");
+  return (headerEnd) => {
+    const next = text.indexOf("-----BEGIN ", headerEnd);
+    const limit = next === -1 ? text.length : next;
+    if (closing !== -1 && closing < headerEnd) closing = text.indexOf("-----END ", headerEnd);
+    if (closing !== -1 && closing < limit) return closing + (/^-----END [A-Z0-9 ]*-*/.exec(text.slice(closing, closing + 80))?.[0].length ?? 0);
+    let end = headerEnd;
+    for (let from = headerEnd; from < limit; ) {
+      const lineBreak = text.indexOf("\n", from);
+      const lineEnd = lineBreak === -1 ? limit : Math.min(lineBreak, limit);
+      const line = text.slice(from, lineEnd);
+      const keyEnd = keyTextEnd(line);
+      if (keyEnd > 0) end = from + keyEnd;
+      else if (from !== headerEnd && /[A-Za-z0-9]/.test(line) && !/\b(?:Proc-Type|DEK-Info|Version|Comment|Hash|Charset): /.test(line)) break;
+      from = lineEnd + 1;
+    }
+    return end;
+  };
 }
 
 /** Joins the shared redaction rules with the paste scanner. */
@@ -240,9 +257,10 @@ function candidateSpans(text: string): IsolationSpan[] {
       !(PUBLIC_BY_DESIGN_RULE_IDS.has(span.ruleId) && isPublic(span.start, span.end)) &&
       !(WORD_LIKE_RULE_IDS.has(span.ruleId) && !looksRandom(text, span.start, span.end)),
   );
+  const endOfKey = privateKeyEnds(text);
   const candidates: IsolationSpan[] = ruleSpans.map((span) => {
     const name = envNames.get(spanKey(span.start, span.end));
-    return { start: span.start, end: span.ruleId === "pem-private-key-header" ? endOfPrivateKey(text, span.end) : span.end, ruleId: span.ruleId, ...(name ? { name } : {}) };
+    return { start: span.start, end: span.ruleId === "pem-private-key-header" ? endOfKey(span.end) : span.end, ruleId: span.ruleId, ...(name ? { name } : {}) };
   });
   const covered = new Set(candidates.map((span) => spanKey(span.start, span.end)));
   for (const item of scan.secrets) {

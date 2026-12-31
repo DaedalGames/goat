@@ -32,8 +32,8 @@ export function readSite(typed: string): string | null {
   const full = text.includes("://") ? text : "https://" + text;
   if (!URL.canParse(full)) return null;
   const url = new URL(full);
-  // The host compares exact public names, so an address, a pattern or a name without a dot never matches.
-  const named = url.hostname.includes(".") && !/^[\d.]+$|[[*]/.test(url.hostname);
+  // The host compares exact public names, so an address, a pattern, a name without a dot or an empty part never matches.
+  const named = /^(?:[a-z0-9-]+\.)+[a-z][a-z0-9-]*$/.test(url.hostname);
   if (url.protocol !== "https:" || !named || url.username !== "" || url.password !== "") return null;
   return url.port === "" ? url.hostname : url.origin;
 }

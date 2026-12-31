@@ -263,7 +263,7 @@
   "composer.secretNameInvalid": "Use letras de A a Z, números, pontos, hifens ou sublinhados. O nome não pode conter o segredo.",
   "composer.secretNameLabel": "Nome",
   "composer.secretSavingToVault": "Salvando...",
-  "composer.secretVaultDescription": "Salvo de uma mensagem colada no compositor",
+  "composer.secretVaultDescription": "Salvo de uma mensagem no compositor",
   "composer.secretVaultNameTaken": "O cofre já tem {name}. Renomeie esta chave ou use a que está salva.",
   "composer.send.clickQueue": "Clique para colocar na fila, {modifier}+clique para redirecionar",
   "composer.send.clickSteer": "Clique para redirecionar, {modifier}+clique para colocar na fila",

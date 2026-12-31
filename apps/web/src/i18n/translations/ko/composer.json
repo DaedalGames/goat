@@ -263,7 +263,7 @@
   "composer.secretNameInvalid": "영문자, 숫자, 점, 하이픈, 밑줄만 쓸 수 있어요. 이름에 시크릿이 들어가면 안 돼요.",
   "composer.secretNameLabel": "이름",
   "composer.secretSavingToVault": "저장 중...",
-  "composer.secretVaultDescription": "작성창에 붙여넣은 메시지에서 저장됨",
+  "composer.secretVaultDescription": "작성창의 메시지에서 저장됨",
   "composer.secretVaultNameTaken": "금고에 {name}이(가) 이미 있어요. 이름을 바꾸거나 저장된 값을 사용하세요.",
   "composer.send.clickQueue": "클릭하면 대기열에 추가, {modifier}-클릭하면 방향 바꾸기",
   "composer.send.clickSteer": "클릭하면 방향 바꾸기, {modifier}-클릭하면 대기열에 추가",

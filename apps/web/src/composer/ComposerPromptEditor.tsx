@@ -58,7 +58,7 @@ import { ComposerSecretTraySlot } from "./ComposerSecretTraySlot.tsx";
 import { openAddSecretDialog } from "./composerSecretUi.ts";
 import { handleComposerEditorDrop, handleComposerEditorPaste, insertDecidedText } from "./composerPasteDispatch.ts";
 import { normalizeComposerSecretScope, type SecretDestination } from "./composerSecretScope.ts";
-import { dropSecretShield, dropWaitingMessage, type ShieldRelease } from "./composerSecretShield.ts";
+import { dropSecretShield, type ShieldRelease } from "./composerSecretShield.ts";
 import { holdMessage } from "./composerSendCheck.ts";
 import { acceptSuggestion, ComposerSuggestionGhost, type ComposerSuggestion } from "./ComposerSuggestionGhost.tsx";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
@@ -500,7 +500,6 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
         onUpdate({ editor: updated }) {
           if (syncingExternalRef.current) return;
           const cb = callbacksRef.current;
-          dropWaitingMessage(cb.secretScopeKey);
           const wasEmpty = lastSerializedRef.current.length === 0;
           // P14-6: bounded (childCount first, then the first text): never a whole-document scan per IME update.
           const isNowEmpty = updated.state.doc.childCount <= 1 && !composerNodeHasText(updated.state.doc);
@@ -592,7 +591,6 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
         prevConfig.richText !== richText ||
         prevConfig.hasChipExtensions !== hasChipExtensions;
       lastSyncedConfigRef.current = { editor, richText, hasChipExtensions };
-      if (configChanged) dropWaitingMessage(callbacksRef.current.secretScopeKey);
 
       // Never wipe active IME composition on unrelated prop updates unless switching drafts.
       if (editor.view.composing && !identityChanged) return;
@@ -638,7 +636,6 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
         lastContextRecordsRef.current = liveRecords;
         return;
       }
-      dropWaitingMessage(callbacksRef.current.secretScopeKey);
       whileSyncingExternal(syncingExternalRef, () => {
         const nextDoc = parseMarkdownToTiptapContent(value, richText, {
           parseChips: hasChipExtensions,
@@ -663,8 +660,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
     });
 
     // Stable, so that a save that ends later still reaches the editor of that moment.
-    const insertSecretText: ShieldRelease = useStableCallback((decision) =>
-      editor !== null && !editor.isDestroyed && insertDecidedText(editor.view, callbacksRef.current, decision));
+    const insertSecretText: ShieldRelease = useStableCallback((decision) => editor !== null && insertDecidedText(editor.view, callbacksRef.current, decision));
 
     useImperativeHandle(
       ref,
@@ -687,7 +683,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
           editor.view.focus();
         },
         insertTextAtCursor,
-        holdForSecrets: (options, resend) => editor !== null && !editor.isDestroyed && holdMessage(callbacksRef.current.secretScopeKey, () => editor.state.doc, resend ?? (() => callbacksRef.current.onSubmit(options))),
+        holdForSecrets: (options, resend) => holdMessage(editor, callbacksRef.current.secretScopeKey, resend ?? (() => callbacksRef.current.onSubmit(options))),
         openAddSecret: () => {
           const view = editor && !editor.isDestroyed && editor.view.hasFocus() ? editor.view : null;
           // The dialog's code may still be loading: a key pasted meanwhile must not land in the message.
@@ -792,7 +788,6 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
             }
             return;
           }
-          dropWaitingMessage(callbacksRef.current.secretScopeKey);
           whileSyncingExternal(syncingExternalRef, () => {
             const savedRecords =
               markdown.length > 0 ? callbacksRef.current.contextRecords : undefined;
@@ -808,11 +803,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
           callbacksRef.current.onTriggerEvent?.({ type: "reset", trigger: null });
           callbacksRef.current.onChange(markdown);
           callbacksRef.current.onContextRecordsChange?.(lastContextRecordsRef.current);
-          if (options?.focus === "end") {
-            if (!editor.isDestroyed) editor.commands.focus("end");
-          } else if (options?.focus === "start") {
-            if (!editor.isDestroyed) editor.commands.focus("start");
-          }
+          if (options?.focus && !editor.isDestroyed) editor.commands.focus(options.focus);
         },
         isCaretAtVisualEdge: (edge: "start" | "end") => {
           if (!editor || editor.isDestroyed) return true;

@@ -263,7 +263,7 @@
   "composer.secretNameInvalid": "只能使用英文字母、数字、点、连字符和下划线。名称不能包含密钥。",
   "composer.secretNameLabel": "名称",
   "composer.secretSavingToVault": "正在保存...",
-  "composer.secretVaultDescription": "从输入框粘贴的消息中保存",
+  "composer.secretVaultDescription": "从输入框中的消息保存",
   "composer.secretVaultNameTaken": "保管库中已有 {name}。请重命名此密钥，或使用已保存的值。",
   "composer.send.clickQueue": "点击加入队列，{modifier}+点击调整方向",
   "composer.send.clickSteer": "点击调整方向，{modifier}+点击加入队列",

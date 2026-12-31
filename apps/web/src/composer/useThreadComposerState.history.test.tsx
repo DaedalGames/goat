@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+// discipline-allow: test-bloat-ratio covers composerPromptHistory.ts through the hook that writes it
 // Prompt history browsing ends for good once the text leaves the recalled entry (the cursor is let go in the render
 // that sees the edit), so editing back to the same text and pressing ArrowDown does not replace it with the saved draft.
 import { act, createElement } from "react";

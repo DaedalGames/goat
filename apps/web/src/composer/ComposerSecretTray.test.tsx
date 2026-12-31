@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+// discipline-allow: test-bloat-ratio covers composerSendCheck.ts, the bar and its actions through the real editor, under other file names
 // A key on its way into a message, through the real editor: it waits in the bar until the person decides.
 import { act, createRef, useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -10,6 +11,7 @@ import { threadKey } from "@goat2/client";
 import { V1I18n } from "../i18n.tsx";
 import { CloudThreadComposer } from "../cloud-agents/CloudThreadComposer.tsx";
 import type { OpenCloudThread } from "../cloud-agents/useCloudThread.ts";
+import { UserMessageInlineEditor } from "../timeline/UserMessageInlineEditor.tsx";
 import { sendUnlessHeld } from "./composerSendCheck.ts";
 import { ComposerPromptEditor, type ComposerEditorHandle } from "./ComposerPromptEditor.tsx";
 import { clearComposerDraft, composerDraftKeyForThread, flushComposerDraftPersistence, getComposerDraft, setComposerDraft } from "./composerDraftStore.ts";
@@ -438,6 +440,36 @@ it("waits in an open cloud session too", async () => {
   expect(acted).toEqual([]);
   await choose("redact");
   expect(acted).toEqual([{ kind: "send", text: "use [REDACTED:github-token]" }]);
+});
+
+it("waits when an earlier message is edited and sent again", async () => {
+  const sent: string[] = [];
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  cleanup = () => act(() => root.unmount());
+  const request = { threadId: THREAD, targetRunId: "r1", messageId: "m1", messageText: "Old text", checkpointTurn: null };
+  act(() => root.render(<V1I18n><UserMessageInlineEditor request={request} isWorking={false} busy={false} checkpointPending={null} onCancel={() => {}} onConfirm={async ({ newText }) => { sent.push(newText); }} onRestoreFilesOnly={async () => {}} /></V1I18n>));
+  const box = container.querySelector("textarea")!;
+  const write = (text: string) => act(() => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, text);
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const resend = () => act(async () => { container.querySelector<HTMLButtonElement>("[data-user-message-resend]")!.click(); await vi.dynamicImportSettled(); });
+  write("use " + KEY);
+  await resend();
+  expect([sent, action("redact") !== null]).toEqual([[], true]);
+  write("use " + KEY + " now");
+  expect(action("redact")).toBeNull();
+  await resend();
+  await choose("cancel");
+  expect([sent, box.value, document.activeElement === box]).toEqual([[], "use " + KEY + " now", true]);
+  await resend();
+  await choose("redact");
+  expect([sent, box.value]).toEqual([["use [REDACTED:github-token] now"], "use [REDACTED:github-token] now"]);
+  write("use " + KEY);
+  await resend();
+  await choose("as-is");
+  expect(sent.at(-1)).toBe("use " + KEY);
 });
 
 it("asks where a key from the Add secret dialog goes, and never shows it", async () => {

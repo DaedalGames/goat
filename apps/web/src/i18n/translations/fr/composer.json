@@ -263,7 +263,7 @@
   "composer.secretNameInvalid": "Utilisez des lettres de A à Z, des chiffres, des points, des tirets ou des tirets bas. Le nom ne peut pas contenir le secret.",
   "composer.secretNameLabel": "Nom",
   "composer.secretSavingToVault": "Enregistrement...",
-  "composer.secretVaultDescription": "Enregistré depuis un message collé dans la zone de saisie",
+  "composer.secretVaultDescription": "Enregistré depuis un message de la zone de saisie",
   "composer.secretVaultNameTaken": "Le coffre contient déjà {name}. Renommez cette clé ou utilisez celle qui est enregistrée.",
   "composer.send.clickQueue": "Cliquez pour mettre en file, {modifier}-clic pour réorienter",
   "composer.send.clickSteer": "Cliquez pour réorienter, {modifier}-clic pour mettre en file",

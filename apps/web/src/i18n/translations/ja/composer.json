@@ -263,7 +263,7 @@
   "composer.secretNameInvalid": "英字、数字、ドット、ハイフン、アンダースコアだけを使ってください。名前にシークレットを含めることはできません。",
   "composer.secretNameLabel": "名前",
   "composer.secretSavingToVault": "保存中...",
-  "composer.secretVaultDescription": "コンポーザーに貼り付けたメッセージから保存",
+  "composer.secretVaultDescription": "コンポーザーのメッセージから保存",
   "composer.secretVaultNameTaken": "保管庫に {name} がすでにあります。名前を変えるか、保存済みの値を使ってください。",
   "composer.send.clickQueue": "クリックでキューに追加、{modifier}+クリックで方向を変える",
   "composer.send.clickSteer": "クリックで方向を変える、{modifier}+クリックでキューに追加",

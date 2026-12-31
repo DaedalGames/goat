@@ -78,7 +78,7 @@ export function CloudThreadComposer({ thread, stopping, onStopping, onStartNew }
   const wrong = text.trim() === "" ? null : promptBlock(text);
   const ready = message !== null && text.trim() !== "" && wrong === null && busy === null;
   // From the editor: a key in it may just have been replaced.
-  const send = () => sendUnlessHeld(editor, undefined, () => void sendMessage(thread, editor.current?.getValue() ?? text, (said) => setText(unlessChanged(said))));
+  const send = () => { if (ready) sendUnlessHeld(editor, undefined, () => void sendMessage(thread, editor.current?.getValue() ?? text, (said) => setText(unlessChanged(said)))); };
   const open = page ? <Button size="xs" variant="ghost" onClick={() => void openExternalUrl(page)}>{t("cloudAgents.session.page", { provider: provider.label })}</Button> : null;
   const startNew = <Button size="xs" variant="outline" data-cloud-start-new="" onClick={onStartNew}>{t("cloudAgents.composer.startNew")}</Button>;
   const check = thread.checks ? <Button size="xs" variant="ghost" disabled={busy !== null} onClick={thread.check}>{t("cloudAgents.session.check")}</Button> : null;

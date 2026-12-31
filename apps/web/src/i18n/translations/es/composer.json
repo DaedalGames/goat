@@ -263,7 +263,7 @@
   "composer.secretNameInvalid": "Usa letras de la A a la Z, números, puntos, guiones o guiones bajos. El nombre no puede contener el secreto.",
   "composer.secretNameLabel": "Nombre",
   "composer.secretSavingToVault": "Guardando...",
-  "composer.secretVaultDescription": "Guardado desde un mensaje pegado en el editor",
+  "composer.secretVaultDescription": "Guardado desde un mensaje del editor",
   "composer.secretVaultNameTaken": "La bóveda ya tiene {name}. Cambia el nombre de esta clave o usa la guardada.",
   "composer.send.clickQueue": "Clic para poner en cola, {modifier}+clic para redirigir",
   "composer.send.clickSteer": "Clic para redirigir, {modifier}+clic para poner en cola",

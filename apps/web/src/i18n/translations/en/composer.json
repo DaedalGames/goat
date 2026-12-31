@@ -263,7 +263,7 @@
   "composer.secretNameInvalid": "Use letters from A to Z, digits, dots, dashes or underscores. The name cannot contain the secret.",
   "composer.secretNameLabel": "Name",
   "composer.secretSavingToVault": "Saving...",
-  "composer.secretVaultDescription": "Saved from pasted message in composer",
+  "composer.secretVaultDescription": "Saved from a message in the composer",
   "composer.secretVaultNameTaken": "The vault already has {name}. Rename this key, or use the saved one.",
   "composer.send.clickQueue": "Click to queue, {modifier}-click to steer",
   "composer.send.clickSteer": "Click to steer, {modifier}-click to queue",
