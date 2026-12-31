@@ -213,6 +213,9 @@ export interface AppStorageEventsBatch {
   readonly events: readonly AppStoragePollEvent[];
 }
 
+/** What a page of the app may reach for as long as it is loaded: the network at all, and the addresses there. */
+export const reachOf = ({ manifest, permissions: { network } }: InstalledGoatApp) => network ? ["network", ...manifest.network?.allowlist ?? []] : [];
+
 export const PINNED_SHA_PATTERN = /^[0-9a-f]{40}$/i;
 
 export function isValidCommitSha(sha: string): boolean {

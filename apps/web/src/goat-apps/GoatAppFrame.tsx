@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { ARTIFACT_IFRAME_PERMISSIONS_POLICY, scheduleDoubleRafReveal } from "@goat2/client";
 import type { ArtifactRender } from "@goat2/contracts-rs";
 import "../i18n/groups/goatApps.ts";
@@ -20,11 +20,13 @@ import { sidebarDeclaration } from "./sidebarItems.ts";
 import { attachAppComposerChip } from "./composerAppChips.ts";
 import { goatAppsStore, useGoatAppSelectionChip } from "./GoatAppsStore.ts";
 import { AppKindIcon, DockPanelIcon, FullTabIcon, RefreshGlyph, ShieldCheckIcon } from "./GoatAppsIcons.tsx";
-import { type AppOpenRender, type ComposerAppChip, type InstalledGoatApp } from "./types.ts";
+import { reachOf, type AppOpenRender, type ComposerAppChip, type InstalledGoatApp } from "./types.ts";
 
 export interface GoatAppFrameProps {
   readonly app: InstalledGoatApp;
   readonly slot: "right_dock" | "tab";
+  /** What an app without a page shows here. */
+  readonly noPage: ReactNode;
   readonly targetDraftKey?: string | null | undefined;
   readonly onOpenPermissions?: (() => void) | undefined;
   readonly onOpenInRightDock?: (() => void) | undefined;
@@ -32,32 +34,25 @@ export interface GoatAppFrameProps {
   readonly onChipAttached?: ((chip: ComposerAppChip) => void) | undefined;
 }
 
-/** What a page may reach for as long as it is loaded: the network at all, and the addresses there. */
-const reachOf = ({ manifest, permissions: { network } }: InstalledGoatApp) => network ? ["network", ...manifest.network?.allowlist ?? []] : [];
-
 /** The version and the rights that a page was loaded with. The host ends the page when one of them changes. */
 const pageKey = (app: InstalledGoatApp) => JSON.stringify([app.manifest.id, app.bundleId, app.source.commitSha,
   app.permissions.storage, app.permissions.composerChip, reachOf(app), app.sidecarConsentAccepted]);
 
 export function GoatAppFrame(props: GoatAppFrameProps) {
-  const { app, slot } = props;
-  const [page, setPage] = useState(app);
-  const changed = pageKey(page) !== pageKey(app);
-  // Someone else's change leaves the page and what was typed there on screen. A page that lost an address goes at once.
-  const reload = changed && (goatAppsStore.isAgreed(app) || page.manifest.id !== app.manifest.id
-    || reachOf(page).some((address) => !reachOf(app).includes(address)));
-  if (reload) setPage(app);
-  if (!app.manifest.ui) return null;
-  return <AppSession key={pageKey(page) + slot} {...props} app={changed && !reload ? page : app}
-    onLoadChanged={changed && !reload ? () => setPage(app) : undefined} />;
-}
-
-function AppSession(props: GoatAppFrameProps & { readonly onLoadChanged: (() => void) | undefined }) {
-  const { app, slot } = props;
+  const { slot } = props;
   const t = useWebT();
+  // The app as the host had it when it opened the page on screen, and the number of that page here.
+  const [page, setPage] = useState({ app: props.app, load: 0 });
+  const reload = () => setPage({ app: props.app, load: page.load + 1 });
+  const changed = pageKey(page.app) !== pageKey(props.app);
+  // Someone else's change leaves the page and what was typed there on screen. A page that lost an address goes at once.
+  const goes = changed && (!page.app.manifest.ui || goatAppsStore.isAgreed(props.app) || page.app.manifest.id !== props.app.manifest.id
+    || reachOf(page.app).some((address) => !reachOf(props.app).includes(address)));
+  if (goes) reload();
+  const app = changed && !goes ? page.app : props.app;
   const appId = app.manifest.id;
-  const { activeSelection, reloadNonce, setReloadNonce, shown, openError,
-    openRender, resolvedRenderSrc, attachSession, attachFrame } = useAppRender(props);
+  const activeSelection = useGoatAppSelectionChip(appId);
+  if (!app.manifest.ui) return props.noPage;
   return (
     <section
       className="goat-app-surface"
@@ -68,7 +63,7 @@ function AppSession(props: GoatAppFrameProps & { readonly onLoadChanged: (() => 
       <header className="goat-app-surface-bar">
         <div className="goat-app-surface-identity">
           <span className="goat-app-icon-slot">
-            <AppKindIcon icon={app.manifest.ui?.icon ?? "apps"} size={15} />
+            <AppKindIcon icon={app.manifest.ui.icon ?? "apps"} size={15} />
           </span>
           <span className="goat-app-surface-name">{app.manifest.name}</span>
           <span className="goat-app-meta-quiet">
@@ -115,56 +110,66 @@ function AppSession(props: GoatAppFrameProps & { readonly onLoadChanged: (() => 
             type="button"
             className="goat-app-icon-btn"
             aria-label={t("goatApps.actions.reload")}
-            onClick={() => {
-              void goatAppsStore.refreshApp(appId);
-              setReloadNonce((n) => n + 1);
-            }}
+            onClick={reload}
           >
             <RefreshGlyph size={14} />
           </button>
         </div>
       </header>
 
-      {props.onLoadChanged ? (
+      {app !== props.app ? (
         <div className="goat-app-inline-error" role="alert" data-goat-app-changed="">
           <span>{t("goatApps.frame.changed", { name: app.manifest.name })}</span>{" "}
-          <button type="button" className="goat-app-btn-secondary" onClick={props.onLoadChanged}>{t("goatApps.actions.reload")}</button>
+          <button type="button" className="goat-app-btn-secondary" onClick={reload}>{t("goatApps.actions.reload")}</button>
         </div>
       ) : null}
 
-      <div key={`${appId}:session:${reloadNonce}`} ref={attachSession} className="goat-app-frame-host">
-        {openError ? (
-          <div className="goat-app-dock-empty" role="alert" data-goat-app-open-error="">
-            <p className="goat-app-dock-empty-title">{app.manifest.name}</p>
-            <p className="goat-app-dock-empty-body">{openError}</p>
-            <div className="goat-app-dock-empty-actions">
-              <button type="button" className="goat-app-btn-secondary"
-                onClick={() => setReloadNonce((n) => n + 1)}>
-                {t("goatApps.actions.reload")}
-              </button>
-            </div>
-          </div>
-        ) : openRender && resolvedRenderSrc ? (
-          <iframe key={`${appId}:${openRender.frameGeneration}:${reloadNonce}`} ref={attachFrame}
-            className="goat-app-iframe" data-goat-app-frame={appId}
-            data-frame-generation={openRender.frameGeneration} data-shown={shown ? "true" : "false"}
-            title={app.manifest.name}
-            sandbox={app.permissions.network ? "allow-scripts allow-forms" : "allow-scripts"}
-            allow={ARTIFACT_IFRAME_PERMISSIONS_POLICY} referrerPolicy="no-referrer" src={resolvedRenderSrc}/>
-        ) : null}
-      </div>
+      <AppPage key={page.load} {...props} app={app} onReload={reload}
+        onOpened={(opened) => setPage((now) => ({ ...now, app: opened }))} />
     </section>
   );
 }
 
-function useAppRender(props: GoatAppFrameProps) {
+interface AppPageProps extends GoatAppFrameProps {
+  readonly onReload: () => void;
+  readonly onOpened: (app: InstalledGoatApp) => void;
+}
+
+/** One loaded page. Loading it again makes a new one. */
+function AppPage(props: AppPageProps) {
+  const { app } = props;
+  const t = useWebT();
+  const { shown, openError, openRender, resolvedRenderSrc, attachSession, attachFrame } = useAppRender(props);
+  return (
+    <div ref={attachSession} className="goat-app-frame-host">
+      {openError ? (
+        <div className="goat-app-dock-empty" role="alert" data-goat-app-open-error="">
+          <p className="goat-app-dock-empty-title">{app.manifest.name}</p>
+          <p className="goat-app-dock-empty-body">{openError}</p>
+          <div className="goat-app-dock-empty-actions">
+            <button type="button" className="goat-app-btn-secondary" onClick={props.onReload}>
+              {t("goatApps.actions.reload")}
+            </button>
+          </div>
+        </div>
+      ) : openRender && resolvedRenderSrc ? (
+        <iframe key={openRender.frameGeneration} ref={attachFrame}
+          className="goat-app-iframe" data-goat-app-frame={app.manifest.id}
+          data-frame-generation={openRender.frameGeneration} data-shown={shown ? "true" : "false"}
+          title={app.manifest.name}
+          sandbox={app.permissions.network ? "allow-scripts allow-forms" : "allow-scripts"}
+          allow={ARTIFACT_IFRAME_PERMISSIONS_POLICY} referrerPolicy="no-referrer" src={resolvedRenderSrc}/>
+      ) : null}
+    </div>
+  );
+}
+
+function useAppRender(props: AppPageProps) {
   const { app, slot } = props;
   // The panel keeps the frame when another thread comes on screen.
   const targetDraftKey = useLatestRef(props.targetDraftKey);
   const t = useWebT();
   const appId = app.manifest.id;
-  const activeSelection = useGoatAppSelectionChip(appId);
-  const [reloadNonce, setReloadNonce] = useState(0);
   /** The page's number on the host, which changes when its session is renewed. */
   const generation = useRef<number | null>(null);
   const [shown, setShown] = useState(false);
@@ -189,14 +194,14 @@ function useAppRender(props: GoatAppFrameProps) {
     setOpenError(null);
     setOpenRender(null);
     setShown(false);
-    void openGoatAppRender(appId, artifactRenderShell(), { transport, signal: controller.signal }).then((res) => {
+    void openGoatAppRender(appId, artifactRenderShell(), { transport, signal: controller.signal }).then(async (res) => {
       if (controller.signal.aborted) return;
-      if (!res.ok) {
-        setOpenError(res.message);
-        return;
-      }
-      generation.current = res.value.frameGeneration;
-      setOpenRender(res.value);
+      if (res.ok) generation.current = res.value.frameGeneration;
+      // The page has the rights that its app has on the host by now. This window may not have heard of them yet.
+      await goatAppsStore.refreshApp(appId, (opened) => { if (!controller.signal.aborted) props.onOpened(opened); });
+      if (controller.signal.aborted) return;
+      if (res.ok) setOpenRender(res.value);
+      else setOpenError(res.message);
     });
     return () => {
       controller.abort();
@@ -281,6 +286,5 @@ function useAppRender(props: GoatAppFrameProps) {
     };
   });
 
-  return { activeSelection, reloadNonce, setReloadNonce, shown, openError,
-    openRender, resolvedRenderSrc, attachSession, attachFrame };
+  return { shown, openError, openRender, resolvedRenderSrc, attachSession, attachFrame };
 }

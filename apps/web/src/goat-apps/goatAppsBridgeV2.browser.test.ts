@@ -384,7 +384,7 @@ it("publishes bounded rows from a real opaque app and opens the selected payload
     await goatAppsStore.refresh();
     root.render(createElement(Fragment, null,
       createElement(SidebarApps, { threadId: "side" }), createElement(SidebarPin, { app }),
-      createElement(GoatAppFrame, { app, slot: "right_dock" })));
+      createElement(GoatAppFrame, { app, slot: "right_dock", noPage: null })));
     await vi.waitFor(() => expect(goatAppsStore.getSnapshot().installed[0]?.sidebarItems).toHaveLength(2), FRAME_LOADS);
     expect(host.querySelector("[data-sidebar-apps]")).toBeNull();
     button("[data-sidebar-pin]").click();
@@ -426,12 +426,13 @@ it("refuses generic and over-granted panels then recovers from an app error with
   const answers = [render, { ...render, slot: "sidebar", capabilities: {} },
     { ...render, slot: "sidebar", capabilities: { ...render.capabilities, tools: true } }];
   let documents = 0;
+  let permissions: InstalledGoatApp["permissions"] = { ...panel.permissions, network: true };
   const themes: unknown[] = [];
   const onMessage = (e: MessageEvent) => { if (e.data?.themeSeen) themes.push(e.data.themeSeen); };
   window.addEventListener("message", onMessage);
   try {
     setAppsHttpTransportForTest({ base: location.origin, token: null, fetcher: async (url) => {
-      if (String(url).endsWith("/list")) return Response.json({ apps: [panel, { ...app, sidebarPinned: true, sidebarItems: [row] }] });
+      if (String(url).endsWith("/list")) return Response.json({ apps: [{ ...panel, permissions }, { ...app, sidebarPinned: true, sidebarItems: [row] }] });
       if (String(url).endsWith("/open")) return Response.json(answers.shift() ?? { ...render, slot: "sidebar" });
       if (String(url).endsWith("index.html")) return new Response(++documents === 1
         ? "<script>throw new Error('isolated panel failure')</script>"
@@ -454,6 +455,10 @@ it("refuses generic and over-granted panels then recovers from an app error with
     const frame = host.querySelector("iframe");
     expect(frame?.getAttribute("sandbox")).toBe("allow-scripts");
     expect(frame?.clientHeight).toBe(240);
+    // What a loaded page may reach stays with it, so a panel that lost the network goes at once.
+    permissions = panel.permissions;
+    await goatAppsStore.refresh();
+    await vi.waitFor(() => expect(frame?.isConnected).toBe(false));
   } finally {
     window.removeEventListener("message", onMessage);
     close();
@@ -567,11 +572,12 @@ it("keeps an open page when someone else changes its app, until the person loads
   const { root, host, button, close } = mount();
   const closed: number[] = [];
   let generation = 0;
+  let isListed = true;
   let installed: InstalledGoatApp = app;
   try {
     setAppsHttpTransportForTest({ base: location.origin, token: null, fetcher: async (url, init) => {
-      if (String(url).endsWith("/list")) return Response.json({ apps: [installed] });
-      if (/\/(pin_rail|set_permissions|install_local|update_sha|remix_local)$/.test(String(url))) return Response.json({ app: installed, remix: { active: false } });
+      if (String(url).endsWith("/list")) return Response.json({ apps: isListed ? [installed] : [] });
+      if (/\/(get|pin_rail|set_permissions|install_local|update_sha|remix_local)$/.test(String(url))) return Response.json({ app: installed, remix: { active: false } });
       if (String(url).endsWith("/close")) { closed.push(JSON.parse(String(init?.body)).frameGeneration); return Response.json({}); }
       if (String(url).endsWith("index.html")) return new Response(
         `<textarea></textarea><script>goat.sidebar.setItems([{id:'row',title:'${installed.bundleId}'}]);
@@ -617,17 +623,54 @@ it("keeps an open page when someone else changes its app, until the person loads
     await vi.waitFor(() => expect(button("iframe").dataset.frameGeneration).toBe("3"));
     expect(ask).toHaveBeenCalledOnce();
     ask.mockRestore();
-    // An address that someone else added waits for the person. One that was taken away counts at once, and so does the network.
+    // An address that someone else added waits for the person, whichever button loads the page again, and also when this
+    // window has not heard of it. One that was taken away counts at once, and so does the network.
     const reach = (network: boolean, ...allowlist: string[]) => ({ ...installed, manifest: { ...app.manifest, network: { allowlist } }, permissions: { ...app.permissions, network } });
-    installed = reach(true, "https://a.test");
+    let open = host.querySelector("iframe")!;
+    /** Waits until exactly one more page has taken the place of the open one. */
+    const next = async () => {
+      const number = Number(open.dataset.frameGeneration) + 1;
+      open = await vi.waitFor(() => {
+        const loaded = host.querySelector("iframe")!;
+        expect(loaded.dataset).toMatchObject({ frameGeneration: String(number), shown: "true" });
+        return loaded;
+      }, FRAME_LOADS);
+      expect(generation).toBe(number);
+    };
+    installed = reach(true);
     await goatAppsStore.refresh();
     (await vi.waitFor(() => button("[data-goat-app-changed] button"))).click();
-    await vi.waitFor(() => expect(button("iframe").dataset.frameGeneration).toBe("4"));
-    for (const less of [reach(true), reach(false)]) {
-      const before = await vi.waitFor(() => button("iframe"));
-      installed = less;
+    await next();
+    for (const [again, isKnown] of [["[data-goat-app-changed] button", true], [".goat-app-surface-actions button:last-child", true], [".goat-app-surface-actions button:last-child", false]] as const) {
+      installed = reach(true, "https://a.test");
+      if (isKnown) await goatAppsStore.refresh().then(() => vi.waitFor(() => button("[data-goat-app-changed]")));
+      expect(open.isConnected).toBe(true);
+      button(again).click();
+      await next();
+      installed = reach(true);
       await goatAppsStore.refresh();
-      await vi.waitFor(() => expect(before.isConnected).toBe(false));
+      await next();
     }
+    installed = reach(false);
+    await goatAppsStore.refresh();
+    await next();
+    // A version without a page leaves the open one there too, in a tab as well, until the person lets it go.
+    goatAppsStore.openTab(canvas.id);
+    await userEvent.fill(page.frameLocator(page.elementLocator(open)).getByRole("textbox"), "still not saved");
+    installed = { ...installed, bundleId: "canvas-C", manifest: { ...installed.manifest, ui: undefined } };
+    await goatAppsStore.refresh();
+    await vi.waitFor(() => button("[data-goat-app-changed]"));
+    const kept = waitForMarker("typed");
+    open.contentWindow!.postMessage("", "*");
+    expect([await kept, goatAppsStore.getSnapshot().activeTabId]).toEqual(["still not saved", canvas.id]);
+    button("[data-goat-app-changed] button").click();
+    await vi.waitFor(() => expect([open.isConnected, button("[data-goat-app-missing]").textContent]).toEqual([false, expect.stringContaining("Headless")]));
+    // It comes back by itself once the app has a page again, because nothing is open. Without its app it goes at once.
+    installed = { ...installed, bundleId: "canvas-D", manifest: { ...installed.manifest, ui: app.manifest.ui } };
+    await goatAppsStore.refresh();
+    await next();
+    isListed = false;
+    await goatAppsStore.refresh();
+    await vi.waitFor(() => expect([open.isConnected, goatAppsStore.getSnapshot().openTabIds]).toEqual([false, []]));
   } finally { close(); }
 });

@@ -74,7 +74,8 @@ class GoatAppsStore {
         if (this.agreed.has(app)) this.agreed.add(withRows);
         return withRows;
       });
-      const visible = new Set(patch.installed.filter(a => a.manifest.ui).map(a => a.manifest.id));
+      // An open tab stays when its app changes to a version without a page, so that nobody loses what they typed there.
+      const visible = new Set(patch.installed.map(a => a.manifest).filter(m => m.ui || next.openTabIds.includes(m.id)).map(m => m.id));
       next.openTabIds = next.openTabIds.filter(id => visible.has(id));
       if (next.activeTabId && !visible.has(next.activeTabId)) next.activeTabId = null;
       if (next.selection && !visible.has(next.selection.appId)) next.selection = undefined;
@@ -140,8 +141,12 @@ class GoatAppsStore {
     return res;
   }
 
-  refreshApp(appId: string, transport?: AppsHttpTransport | null) {
-    return this.update(appId, getGoatApp(appId, transport));
+  /** `onAnswer` has the app before the rest of the window does. */
+  refreshApp(appId: string, onAnswer: (app: InstalledGoatApp) => void) {
+    return this.update(appId, getGoatApp(appId).then(res => {
+      if (res.ok) onAnswer(res.value);
+      return res;
+    }));
   }
 
   configure(appId: string, { method, ...params }: BridgeChange, agreed = false) {
@@ -284,10 +289,9 @@ class GoatAppsStore {
   }
 
   openTab(appId: string): void {
-    if (!this.snapshot.installed.some(a => a.manifest.id === appId && a.manifest.ui)) return;
-    const openTabIds = this.snapshot.openTabIds.includes(appId)
-      ? this.snapshot.openTabIds
-      : Object.freeze([...this.snapshot.openTabIds, appId]);
+    const isOpen = this.snapshot.openTabIds.includes(appId);
+    if (!isOpen && !this.snapshot.installed.some(a => a.manifest.id === appId && a.manifest.ui)) return;
+    const openTabIds = isOpen ? this.snapshot.openTabIds : Object.freeze([...this.snapshot.openTabIds, appId]);
     this.set({ openTabIds, activeTabId: appId });
   }
 
