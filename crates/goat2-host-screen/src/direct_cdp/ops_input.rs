@@ -308,7 +308,7 @@ async fn keyboard_and_click_wait_for_the_named_control() {
         } else {
             "x"
         };
-        let args = json!({"tabRef":tab, "target":{"kind":"selector", "selector":selector}, "key":"a", "text":text, "timeoutMs":1000});
+        let args = json!({"tabRef":tab, "target":{"kind":"selector", "selector":selector}, "key":if selector == "#other" { "ArrowLeft" } else { "a" }, "text":text, "timeoutMs":1000});
         port.dispatch_for_test(
             thread().as_str(),
             op,
@@ -326,6 +326,9 @@ async fn keyboard_and_click_wait_for_the_named_control() {
         );
         assert_eq!(act(op, "#wrap").await["kind"], "ok", "{op}");
     }
+    // The key does nothing in an empty field. That the click moved the focus is no evidence of the key.
+    let idle = act("press_key", "#other").await;
+    assert!(idle["kind"] == "ok" && idle["value"].is_null(), "{idle}");
     assert!(read_until(&port, &tab, "got:x").await);
     assert_eq!(
         act("type_text", "#reassign").await,

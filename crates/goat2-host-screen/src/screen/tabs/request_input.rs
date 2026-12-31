@@ -431,10 +431,20 @@ pub(super) fn input_request(
                     false,
                 ));
             };
+            let Ok(target) = parse_target(args) else {
+                return Err((
+                    invalid_arg(
+                        "Invalid target for press_key; nothing was sent.",
+                        "Pass an observed element handle, CSS selector, point, or omit target.",
+                    ),
+                    false,
+                ));
+            };
             ScreenTabRequest::PressKey {
                 tab_ref: tab_ref.clone(),
                 key,
                 modifiers,
+                target,
             }
         }
         TabMethod::Scroll => {

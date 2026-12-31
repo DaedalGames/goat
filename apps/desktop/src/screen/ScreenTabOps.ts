@@ -498,14 +498,14 @@ export async function serveExtendedTabOp(input: {
       if ("kind" in field) return field;
       const verifyOpts = verifyTargetOpts(field.node, deadline, now);
       const hadDialogBefore = await hasPendingDialogBefore(port, tabRef);
-      const before = hadDialogBefore ? null : await captureActionSnapshot(port, tabRef, verifyOpts);
+      let before: Awaited<ReturnType<typeof captureActionSnapshot>> = null;
       const desc = keyDescriptor(key, modifiers);
       const steps = newSteps();
       const outcome = await withLease(port, tabRef, async (lease) => {
-        if (target) {
-          const clicked = await focusTarget(port, lease, tabRef, target, id, steps, field.node);
-          if (clicked.kind !== "ok") return clicked;
-        }
+        const clicked = target ? await focusTarget(port, lease, tabRef, target, id, steps, field.node) : { kind: "ok" as const };
+        if (clicked.kind !== "ok") return clicked;
+        // What the click changed is not evidence of the key.
+        before = hadDialogBefore ? null : await captureActionSnapshot(port, tabRef, verifyOpts);
         const command = editingCommand(key, modifiers);
         const keyParams = {
           key: desc.key,

@@ -315,10 +315,14 @@ pub(super) async fn run_press_key(
     if check_focus(&on, element).await.is_err() {
         return refused("focus_mismatch");
     }
-    match press_combo(&on, key, &modifiers, element).await {
-        Ok(()) => dispatched_ok(&handle.request_id, None),
-        Err(_) => lost_channel(),
-    }
+    // What the click changed on the page is no evidence of the key.
+    super::super::witness::measure(handle, "press_key", async {
+        match press_combo(&on, key, &modifiers, element).await {
+            Ok(()) => dispatched_ok(&handle.request_id, None),
+            Err(_) => lost_channel(),
+        }
+    })
+    .await
 }
 
 pub(super) async fn run_scroll(

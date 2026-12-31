@@ -94,6 +94,16 @@ Replace and paste (sixth pull request):
   so. This is as before.
 - On Windows, a start as a scheduled task is refused when `GOAT2_BROWSER_PACE_MS` differs from the setting of the account.
 
+Key for a field (seventh pull request):
+
+- `tab.press(key, target)` is one call. It used to click and then send the key wherever the focus was. The engines now check that
+  the focus landed on the target and answer `focus_mismatch` when it did not.
+- The engines compare the page before and after an input to say whether it did something. For a key with a target they now look
+  after the click. Before, the click would have counted: a key that did nothing in an empty field was answered as confirmed, and
+  so was one on a checkbox that the click had toggled. Both tests fail with the old order.
+- A desktop without `browser_field_writes` never gets a key with a target.
+- Only the secret fills are still two calls.
+
 ## Verification Proofs
 The pull request lists the commands and results for its final head. Pi 1.12.0 loaded the two files in RPC mode, and refused
 the extension when the second file was missing.
