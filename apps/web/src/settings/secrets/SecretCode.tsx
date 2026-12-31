@@ -24,7 +24,7 @@ export function SecretCode({ id }: { readonly id: string }) {
   // Only until the code ends, and never in component state.
   const codeRef = useRef("");
   const asking = useRef(false);
-  const changedAt = useRef(0);
+  const changedAt = useRef(Number.NEGATIVE_INFINITY);
   const current = useRef<AbortController | null>(null);
   const [until, setUntil] = useState(0);
   const [copied, setCopied] = useState(false);
@@ -49,7 +49,7 @@ export function SecretCode({ id }: { readonly id: string }) {
       clearTimeout(timer);
       asking.current = false;
       codeRef.current = "";
-      changedAt.current = Date.now();
+      changedAt.current = performance.now();
       setUntil(0);
     });
     window.addEventListener("blur", () => own.abort(), { signal });
@@ -71,7 +71,7 @@ export function SecretCode({ id }: { readonly id: string }) {
       own.abort();
       guard.mask();
     }, end - Date.now());
-    changedAt.current = Date.now();
+    changedAt.current = performance.now();
     setUntil(end);
     guard.toggleReveal();
   };
@@ -84,8 +84,11 @@ export function SecretCode({ id }: { readonly id: string }) {
       </span>
       {isShown ? <span role="timer" style={{ ...text(12, MUTED), fontVariantNumeric: "tabular-nums" }}>{webT("settings.secrets.code.left", { seconds })}</span> : null}
       {/* One button for both, so that the focus stays on it. */}
-      <button type="button" data-secret-btn="secondary" className="goat2-vault-quiet" aria-disabled={!guard.armed} onClick={() => {
-        if (!guard.armed || Date.now() - changedAt.current < SETTLE_MS) return;
+      <button type="button" data-secret-btn="secondary" className="goat2-vault-quiet" aria-disabled={!guard.armed} onKeyDown={(event) => {
+        // A held Enter key would show the code and then copy it again and again.
+        if (event.repeat) event.preventDefault();
+      }} onClick={() => {
+        if (!guard.armed || performance.now() - changedAt.current < SETTLE_MS) return;
         if (isShown) void guard.copyProtectedValue(codeRef.current).then(setCopied);
         else void show();
       }}>
