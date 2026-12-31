@@ -607,6 +607,23 @@ async fn full_access_asks_only_about_what_always_asks() {
     click(&host, &caller, &id, RequestOutcome::Accept).await;
     assert_eq!(ok_val(answered(task).await)["state"], "applied");
     assert!(host.settings_store().get().vault_fence_enabled);
+
+    let gate = crate::control::exec_approval::global_control_exec_policy_gate();
+    let turn = format!("{}:{}", caller.thread_id, caller.run_id);
+    gate.start_turn(
+        &turn,
+        &RuntimeMode::ApprovalRequired,
+        &RuntimeMode::FullAccess,
+    );
+    let widen = json!({"patch": {"finalConfirm": false}, "clientRequestId": "narrow"});
+    let widen = serde_json::from_value(widen).unwrap();
+    let refused = super::super::settings::update(&host, &caller, widen).await;
+    assert_eq!(err_parts(refused).1, "setting_not_allowed");
+    let steps = [set("widen", "finalConfirm", json!(false))];
+    let (task, id) = asks(&host, &caller, run_args(&steps, "narrow"), 5).await;
+    click(&host, &caller, &id, RequestOutcome::Decline).await;
+    assert!(answered(task).await.is_error());
+    gate.finish_turn(&turn);
     host.shutdown().await;
 }
 
@@ -668,7 +685,7 @@ async fn an_agent_saves_secrets_and_never_shows_or_takes_what_is_not_shared() {
 
 #[tokio::test]
 async fn settings_with_their_own_frames_take_effect() {
-    let (host, _codex, _dir, caller) = person_run(RuntimeMode::FullAccess).await;
+    let (host, _codex, dir, caller) = person_run(RuntimeMode::FullAccess).await;
     let star = |model: &str| json!({"provider": "codex", "model": model});
     let env = json!({"KEY": {"kind": "value", "value": "hunter2-hunter2"}});
     let server = json!({"transport": "stdio", "command": "docs", "env": env});
@@ -708,6 +725,51 @@ async fn settings_with_their_own_frames_take_effect() {
     )
     .await;
     assert!(refused.is_error());
+
+    let web = json!({"transport": "http", "url": "https://h.example/mcp"});
+    let tool =
+        json!({"transport": "stdio", "command": "docs", "args": ["--api-key", "hunter2-hunter2"]});
+    let steps = [set("mcp", "mcpServers", json!({"web": web, "tool": tool}))];
+    let out = ok_val(run(&host, &caller, run_args(&steps, "address")).await);
+    assert_eq!(out["state"], "applied", "{out}");
+    let found = call(
+        &host,
+        &caller,
+        "control.find",
+        json!({"ids": ["mcpServers"]}),
+    )
+    .await;
+    let read = json!({"keys": ["mcpServers"]});
+    let read = serde_json::from_value(read).unwrap();
+    let read = super::super::settings::read(&host, &caller, read).await;
+    let saved = std::fs::read_to_string(dir.path().join("control-runs.json")).unwrap();
+    assert!(!out.to_string().contains("hunter2"), "{out}");
+    for shown in [ok_val(found), ok_val(read), json!(saved)] {
+        let shown = shown.to_string();
+        assert!(
+            shown.contains("--api-key") && !shown.contains("hunter2"),
+            "{shown}"
+        );
+    }
+
+    let before = host
+        .settings_store()
+        .get()
+        .source_control_custom_instructions;
+    let noted = json!("Sign in with api_key=hunter2-hunter2");
+    let steps = [set("text", "sourceControlCustomInstructions", noted)];
+    let out = ok_val(run(&host, &caller, run_args(&steps, "text")).await);
+    let saved = std::fs::read_to_string(dir.path().join("control-runs.json")).unwrap();
+    assert!(!saved.contains("hunter2"), "{saved}");
+    let receipt = out["receiptId"].as_str().unwrap().to_owned();
+    let undo = call(&host, &caller, "control.undo", json!({"runId": receipt})).await;
+    assert_eq!(err_parts(undo).1, "nothing_to_undo");
+    host.mcp().undo_control_run(receipt).await.unwrap();
+    let now = host
+        .settings_store()
+        .get()
+        .source_control_custom_instructions;
+    assert_eq!(now, before);
     host.shutdown().await;
 }
 

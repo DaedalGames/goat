@@ -239,7 +239,7 @@ pub const CONTROL_REGISTRY: &[ControlDescriptor] = &[
     person("defaultExecutionMachine"),
     person("pullRequestWatchPolicy"),
     person("githubAccountChoices"),
-    // An agent may turn computer use off; only a person turns it on (#4146).
+    // Outside full access a person approves turning computer use on (#4146).
     setting(
         "computerUseEnabled",
         ControlAccess::Agent,

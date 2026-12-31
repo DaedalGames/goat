@@ -786,7 +786,7 @@ async fn mcp_control_run_covers_two_machines_and_asks_for_each() {
     let args = json!({
         "plan": { "schema": 1, "steps": steps, "maxParallel": 1 }, "clientRequestId": "two-3",
     });
-    let asks = mesh.session("asks", RuntimeMode::FullAccess).await;
+    let asks = mesh.session("asks", RuntimeMode::ApprovalRequired).await;
     let click = async {
         let id = loop {
             let open = mesh.a.host.store().fold(&asks.id).unwrap().open_requests;

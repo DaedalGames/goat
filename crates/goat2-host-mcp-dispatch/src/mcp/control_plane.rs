@@ -156,7 +156,8 @@ fn entry(control: &ControlDescriptor, settings: Option<&HostSettings>) -> Value 
         }
     }
     if let Some(settings) = settings.filter(|_| control.is_setting()) {
-        out["value"] = shown_value(settings, control.id, None).unwrap_or(Value::Null);
+        let value = shown_value(settings, control.id, None).unwrap_or(Value::Null);
+        out["value"] = crate::control::settings::masked_setting(control.id, value);
     }
     out
 }
@@ -247,13 +248,14 @@ async fn authorize(host: &Host, caller: &Caller, resolved: &Resolved) -> Result<
             .map_err(Box::new);
     }
     for machine in resolved.targets() {
+        resolved.check_mode(host, caller)?;
         let target = machine.map(remote_settings::gate_target);
         crate::control::gate::fence_and_authorize_write(host, caller, RUN, target.as_deref())
             .await
             .map(drop)
             .map_err(Box::new)?;
     }
-    Ok(())
+    resolved.check_mode(host, caller)
 }
 
 fn still_running() -> Refused {
@@ -299,7 +301,7 @@ async fn run(host: &Host, caller: &Caller, args: Value) -> Result<SurfaceResult,
         Err(refused) if refused.is_needs_human() => return Err(approval_ended()),
         Err(refused) => return Err(refused),
     }
-    let mut receipt = new_receipt(&resolved, run_id, caller.thread_id.to_string());
+    let mut receipt = new_receipt(host, &resolved, run_id, caller.thread_id.to_string());
     receipt.asked_hash = Some(args.plan.plan_hash_hex());
     let order = fleet::order(&resolved.plan, fleet::check(host, &resolved).await.as_ref());
     let (task_host, caller) = (host.clone(), caller.clone());

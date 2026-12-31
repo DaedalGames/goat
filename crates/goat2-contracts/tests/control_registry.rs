@@ -7,7 +7,8 @@ use std::path::PathBuf;
 use goat2_contracts::codegen::schema_value;
 use goat2_contracts::{
     ActionPlan, CONTROL_REGISTRY, ClientFrame, ControlAccess, ControlDirectionSensitivity,
-    ControlRiskClass, ControlWrite, HostSettings, PlanError, control, setting_controls,
+    ControlRiskClass, ControlWrite, HostSettings, PlanError, carries_secret, control,
+    setting_controls,
 };
 use serde_json::{Value, json};
 
@@ -346,6 +347,7 @@ fn a_plan_never_shows_the_secrets_it_carries() {
         act(json!({"type": "create_secret", "name": "key", "scope": "global", "value": value}))
     };
     let env = json!({"KEY": {"kind": "value", "value": "hunter2"}});
+    let with = |server: Value| json!([set("a", "mcpServers", json!({"a": server}))]);
     let server = json!({"transport": "stdio", "command": "c", "env": env});
     for steps in [
         create("hunter2"),
@@ -357,6 +359,15 @@ fn a_plan_never_shows_the_secrets_it_carries() {
             "environment": [{"name": "KEY", "value": "hunter2"}], "config": {"apiKey": "hunter2"}}),
         ),
         json!([set("a", "mcpServers", json!({"a": server}))]),
+        with(
+            json!({"transport": "http", "url": "https://me:hunter2@h.example/mcp?a=1&api_key=hunter2#x"}),
+        ),
+        with(
+            json!({"transport": "stdio", "command": "c", "args": ["--api-key", "hunter2", "--port", "1"]}),
+        ),
+        with(
+            json!({"transport": "stdio", "command": "c", "args": ["--token=hunter2", "-H", "Authorization: Bearer hunter2"]}),
+        ),
     ] {
         let plan = plan(steps).unwrap();
         let action = &plan.steps()[0].action;
@@ -365,11 +376,13 @@ fn a_plan_never_shows_the_secrets_it_carries() {
             !shown.contains("hunter2") && shown.contains("[hidden:"),
             "{shown}"
         );
-        assert!(!action.is_masked() && action.carries_secret());
+        assert!(!action.is_masked() && carries_secret(&action.sent().unwrap()));
         let read_back: ActionPlan = serde_json::from_value(json!(plan)).unwrap();
         assert!(read_back.steps()[0].action.is_masked(), "{shown}");
         assert_eq!(read_back.plan_hash(), plan.plan_hash());
     }
+    let plain = json!({"url": "https://h.example/mcp?a=1", "args": ["--port", "1", "a:b", "x=y"]});
+    assert!(!carries_secret(&plain));
     let hash = |value: &str| plan(create(value)).unwrap().plan_hash();
     assert_ne!(hash("hunter2"), hash("hunter3"));
     for steps in [

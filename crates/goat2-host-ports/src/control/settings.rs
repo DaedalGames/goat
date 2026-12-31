@@ -16,8 +16,8 @@ use crate::api::{CommandError, ErrorCode, Reason, SurfaceResult, command_error};
 
 pub use catalog::{
     ALL_SETTING_DESCRIPTORS, SettingDescriptor, all_setting_descriptors, is_agent_writable,
-    is_known_key, is_person_only, known_setting_keys, person_only_reason, redact_unknown_key,
-    setting_value, validate_read_keys,
+    is_known_key, is_person_only, known_setting_keys, redact_unknown_key, setting_value,
+    validate_read_keys,
 };
 pub use frames::{
     build_human_update_frame, build_human_update_frames, text_generation_update_frame,

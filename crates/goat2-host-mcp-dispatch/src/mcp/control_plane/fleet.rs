@@ -10,7 +10,7 @@ use goat2_host_peer::peer::{
     MESH_CAP_UI_REMOTE_COMPUTER_USE, MESH_CAP_UI_REMOTE_DEVICES, MESH_CAP_UI_REMOTE_FLEET_ROUTING,
     MESH_CAP_UI_REMOTE_MCP_EDIT, MESH_CAP_UI_REMOTE_PROVIDER_FLOWS,
     MESH_CAP_UI_REMOTE_PROVIDER_SETUP, MESH_CAP_UI_REMOTE_SETTINGS, MESH_CAP_UI_REMOTE_SKILLS_MCP,
-    MESH_CAP_UI_REMOTE_STORAGE,
+    MESH_CAP_UI_REMOTE_STORAGE, MESH_CAP_UI_WATCH_POLICY,
 };
 use serde_json::json;
 
@@ -32,6 +32,8 @@ fn required(node_id: &str, action: &ControlAction, control: &str) -> RequiredAct
             "tailscaleProxyRouting" | "cliProxyEnabled" | "cliProxyEndpoint" => {
                 (MESH_CAP_UI_REMOTE_FLEET_ROUTING, false)
             }
+            "remoteLiveAccess" => (goat2_contracts::LIVE_ACCESS_CAPABILITY, false),
+            "pullRequestWatchPolicy" => (MESH_CAP_UI_WATCH_POLICY, false),
             _ => (MESH_CAP_UI_REMOTE_SETTINGS, false),
         },
         ControlAction::EnsureProviderAccount { .. } => (MESH_CAP_UI_REMOTE_SETTINGS, false),

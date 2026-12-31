@@ -744,6 +744,7 @@ impl Ask {
         let approvals = self.approvals();
         let running = (approvals.claim(&self.landing.run_id)).ok_or_else(super::still_running)?;
         let mut receipt = new_receipt(
+            &self.host,
             &self.resolved,
             self.landing.run_id.clone(),
             self.caller.thread_id.to_string(),

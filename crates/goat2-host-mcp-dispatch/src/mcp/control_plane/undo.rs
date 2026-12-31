@@ -22,8 +22,14 @@ pub(super) fn holds(step: &ReceiptStep, now: &Snapshots) -> Option<bool> {
 }
 
 fn holds_in(step: &ReceiptStep, settings: &HostSettings) -> Option<bool> {
-    let result = step.result.as_ref()?;
+    let result = step.result.as_ref().filter(|result| !is_hidden(result))?;
     Some(shown_value(settings, &step.control, Some(&step.after))? == *result)
+}
+
+/// Whether a saved value lost a secret, so nothing can be compared with it or set back to it.
+fn is_hidden(value: &Value) -> bool {
+    let text = value.to_string();
+    text.contains("[REDACTED") || text.contains("[hidden:")
 }
 
 fn step_back(step: &ReceiptStep, action: ControlAction) -> ActionStep {
@@ -81,6 +87,13 @@ pub(super) fn for_agent(
         "patch_provider_accounts" => return Err("belongs_to_person"),
         _ => {}
     }
+    if [&step.before, &step.result]
+        .into_iter()
+        .flatten()
+        .any(is_hidden)
+    {
+        return Err("holds_a_secret");
+    }
     match holds(step, now) {
         Some(true) => {}
         Some(false) => return Err("changed_since"),
@@ -89,8 +102,7 @@ pub(super) fn for_agent(
     let before = step.before.clone().ok_or("not_checked")?;
     let mut shown = before.clone();
     crate::control::redact_host_value(host, &mut shown);
-    // A linked machine hides secrets before it answers, so its text can hold the mark already.
-    if shown != before || before.to_string().contains("[REDACTED") {
+    if shown != before {
         return Err("holds_a_secret");
     }
     setting(step, before)
@@ -134,13 +146,15 @@ pub(super) fn for_person(
         }
         _ => {}
     }
-    if settings.is_some_and(|now| holds_in(step, now) != Some(true)) {
-        return Err("changed_since");
-    }
-    let before = step.before.clone().ok_or("not_checked")?;
-    if before.to_string().contains("[REDACTED") {
+    let saved = || step.before.clone().zip(step.result.clone());
+    let kept = kept.map(|kept| (kept.before.clone(), kept.left.clone()));
+    let (before, left) = kept.or_else(saved).ok_or("not_checked")?;
+    // A linked machine hides secrets before it answers, so its text can hold the mark already.
+    if is_hidden(&before) || is_hidden(&left) {
         return Err("holds_a_secret");
     }
+    let now = settings.and_then(|now| shown_value(now, &step.control, Some(&step.after)));
+    still(&left, now)?;
     setting(step, before)
 }
 

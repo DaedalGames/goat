@@ -9,6 +9,7 @@ use goat2_contracts::{
 };
 use serde_json::{Map, Value, json};
 
+use super::Refused;
 use super::approval::{Kept, Running};
 use super::receipts::{self, Receipt, ReceiptStep, StepState};
 use super::receipts_unavailable;
@@ -21,7 +22,17 @@ use crate::core::Host;
 use crate::mcp::refusal;
 use crate::providers::account_moves::default_account;
 
-pub(super) fn new_receipt(resolved: &Resolved, run_id: String, thread_id: String) -> Receipt {
+pub(super) fn new_receipt(
+    host: &Host,
+    resolved: &Resolved,
+    run_id: String,
+    thread_id: String,
+) -> Receipt {
+    let after = |step: &ActionStep| {
+        let mut after = step.action.after();
+        crate::control::redact_host_value(host, &mut after);
+        after
+    };
     let steps = resolved.plan.steps().iter().zip(&resolved.risks);
     Receipt {
         run_id,
@@ -34,7 +45,7 @@ pub(super) fn new_receipt(resolved: &Resolved, run_id: String, thread_id: String
                 control: class.control.id.to_owned(),
                 machine: resolved.machine(step).cloned(),
                 state: StepState::NotRun,
-                after: step.action.after(),
+                after: after(step),
                 before: None,
                 result: None,
                 reason: None,
@@ -94,10 +105,17 @@ pub(super) async fn run_steps(
         for (index, outcome) in batch.iter().zip(join_all(sent).await) {
             let step = &mut receipt.steps[*index];
             step.state = outcome.state;
-            step.before = outcome.before;
-            step.result = outcome.result;
+            let shown = |value: &Option<Value>| {
+                let value = value.clone();
+                value.map(|value| rules::shown_setting(host, &step.control, value))
+            };
+            let (before, result) = (shown(&outcome.before), shown(&outcome.result));
+            let is_hidden = before != outcome.before || result != outcome.result;
+            let raw = (outcome.before.zip(outcome.result)).filter(|_| is_hidden);
+            let raw = raw.map(|(before, left)| Kept { before, left });
+            (step.before, step.result) = (before, result);
             step.reason = outcome.error.as_ref().map(|error| error.reason.clone());
-            if let Some(kept) = outcome.kept {
+            if let Some(kept) = outcome.kept.or(raw) {
                 approvals.keep(&receipt.run_id, &step.id, kept);
             }
             if let Some(answer) = outcome.answer {
@@ -317,8 +335,8 @@ async fn invoke(
     key: &str,
 ) -> Result<Value, SurfaceResult> {
     let frame =
-        |key: &str| (listed.to_frame(key)).map_err(|error| *super::invalid(error.to_string()));
-    let first = frame(key)?;
+        |key: &str| (listed.to_frame(key)).map_err(|error| super::invalid(error.to_string()));
+    let first = frame(key).map_err(|refused| *refused)?;
     if let ClientFrame::RotateSecret { id, .. } | ClientFrame::RevokeSecret { id, .. } = &first {
         check_secret(host, id, format!("{key}_kind")).await?;
     }
@@ -326,14 +344,19 @@ async fn invoke(
     if listed.id() != "ssh_connect" {
         return Ok(answer);
     }
-    let mut result = ssh_result(answer)?;
+    let mut result = ssh_result(answer).map_err(|refused| *refused)?;
     // Only a host nobody connected to before asks this. A key that changed is a failure.
     if result.outcome == SshConnectOutcome::NeedsTrust {
-        let mut again = frame(&format!("{key}_trust"))?;
+        let mut again = frame(&format!("{key}_trust")).map_err(|refused| *refused)?;
+        let first_review = result.trust_token.take();
         if let ClientFrame::SshConnect { trust_token, .. } = &mut again {
-            *trust_token = result.trust_token.take();
+            trust_token.clone_from(&first_review);
         }
-        result = ssh_result(rules::send(host, None, again).await?)?;
+        let answer = rules::send(host, None, again).await;
+        let withdraw = |token: &String| host.ssh_connector().withdraw_review(token);
+        first_review.iter().for_each(withdraw);
+        result = ssh_result(answer?).map_err(|refused| *refused)?;
+        result.trust_token.iter().for_each(withdraw);
     }
     let is_linked = result.outcome == SshConnectOutcome::Connected;
     let view = crate::mcp::ssh_connect::agent_view(result);
@@ -348,14 +371,14 @@ async fn invoke(
     ))
 }
 
-fn ssh_result(answer: Value) -> Result<SshConnectResult, SurfaceResult> {
+fn ssh_result(answer: Value) -> Result<SshConnectResult, Refused> {
     serde_json::from_value(answer["sshConnect"].clone()).map_err(|_| {
-        SurfaceResult::err(
+        Box::new(SurfaceResult::err(
             ErrorCode::UnknownOutcome,
             "unknown_outcome",
             "Linking the machine gave no result. Look at machine.list before trying again.",
             false,
-        )
+        ))
     })
 }
 

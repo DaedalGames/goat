@@ -15,7 +15,6 @@ use crate::api::{Caller, ErrorCode, SurfaceResult, WsHost};
 use crate::control::remote_settings;
 use crate::control::settings as rules;
 use crate::core::Host;
-use crate::grants::full_access_mode_now;
 use crate::providers::account_identity::{AccountExpectation, AccountMatchOutcome};
 
 /// A plan whose hosts are machine ids, with those machines and the class of every step.
@@ -68,7 +67,8 @@ impl Resolved {
                     "one of the steps is for the machine it runs on only; leave out its host",
                 ));
             }
-            if step.host.is_some() && step.action.carries_secret() {
+            let sent = step.host.as_ref().and_then(|_| step.action.sent());
+            if sent.is_some_and(|value| rules::holds_secret(host, &value)) {
                 return Err(Box::new(rules::secret_for_another_machine()));
             }
             names.push(name_of(host, step)?);
@@ -78,7 +78,7 @@ impl Resolved {
             machines,
             risks,
             names,
-            full_access: caller.is_some_and(|caller| full_access_mode_now(host, &caller.thread_id)),
+            full_access: caller.is_some_and(|caller| rules::full_access_now(host, caller)),
         })
     }
 
@@ -113,6 +113,15 @@ impl Resolved {
         here.into_iter()
             .chain(self.machines.values().map(Some))
             .collect()
+    }
+
+    /// Refuses a plan that no longer runs without a person because the thread left full access.
+    pub fn check_mode(&self, host: &Host, caller: &Caller) -> Result<(), Refused> {
+        let is_above = self.plan.highest_risk() > ControlRiskClass::R0Routine;
+        if is_above && !rules::full_access_now(host, caller) {
+            return Err(Box::new(crate::grants::mode_changed()));
+        }
+        Ok(())
     }
 
     pub fn check_hash(&self, expected: Option<&str>) -> Result<(), Refused> {

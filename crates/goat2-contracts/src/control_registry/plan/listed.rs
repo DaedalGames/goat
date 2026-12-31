@@ -148,19 +148,26 @@ pub fn carries_secret(value: &Value) -> bool {
 
 /// The value with every secret replaced by a mark. The mark differs for another secret, so the plan hash still tells
 /// them apart, and its key is new at each start, so nobody can test guesses against a saved mark.
-pub(super) fn masked(mut value: Value) -> Value {
+pub fn masked(mut value: Value) -> Value {
     hide(&mut value, false);
     value
 }
 
 fn hide(value: &mut Value, secret: bool) {
-    static KEY: OnceLock<RandomState> = OnceLock::new();
     match value {
-        Value::String(text) if secret && !text.starts_with(MASK) => {
-            let mark = KEY.get_or_init(RandomState::new).hash_one(&*text);
-            *text = format!("{MASK}{mark:016x}]");
+        Value::String(text) if text.contains(MASK) => {}
+        Value::String(text) if secret => *text = mark(text),
+        Value::String(text) => *text = hide_inside(text),
+        Value::Array(items) => {
+            let mut after_flag = false;
+            for item in items {
+                let flag = item.as_str().and_then(|text| text.strip_prefix('-'));
+                let is_flag =
+                    flag.is_some_and(|name| !name.contains(['=', ' ']) && names_secret(name));
+                hide(item, secret || after_flag);
+                after_flag = is_flag;
+            }
         }
-        Value::Array(items) => items.iter_mut().for_each(|item| hide(item, secret)),
         Value::Object(fields) => {
             for (field, value) in fields {
                 hide(value, holds_secret(field));
@@ -168,6 +175,54 @@ fn hide(value: &mut Value, secret: bool) {
         }
         _ => {}
     }
+}
+
+fn mark(text: &str) -> String {
+    static KEY: OnceLock<RandomState> = OnceLock::new();
+    let mark = KEY.get_or_init(RandomState::new).hash_one(text);
+    format!("{MASK}{mark:016x}]")
+}
+
+/// Hides the sign-in and the secret parameters of an address, and the value of a secret name=value or header. The rest
+/// stays, so a person sees which program or server they approve.
+fn hide_inside(text: &str) -> String {
+    let Some((scheme, rest)) = text.split_once("://") else {
+        return hide_pair(text, &['=', ':']);
+    };
+    let (authority, tail) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
+    let authority = match authority.rsplit_once('@') {
+        Some((user, host)) => format!("{}@{host}", mark(user)),
+        None => authority.to_owned(),
+    };
+    let parts = tail.split_inclusive(['?', '&', '#']).map(|part| {
+        let end = part.trim_end_matches(['?', '&', '#']);
+        hide_pair(end, &['=']) + &part[end.len()..]
+    });
+    format!("{scheme}://{authority}{}", parts.collect::<String>())
+}
+
+fn hide_pair(text: &str, separators: &[char]) -> String {
+    let Some(at) = text.find(separators) else {
+        return text.to_owned();
+    };
+    let (name, value) = (&text[..at], &text[at + 1..]);
+    if value.is_empty() || name.contains(' ') || !names_secret(name) {
+        return text.to_owned();
+    }
+    format!("{}{}", &text[..=at], mark(value))
+}
+
+/// Like a field name, with the short names addresses, flags and headers use.
+fn names_secret(name: &str) -> bool {
+    let name = name
+        .trim_start_matches('-')
+        .to_lowercase()
+        .replace('-', "_");
+    holds_secret(&name)
+        || matches!(
+            &*name,
+            "key" | "auth" | "authorization" | "cookie" | "sig" | "signature"
+        )
 }
 
 fn holds_secret(field: &str) -> bool {

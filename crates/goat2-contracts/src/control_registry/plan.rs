@@ -15,7 +15,7 @@ use crate::{ClientFrame, ExpectedAccount, HostSettings, MachineRef};
 
 mod listed;
 use listed::masked;
-pub use listed::{ListedFrame, carries_secret};
+pub use listed::{ListedFrame, carries_secret, masked as mask_secrets};
 
 /// The only plan schema this build reads.
 pub const ACTION_PLAN_SCHEMA: u16 = 1;
@@ -342,7 +342,7 @@ impl ControlAction {
     }
 
     /// The value as it is sent, where one can hold a secret.
-    fn sent(&self) -> Option<Value> {
+    pub fn sent(&self) -> Option<Value> {
         match self {
             Self::UpdateSetting(update) if update.key == "mcpServers" => Some(update.value.clone()),
             Self::InvokeControlFrame {
@@ -355,10 +355,6 @@ impl ControlAction {
     /// Whether it carries a mark that stands for a secret, as a plan that was read back does. It cannot run.
     pub fn is_masked(&self) -> bool {
         self.sent().is_some_and(|value| listed::is_masked(&value))
-    }
-
-    pub fn carries_secret(&self) -> bool {
-        self.sent().is_some_and(|value| carries_secret(&value))
     }
 
     /// What the step changes, so two steps never race for it.

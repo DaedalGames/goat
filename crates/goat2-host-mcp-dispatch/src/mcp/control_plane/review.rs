@@ -149,7 +149,8 @@ pub(super) fn review(host: &Host, resolved: &Resolved, look: &Look) -> ControlPl
         let mut after = step.action.after();
         let mut before = match (&step.action, settings) {
             (ControlAction::UpdateSetting(update), Some(Ok(settings))) => {
-                shown_value(settings, update.key(), Some(&after))
+                let before = shown_value(settings, update.key(), Some(&after));
+                before.map(|before| rules::masked_setting(update.key(), before))
             }
             _ => None,
         };

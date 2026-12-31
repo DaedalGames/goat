@@ -110,7 +110,7 @@ pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 78] = [
     agent(
         "computerUseEnabled",
         "boolean",
-        "Enable computer use automation on this host. Agents may turn it off; only a person turns it on (#4146).",
+        "Enable computer use automation on this host. Outside full access a person approves turning it on (#4146).",
     ),
     agent(
         "newWorktreesStartFromOrigin",
@@ -461,93 +461,6 @@ pub fn is_agent_writable(key: &str) -> bool {
 
 pub fn is_person_only(key: &str) -> bool {
     setting_access(key) == Some(ControlAccess::Person)
-}
-
-pub fn person_only_reason(key: &str) -> &'static str {
-    match key {
-        "defaultExecutionMachine" => {
-            "It decides where the person's new work runs. A person chooses it."
-        }
-        "mcpServers" => "External MCP server configuration is person-only.",
-        "goatBotAlerts" => "Bot notification routing is person-only.",
-        "notifications" => "Cross-surface notification policy is person-only.",
-        "proactiveBot" => {
-            "Proactive bot harvesting, channel opt-ins, and briefing schedules are person-only. The main bot changes them only in its own chat with the person, with bot.proactive_update, where it also picks the channels it reads. Reading never lets it post."
-        }
-        "allowedModelProviders" => "Model provider allowlist policy is person-only.",
-        "driverDefaultAccounts" => {
-            "A person chooses which account a provider uses. An agent changes one with provider.use, which has its own approval."
-        }
-        "providerAccountOrder" => {
-            "A person chooses the order of their accounts. An agent changes it with provider.update, which has its own approval."
-        }
-        "pausedAccounts" => {
-            "A person decides which of their accounts are paused. An agent pauses one with provider.update, which has its own approval."
-        }
-        "automaticAccountSwitching" => {
-            "A person decides whether work may move between their accounts."
-        }
-        "excludeApiKeysFromAutoSwitch" => {
-            "It decides whether work may bill an API key. A person chooses it."
-        }
-        "codexAllowExtraCredits" => "It spends paid credits. A person chooses it.",
-        "runningSessionSwitchPolicy" => "A person decides what happens to running sessions.",
-        "claudeOAuthUsageChecks" => "It uses the person's Claude sign-in. A person allows it.",
-        "artifactStorageLimitGiB" => "This machine's artifact storage limit is person-only.",
-        "projectServerIdleMinutes"
-        | "projectServerMaxPerProject"
-        | "projectServerMaxGlobal"
-        | "projectServerMemoryCapMiB" => {
-            "A person decides how much of this machine project servers may use."
-        }
-        "keepAwakeWhileAgentsWork" | "keepAwakeDisplay" => "Machine sleep policy is person-only.",
-        "hubStandbyReplication" | "hubStandbyMachines" => {
-            "A person decides whether bot data leaves its home machine."
-        }
-        "lanConnections" | "directMode" => "Connections on this network are person-only.",
-        "publicWebhookBaseUrl" => {
-            "A person chooses the public address webhook senders are given for this machine."
-        }
-        "automaticRuntimeUpdates" | "automaticServerUpdates" | "automaticUpdateWindow" => {
-            "Automatic update policy is person-only."
-        }
-        "enableAgentThemeWrites" => "Agent theme write permission is person-only.",
-        "cuaStrictInputGuards" => "A person chooses whether input guards restrict agents.",
-        "enableComputerScreenCapture" => {
-            "A person chooses whether computer use may capture screen pixels."
-        }
-        "finalConfirm" => {
-            "A person chooses whether agents pause for final confirmation before external actions."
-        }
-        "vaultFenceEnabled" => "A person chooses whether agents run behind the Vault fence.",
-        "enforceWorkspaceTransferInFullAccess" => {
-            "A person decides whether Google Workspace data is checked before it reaches an AI account in full access."
-        }
-        "enableAgentBrowserAccess" => "A person chooses whether agents may use the browser.",
-        "blockedBrowserHosts" => "A person chooses which browser hosts agents may not use.",
-        "browserCaptureRedaction" => {
-            "It decides where browser capture redaction runs; a person chooses in Settings."
-        }
-        "showAgentCursor" => "Agent cursor overlay visibility is person-only.",
-        "cursorNameLabel" => "Agent cursor badge display mode is person-only.",
-        "cursorWindowBorder" => "Controlled window border highlight is person-only.",
-        "memoryEnabled" => "Host memory layer toggle is person-only.",
-        "memorySyncEnabled" => "Multi-device memory sync toggle is person-only.",
-        "memoryEpisodicRetention" => "Episodic memory retention policy is person-only.",
-        "memoryDreamEnabled" => "Background memory dreaming toggle is person-only.",
-        "memoryDreamRequireL1Approval" => "Memory dreaming L1 approval policy is person-only.",
-        "memoryDreamModel" => "Memory dreaming model selection is person-only.",
-        "memoryDreamAuthorizedProviders" => {
-            "Authorizing providers to receive memory for LLM dreaming is person-only."
-        }
-        "memorySemanticEnabled" => "Local semantic memory embeddings toggle is person-only.",
-        "providerOrder" => "The order of providers is chosen by a person in Settings > Providers.",
-        "modelFavorites" => "A person stars models in the model picker.",
-        "remoteLiveAccess" => {
-            "A person chooses how far other devices see and control this machine live."
-        }
-        _ => "This setting can only be changed by a person.",
-    }
 }
 
 pub fn redact_unknown_key(key: &str) -> String {

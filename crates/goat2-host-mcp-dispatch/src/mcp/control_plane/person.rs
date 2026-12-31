@@ -280,7 +280,7 @@ async fn take_back(host: &Host, run_id: &str) -> Result<(), Refused> {
         state_revision: look.revision(host, &resolved),
     };
     let (started, offer_id) = approvals.start_clicked(request, description).await?;
-    let mut undo = new_receipt(&resolved, undo_id, receipt.thread_id.clone());
+    let mut undo = new_receipt(host, &resolved, undo_id, receipt.thread_id.clone());
     undo.approval_id = Some(offer_id);
     undo.undo_of = Some(run_id.to_owned());
     let running = approvals.claim(&undo.run_id).ok_or_else(still_running)?;
