@@ -30,17 +30,23 @@ const __extractRows = async (tab, call, given) => {
     maxChars: __extractLimit('maxChars', options.maxChars ?? 20000, 48000),
   };
   const answer = await call('tab_evaluate', { expression: __EXTRACT_PAGE_FN + '(' + __safeStringify(spec) + ')' });
-  const read = answer ? answer.result : undefined;
-  if (read && read.status === 'invalid_selector') throw __locatorProblem('extract got an invalid CSS selector');
-  if (!read || read.status !== 'ok' || !Array.isArray(read.rows) || answer.truncated === true)
+  const [status, more, total, read] = answer && Array.isArray(answer.result) ? answer.result : [];
+  if (status === 'invalid_selector') throw __locatorProblem('extract got an invalid CSS selector');
+  const whole = status === 'ok' && answer.truncated !== true && Array.isArray(read) &&
+    read.every((row) => Array.isArray(row) && Array.isArray(row[0]) && Array.isArray(row[1]) && typeof row[2] === 'string');
+  if (!whole)
     throw new ScreenError('unknown_outcome', 'extract got no whole answer from the page. It only reads, so try again with fewer rows.', false);
   let withheld = 0;
-  const rows = read.rows.map((row) => Object.fromEntries(fields.map(({ name, get }, index) => {
-    const value = row.values[index];
-    // Text that is not in the masked text of its row is hidden on the page or part of a secret.
-    if (value !== false && (value === null || get !== 'text' || row.text.includes(value))) return [name, value];
+  const rows = read.map(([pieces, values, marks]) => Object.fromEntries(fields.map(({ name, get }, index) => {
+    const value = values[index];
+    if (value === null || value === '' || (get !== 'text' && value !== false)) return [name, value];
+    const mark = marks.charCodeAt(index);
+    const cut = mark < 97;
+    // Every piece that had the text must still have it after masking. In one it may stand without the word that shows a secret.
+    const had = mark - (cut ? 65 : 97);
+    if (value !== false && had > 0 && pieces.filter((piece) => piece.includes(value)).length >= had) return [name, cut ? value + '…' : value];
     withheld += 1;
     return [name, null];
   })));
-  return { rows, total: read.total, truncated: read.total > rows.length, ...(withheld > 0 ? { withheld } : {}) };
+  return { rows, total: typeof total === 'number' ? total : null, truncated: more !== false, ...(withheld > 0 ? { withheld } : {}) };
 };

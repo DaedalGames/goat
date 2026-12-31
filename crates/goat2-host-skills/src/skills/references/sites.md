@@ -58,9 +58,13 @@ Runtime patterns for driving web pages and web apps through GOAT's browser in `g
   `get` is `text` (default), `href` (web links only) or `label` (`aria-label`, `alt` or `title`). A field without a selector
   reads the row itself, and without `fields` you get the `text` and first `href` of each row. A field that is not there is `null`.
 - The answer is `{ rows, total, truncated }`. It holds whole rows only, up to `maxRows` (default 50, at most 200), `maxChars`
-  (default 20000, at most 48000) and about 48 KB. With `truncated: true` take fewer fields or a narrower `rows` selector.
-- `withheld` counts texts that came back as `null` because they are hidden on the page, typed by a person or part of a masked secret.
+  (default 20000, at most 48000) and about 48 KB with the text around the fields. With `truncated: true` use a narrower `rows` selector.
+  `total` counts the matching rows that are shown. A text over 1000 characters is cut and ends with `…`. Use `tab.read()` for long texts.
+- `withheld` counts values that came back as `null` because they are hidden, in an editor, next to a masked secret or part of one, or
+  because a link or label is too long. A masked value can also come back as `[REDACTED]`. The value of an input is never read.
 - It reads the page's own document as it is now. It does not wait, scroll, or look into frames and shadow roots.
+- It runs a read-only script in the page. GOAT refuses to fill a secret there until the page loads a new document, so fill first.
+  After a secret fill, `extract` is refused in the same way.
 
 ## File uploads
 

@@ -370,14 +370,14 @@ fn extract_keeps_only_what_the_masked_row_still_shows() {
         &mut p,
         "extract",
         r##"[
-      ["tab_evaluate", {}, {"v":{"result":{"status":"ok","total":3,"rows":[
-        {"text":"Bearer [redacted]","values":["Bearer","opaqueTokenValue12345678","https://a.example/x",null]},
-        {"text":"Name Ada","values":["Name",false,null,null]}]}}}],
-      ["tab_evaluate", {}, {"v":{"truncated":true,"result":{"status":"ok","total":1,"rows":[]}}}]
+      ["tab_evaluate", {}, {"v":{"result":["ok",true,"[redacted]",[
+        [["see opaqueTokenValue12345678","Bearer [redacted]"],["Bearer","opaqueTokenValue12345678","https://a.example/x",null],"bcaa"],
+        [["Name Ada"],["Name",false,null,null],"Baaa"]]]}}],
+      ["tab_evaluate", {}, {"v":{"truncated":true,"result":["ok",false,0,[]]}}]
     ]"##,
     );
-    let expected = json!({"refused": vec!["invalid_argument"; 6], "cut": "unknown_outcome", "read": {"total":3,"truncated":true,"withheld":2,"rows":[
-        {"kind":"Bearer","key":null,"link":"https://a.example/x","none":null},{"kind":"Name","key":null,"link":null,"none":null}]}});
+    let expected = json!({"refused": vec!["invalid_argument"; 6], "cut": "unknown_outcome", "read": {"total":null,"truncated":true,"withheld":2,"rows":[
+        {"kind":"Bearer","key":null,"link":"https://a.example/x","none":null},{"kind":"Name…","key":null,"link":null,"none":null}]}});
     assert_eq!(p.next_work()["value"], expected);
 }
 

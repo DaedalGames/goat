@@ -125,8 +125,12 @@ Reading rows (eighth pull request):
   sends the whole text of each row too. The host masks it, and the cell drops every text that is no longer in it. The agent gets `null`
   and a count.
 - Hidden text and text in editors is dropped the same way. A first version dropped the whole row when one cell could be edited.
-- Desktop refuses an answer over 64,000 bytes. A page in Korean reaches that with a third of the letters, so the script counts bytes
-  and stops at a whole row.
+- Desktop refuses an answer over 64,000 bytes and cuts a text over 4096 characters. The script counts bytes and stops at a whole row,
+  because a page in Korean reaches the limit with a third of the letters. The text of a long row goes out in pieces that overlap, and a
+  value must still be in every piece that had it. In a single piece a token can stand without the word that shows what it is.
+- A review found that one long comment failed the whole call on Desktop, and that Desktop had masked the names in the answer after a row
+  such as `password=`. The answer is now a list without names.
+- Desktop masks neighbouring texts together. A harmless row beside `password=` is withheld too.
 - Links and labels are masked alone, as in any evaluate call. Frames and shadow roots are not read.
 
 ## Verification Proofs
