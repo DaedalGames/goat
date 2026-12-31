@@ -49,7 +49,7 @@ Every manifest permission, background service worker module, popup control, and 
 - **Sensitive field redaction & blind fill:** Password inputs and payment fields are masked before observation/screenshot capture, and secret injection runs in an isolated world without echoing plaintext back into extension logs or snapshots.
 - **Data retention:** No browsing history or page contents are persisted by the extension. Ephemeral session tracking in `chrome.storage.session` is cleared automatically when the browser session closes.
 - **CWS Privacy Practices certification:**
-  - Collects user data: **to be decided before submission.** The answer was No while everything stayed on one computer. Remote use sends encrypted data through relays, which the store may count as transmitting. (processing happens in the browser and the user's own GOAT; with remote use on, relays carry only end-to-end encrypted data they cannot read).
+  - Collects user data: **to be decided before submission.** Processing happens in the browser and in the user's own GOAT, and without remote use nothing leaves the computer. With remote use on, relays carry end-to-end encrypted data that they cannot read, which the store may still count as transmitting.
   - Sells or transfers user data to third parties: **No**.
   - Uses data for advertising, creditworthiness, or lending: **No**.
 
