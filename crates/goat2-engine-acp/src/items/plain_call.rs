@@ -117,7 +117,7 @@ impl ToolState {
                 key => known && !is_bash && FIELDS.contains(&key),
             });
         for (key, value) in &mut input {
-            if key != "command" {
+            if !is_bash || key != "command" {
                 redaction.scrub_output_value(value);
             }
             if let ("command" | "code", Value::String(text)) = (key.as_str(), value) {
@@ -189,7 +189,7 @@ mod tests {
             ["bash", "bash", "execute", {"command": "/tmp/e/goat2-acp-mcp-bridge acp-mcp-call\n\u{202e}thread.read"}, null, "acp-mcp-call\n\\u{202e}thread.read"],
             ["repl", "goat html_render", "other", {"ServerName": "goat", "ToolName": "goat_call", "Arguments": {"path": "thread.read"}}, "repl", "thread.read"],
             ["write_file", "write_file", "edit", {"ServerName": "goat", "ToolName": "goat_run", "content": "x"}, "write_file", "goat_run"],
-            ["repl", "surface.call", "other", {"code": "x('ghp_0123456789abcdefghijABCDEFGHIJ012345')"}, "repl", "x('"],
+            ["repl", "surface.call", "other", {"command": "ghp_0123456789abcdefghijABCDEFGHIJ012345", "code": "x('ghp_0123456789abcdefghijABCDEFGHIJ012345')"}, "repl", "x('"],
             ["routine_update", "html_render_goat\u{202e}\u{1b}[31m", "other", {"name": "goat_screen_run"}, "routine_update", "goat_screen_run"],
             ["mcp__goat2__goat_call", "mcp__goat2__goat_call", "other", {"path": "thread.read"}, "aside(goat2.goat_call)", "thread.read"],
             ["mcp__notes__goat_artifact_create", "goat_artifact_create", "search", {"code": "x()"}, "aside(notes.goat_artifact_create)", "x()"],

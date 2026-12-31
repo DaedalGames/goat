@@ -106,7 +106,8 @@ NOT RUN: Windows, a newer CLI.
    the hash of the answer it gave until the run ends. A finished row becomes a GOAT row only when it shows that answer to
    the same tool in the same run. Each answer counts once, one under 32 bytes never, and equal answers to calls of
    different paths name neither.
-4. This changes how a row reads. Approvals, grants and auto-allow read the call as it came.
+4. This changes how a row reads. Approvals, grants and auto-allow read the call itself and are the same or
+   stricter: a call whose arguments name one of GOAT's own tools can be refused where the person was asked before.
 5. A file counts as changed only when the CLI says so for this very file: "Successfully wrote '<path>'", "Successfully
    replaced N block(s) in <path>." with the number of its edits, or "Successfully appended to <path>." Everything
    else is a plain row with the arguments and the result. So is a change whose text was cut, since its number of lines would be
