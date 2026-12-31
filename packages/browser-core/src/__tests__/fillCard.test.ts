@@ -21,7 +21,7 @@ type Attributes = Readonly<Record<string, string>>;
 const each = (attribute: string, ...values: string[]): Attributes[] => values.map((value) => ({ [attribute]: value }));
 
 /** Runs the shipped script over a form that holds one text input per entry and answers what each input holds then. */
-function fillForm(fields: readonly Attributes[], card: object = CARD): { values: string[]; filledFields: string[] } {
+function fillForm(fields: readonly Attributes[], card: object = CARD, named = false): { values: string[]; filledFields: string[] } {
   class HTMLInputElement {
     readonly tagName = "INPUT";
     readonly isConnected = true;
@@ -32,6 +32,7 @@ function fillForm(fields: readonly Attributes[], card: object = CARD): { values:
     readonly attributes: Attributes;
     constructor(attributes: Attributes) {
       this.attributes = attributes;
+      this.typed = attributes["value"] ?? "";
     }
     get value() { return this.typed; }
     set value(next: string) { this.typed = next; }
@@ -51,8 +52,8 @@ function fillForm(fields: readonly Attributes[], card: object = CARD): { values:
     activeElement: inputs[0],
     defaultView: { origin: ORIGIN, location: { origin: ORIGIN }, HTMLInputElement, Event: class {} },
   };
-  const run = new Function("document", `return ${SCRIPT}`)(page) as (args: unknown) => { filledFields: string[] };
-  const { filledFields } = run(card);
+  const run = new Function("document", `return ${SCRIPT}`)(page) as (args: unknown, target?: unknown) => { filledFields: string[] };
+  const { filledFields } = run(card, named ? inputs[0] : undefined);
   return { values: inputs.map((input) => input.value), filledFields };
 }
 
@@ -60,9 +61,16 @@ const number = (attributes: Attributes) => fillForm([attributes]).values[0] === 
 const code = (attributes: Attributes) => fillForm([attributes]).values[0] === CARD.cvc;
 
 describe("fill_fields.js: payment card number and security code", () => {
+  it("puts what gateways left over only into a field that asks for it, also when another field is named", () => {
+    const left = { kind: "card", origin: ORIGIN, name: CARD.name };
+    expect(fillForm([{ name: "email" }], { ...left, rest: true }, true).values).toEqual([""]);
+    expect(fillForm([{ name: "email" }, { name: "cardholder" }], { ...left, rest: true }, true).values).toEqual(["", CARD.name]);
+    expect(fillForm([{ name: "holder" }], left, true).values).toEqual([CARD.name]);
+  });
+
   it("names the parts a gateway's frame asks for without typing, and never a gift card's", () => {
     const probe = { kind: "card", origin: ORIGIN, probe: true, number: "", expiryMonth: "", expiryYear: "", cvc: "", name: "" };
-    expect(fillForm([{ name: "cardnumber" }], probe)).toEqual({ values: [""], filledFields: ["number"] });
+    expect(fillForm([{ name: "cardnumber", value: "4" }], probe)).toEqual({ values: ["4"], filledFields: ["number"] });
     expect(fillForm([{ autocomplete: "cc-csc" }], probe).filledFields).toEqual(["cvc"]);
     expect(fillForm([{ name: "exp-date", autocomplete: "cc-exp" }], probe).filledFields).toEqual(["expMonth", "expYear"]);
     expect(fillForm([{ name: "giftCardNumber" }, { name: "email" }], probe).filledFields).toEqual([]);

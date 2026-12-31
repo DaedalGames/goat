@@ -30,6 +30,28 @@ pub(super) fn is_card_gateway(url: &str, blocked_hosts: &[String]) -> bool {
         && !goat2_contracts::blocked_browser_hosts::url_is_blocked(url, blocked_hosts)
 }
 
+/// Where the page shows an <iframe> (this), in page coordinates, or null when a person cannot see it: hidden, tiny, off
+/// the page or cut away by a collapsed panel. Same-origin frames around it are followed outwards.
+const FRAME_SHOWN_FN: &str = r#"function () {
+  var x = 0, y = 0;
+  for (var at = this, hops = 0; hops < 8; hops += 1) {
+    var win = at.isConnected && at.ownerDocument.defaultView;
+    if (!win || !at.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return null;
+    var r = at.getBoundingClientRect();
+    var box = { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+    for (var up = at.parentElement; up && up !== at.ownerDocument.body; up = up.parentElement) {
+      var style = win.getComputedStyle(up), b = up.getBoundingClientRect();
+      if (/hidden|clip/.test(style.overflowX)) { box.left = Math.max(box.left, b.left); box.right = Math.min(box.right, b.right); }
+      if (/hidden|clip/.test(style.overflowY)) { box.top = Math.max(box.top, b.top); box.bottom = Math.min(box.bottom, b.bottom); }
+    }
+    if (box.right - box.left < 10 || box.bottom - box.top < 10 || box.right + win.scrollX <= 0 || box.bottom + win.scrollY <= 0) return null;
+    x += r.left + win.scrollX; y += r.top + win.scrollY;
+    at = win.frameElement;
+    if (!at) return { x: x, y: y };
+  }
+  return null;
+}"#;
+
 /// One payment gateway frame a card fill may use.
 pub(crate) struct CardGateway {
     pub(crate) on: TabHandle,
@@ -38,8 +60,8 @@ pub(crate) struct CardGateway {
     pub(crate) depth: usize,
 }
 
-/// The payment gateway frames of the page, and whether one was left out because a document around it is not of
-/// the card's own https origin.
+/// The payment gateway frames the page shows, from top to bottom, and whether one was left out because a document
+/// around it is not of the card's own https origin.
 pub(crate) async fn card_gateways(
     handle: &TabHandle,
     card_origin: &str,
@@ -48,12 +70,10 @@ pub(crate) async fn card_gateways(
         return (Vec::new(), false);
     };
     let blocked_hosts = (handle.browser.policy)().blocked_hosts;
-    let mut ids: Vec<_> = map.nodes.keys().filter(|id| **id != map.main).collect();
-    ids.sort_unstable();
-    let (mut gateways, mut left_out) = (Vec::new(), false);
-    for id in ids {
-        let node = &map.nodes[id];
-        if !is_card_gateway(&node.url, &blocked_hosts)
+    let (mut shown, mut left_out) = (Vec::new(), false);
+    for (id, node) in &map.nodes {
+        if *id == map.main
+            || !is_card_gateway(&node.url, &blocked_hosts)
             || !is_card_gateway(&node.origin, &blocked_hosts)
         {
             continue;
@@ -64,27 +84,35 @@ pub(crate) async fn card_gateways(
         .take(MAX_FRAME_DEPTH + 1)
         .collect();
         let own = |id: &&String| map.nodes.get(*id).is_some_and(|n| n.origin == card_origin);
-        let session = map.sessions.get(id);
-        match session {
-            Some(session_id)
-                if card_origin.starts_with("https://")
-                    && around.last() == Some(&&map.main)
-                    && around.iter().all(own)
-                    && gateways.len() < MAX_FRAMES =>
-            {
-                gateways.push(CardGateway {
-                    on: handle.scoped(FrameScope {
-                        frame_id: id.clone(),
-                        session_id: session_id.clone(),
-                        loader_id: node.loader.clone(),
-                        card_gateway: true,
-                    }),
-                    origin: node.origin.clone(),
-                    depth: around.len(),
-                });
-            }
-            _ => left_out = true,
+        if !card_origin.starts_with("https://")
+            || around.last() != Some(&&map.main)
+            || !around.iter().all(own)
+        {
+            left_out = true;
+            continue;
         }
+        let Some(session_id) = map.sessions.get(id).filter(|_| shown.len() < MAX_FRAMES) else {
+            continue;
+        };
+        let Some(place) = measure(handle, id, FRAME_SHOWN_FN).await else {
+            continue;
+        };
+        let at = |key: &str| place[key].as_f64().unwrap_or_default();
+        let gateway = CardGateway {
+            on: handle.scoped(FrameScope {
+                frame_id: id.clone(),
+                session_id: session_id.clone(),
+                loader_id: node.loader.clone(),
+                card_gateway: true,
+            }),
+            origin: node.origin.clone(),
+            depth: around.len(),
+        };
+        shown.push(((at("y"), at("x")), gateway));
     }
-    (gateways, left_out)
+    shown.sort_by(|(a, _), (b, _)| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    (
+        shown.into_iter().map(|(_, gateway)| gateway).collect(),
+        left_out,
+    )
 }

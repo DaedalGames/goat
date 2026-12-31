@@ -700,7 +700,10 @@ pub(crate) async fn run(handle: &TabHandle, op: &str, request: &Map<String, Valu
         }
     }
     let (gateway_fills, gateway_left_out) = if op == "fill_card" && !is_child_frame {
-        gateways::take_parts(handle, &mut values).await
+        match gateways::take_parts(handle, &mut values).await {
+            Ok(taken) => taken,
+            Err(refusal) => return attach_refusal_diagnostics(refusal, None, &diag.build()),
+        }
     } else {
         (Vec::new(), false)
     };
@@ -799,7 +802,8 @@ pub(crate) async fn run(handle: &TabHandle, op: &str, request: &Map<String, Valu
             }
         }
         answer = gateways::joined(&answers);
-    } else if gateway_left_out && answer["delivery"] == "none" {
+    }
+    if gateway_left_out && answer["delivery"] == "none" {
         lift_fence();
         let rejection = SubmissionRejectionReason::ChildFrameOrigin;
         diag.record_rejection(SubmissionPhase::Submitting, rejection, None);

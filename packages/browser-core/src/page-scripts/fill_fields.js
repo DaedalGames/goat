@@ -5,7 +5,7 @@
   // args.id is a walker id. A host that resolved the element itself passes it as target. Without either, the focused
   // field is meant. A username, password or card part that is not given is left alone. With args.probe a card fill types
   // nothing and names the parts it would fill, so a payment gateway's frame is sent only those. args.seen leaves out fields
-  // nobody can see.
+  // nobody can see. args.rest: other parts went elsewhere, so what is left goes only into a field that asks for it.
   var reg = globalThis.__goat2_isolated_reg__;
   function lookup(id) {
     var ref = reg && reg.idToEl instanceof Map ? reg.idToEl.get(id) : null;
@@ -224,7 +224,7 @@
     var free = controls.filter(function (el) { return used.indexOf(el) === -1 && !(refuses && refuses(el)); });
     var hasToken = function (el) { return attr(el, "autocomplete").trim().split(/\s+/).indexOf(token) !== -1; };
     var reads = function (el) { return pattern.test([attr(el, "autocomplete"), el.name, el.id, el.placeholder, el.getAttribute("aria-label")].join(" ").toLowerCase()); };
-    var own = hasTarget && free.indexOf(named) !== -1 && (hasToken(named) || reads(named) || (wanted === 1 && !refuses));
+    var own = hasTarget && free.indexOf(named) !== -1 && (hasToken(named) || reads(named) || (wanted === 1 && !refuses && !args.rest));
     var found = own ? named : free.find(hasToken) || free.find(reads) || null;
     if (found) used.push(found);
     return found;

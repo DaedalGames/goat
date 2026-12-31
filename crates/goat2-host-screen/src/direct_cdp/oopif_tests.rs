@@ -529,4 +529,15 @@ fn only_listed_gateways_over_https_take_a_card_and_never_one_the_person_blocked(
         assert_eq!(gateways::is_card_gateway(url, &blocked), open, "{url}");
     }
     assert!(gateways::is_card_gateway("https://squareup.com/", &[]));
+    // Every listed gateway is hidden from agents by its host alone, whatever its address says.
+    let listed =
+        include_str!("../../../../packages/browser-core/src/page-scripts/card_gateways.json");
+    let hosts: Vec<String> = serde_json::from_str(listed).unwrap();
+    assert_eq!(hosts.len(), 13);
+    for host in hosts {
+        assert!(
+            is_fenced_frame_url(&format!("https://{host}/x"), &[]),
+            "{host}"
+        );
+    }
 }

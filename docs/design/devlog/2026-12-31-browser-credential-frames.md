@@ -25,11 +25,13 @@ Base: c848569e7cc9d16137daf725c993d64546892985.
 - The fill arguments, the fill memory, the secrets seen on a tab and the redactor's forms are cleared when dropped.
 
 - Cards have their own rule for payment gateways. A card stays bound to the page it was saved for. The fill finds the
-  frames of 13 listed gateways itself (page-scripts/card_gateways.json, https on the usual port only) and keeps them hidden
-  from the agent. It asks each frame, without any value, which parts it shows a field for, and sends it only those parts.
-  Every document around the frame must have the card's own https origin. A gateway the person blocked stays closed.
-- If the page and its gateways take nothing and a gateway frame was left out for its surroundings, the answer is
-  top_origin_mismatch.
+  frames of 13 listed gateways itself (page-scripts/card_gateways.json, https on the usual port only). It asks each frame a
+  person can see on the page, without any value, which parts it shows a field for, and sends it only those parts.
+- Every document around the frame must have the card's own https origin. A gateway the person blocked stays closed. If
+  nothing was filled and a gateway frame was left out for its surroundings, the answer is top_origin_mismatch.
+- All parts go to one gateway. If two gateways both show a number field, nothing is typed and the person decides.
+- Five of the listed hosts were visible to agents. They are now on the shared list of hidden frames, so observations leave
+  them out on both engines.
 
 ## Limits
 
@@ -46,6 +48,9 @@ Base: c848569e7cc9d16137daf725c993d64546892985.
 
 - a_frame_that_goes_away_as_it_is_filled_leaves_the_page_fenced fails with the old "Cannot find context" rule and passes
   now. It runs in real Chrome over https pages.
-- Two independent reviews of the change found no P0 or P1. Their smaller findings are fixed or listed above.
+- Independent reviews of the sign-in rule found no P0 or P1. The first review of the gateway frames found five hosts that
+  were not hidden. Those are fixed, with a test over the whole list.
+- a_gateway_frame_gets_only_the_parts_it_shows_and_only_on_the_cards_own_page runs in real Chrome over https pages. It fails
+  when the check for hidden fields, for hidden frames or for a second gateway is taken out.
 - NOT RUN: the whole workspace Rust build and tests, because the machine lacks the OpenSSL headers.
 - The pull request lists every command and result.

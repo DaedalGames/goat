@@ -107,7 +107,11 @@ fn login(tab: &Value, origin: &str) -> Value {
     json!({"op": "fill_login", "tabRef": tab, "origin": origin, "username": USER, "password": PASSWORD})
 }
 
-async fn evaluate(port: &DirectCdpTabPort, tab: &Value, expression: &str) -> Result<Value, String> {
+pub(super) async fn evaluate(
+    port: &DirectCdpTabPort,
+    tab: &Value,
+    expression: &str,
+) -> Result<Value, String> {
     let sent = json!({"op": "evaluate", "tabRef": tab, "expression": expression});
     match send(port, sent).await {
         ScreenTabOutcome::Ok { value, .. } => Ok(value.unwrap().as_value()["result"].clone()),
@@ -135,6 +139,19 @@ pub(super) async fn assert_fenced(port: &DirectCdpTabPort, tab: &Value) {
     assert_eq!(answer, Err("redaction_refused".to_owned()));
 }
 
+/// A tab on this page of a site of its own.
+async fn opened(port: &DirectCdpTabPort, path: &str) -> (Server, String, Value) {
+    let (server, _, _) = site(None).await;
+    let address = server.url(path);
+    let tab = open(port, &address).await;
+    (server, address, tab)
+}
+
+fn secret(tab: &Value, address: &str, selector: &str) -> Value {
+    json!({"op": "fill_secret", "tabRef": tab, "origin": origin(address), "kind": "secret", "value": PASSWORD,
+        "target": {"kind": "selector", "selector": selector}})
+}
+
 async fn go(port: &DirectCdpTabPort, tab: &Value, address: &str) {
     let request = json!({"op": "navigate", "tabRef": tab, "url": address});
     ok_parts(send(port, request).await);
@@ -160,7 +177,7 @@ async fn element(port: &DirectCdpTabPort, tab: &Value, pick: impl Fn(&Value) -> 
     json!({"kind": "ref", "elementRef": {"frameId": found["frameId"], "backendNodeId": found["backendNodeId"]}})
 }
 
-fn in_child_frame(e: &Value) -> bool {
+pub(super) fn in_child_frame(e: &Value) -> bool {
     e["frameId"]
         .as_str()
         .is_some_and(|f| f.starts_with("child-"))
@@ -169,9 +186,7 @@ fn in_child_frame(e: &Value) -> bool {
 #[tokio::test]
 async fn a_login_fill_is_noticed_by_the_page_and_never_readable_by_the_agent() {
     let Some(port) = port_or_skip() else { return };
-    let (server, _other, _) = site(None).await;
-    let address = server.url("/login");
-    let tab = open(&port, &address).await;
+    let (server, address, tab) = opened(&port, "/login").await;
     let typed = filled(&port, login(&tab, &origin(&address))).await;
     assert_eq!(typed, json!(["complete", ["username", "password"]]));
     assert_eq!(
@@ -222,16 +237,13 @@ async fn a_login_fill_is_noticed_by_the_page_and_never_readable_by_the_agent() {
 #[tokio::test]
 async fn a_username_step_leaves_the_page_readable_and_the_password_step_fences_it() {
     let Some(port) = port_or_skip() else { return };
-    let (server, _other, _) = site(None).await;
-    let address = server.url("/steps");
-    let tab = open(&port, &address).await;
+    let (server, address, tab) = opened(&port, "/steps").await;
     let typed = filled(&port, login(&tab, &origin(&address))).await;
     assert_eq!(typed, json!(["partial", ["username"]]));
     assert_eq!(typed_until(&server, 1).await, ["user=jun%40example.test"]);
     // The next page is the password step; scripts on the first one would close it for the fill.
     ok_parts(send(&port, json!({"op": "screenshot", "tabRef": tab})).await);
-    let password = json!({"op": "fill_secret", "tabRef": tab, "origin": origin(&address), "kind": "secret", "value": PASSWORD,
-        "target": {"kind": "selector", "selector": "input[type=\"password\"]"}});
+    let password = secret(&tab, &address, "input[type=\"password\"]");
     assert_eq!(filled(&port, password).await, json!(["complete", null]));
     assert_eq!(typed_until(&server, 2).await[1], format!("pass={PASSWORD}"));
     assert_fenced(&port, &tab).await;
@@ -260,11 +272,8 @@ async fn a_password_field_nobody_can_see_is_left_to_a_later_step() {
 #[tokio::test]
 async fn selecting_a_tab_by_address_tells_nothing_about_a_filled_secret_in_it() {
     let Some(port) = port_or_skip() else { return };
-    let (server, _other, _) = site(None).await;
-    let address = server.url("/address");
-    let tab = open(&port, &address).await;
-    let fill = json!({"op": "fill_secret", "tabRef": tab, "origin": origin(&address), "kind": "secret", "value": PASSWORD,
-        "target": {"kind": "selector", "selector": "#pass"}});
+    let (server, address, tab) = opened(&port, "/address").await;
+    let fill = secret(&tab, &address, "#pass");
     ok_parts(send(&port, fill).await);
     // What the agent is shown still finds the tab.
     for known in ["/address?ticket=", "&step=2", "127.0.0.1"] {
@@ -289,10 +298,8 @@ async fn selecting_a_tab_by_address_tells_nothing_about_a_filled_secret_in_it() 
 #[tokio::test]
 async fn a_card_and_a_code_go_only_into_fields_made_for_them() {
     let Some(port) = port_or_skip() else { return };
-    let (server, _other, _) = site(None).await;
-    let address = server.url("/card");
+    let (server, address, tab) = opened(&port, "/card").await;
     let at = origin(&address);
-    let tab = open(&port, &address).await;
     let card = json!({"op": "fill_card", "tabRef": tab, "origin": at, "number": "4111111111111111", "expiryMonth": "7",
         "expiryYear": "2031", "cvc": "839", "name": "Jun Kim"});
     let all = json!(["complete", ["number", "expMonth", "expYear", "cvc", "name"]]);
@@ -501,11 +508,8 @@ async fn route(
 #[tokio::test]
 async fn after_a_fill_no_route_or_download_wait_can_test_the_address_for_the_secret() {
     let Some(port) = port_or_skip() else { return };
-    let (server, _other, _) = site(None).await;
-    let address = server.url("/address");
-    let tab = open(&port, &address).await;
-    let fill = json!({"op": "fill_secret", "tabRef": tab, "origin": origin(&address), "kind": "secret", "value": PASSWORD,
-        "target": {"kind": "selector", "selector": "#pass"}});
+    let (_server, address, tab) = opened(&port, "/address").await;
+    let fill = secret(&tab, &address, "#pass");
     ok_parts(send(&port, fill).await);
     let marker = json!({"kind": "fulfill", "status": 200, "body": "marker"});
     for action in [marker, json!({"kind": "abort"})] {
@@ -522,7 +526,9 @@ async fn no_fill_goes_to_a_page_the_agents_routes_could_answer() {
     let Some(port) = port_or_skip() else { return };
     let (server, _other, _) = site(None).await;
     let address = server.url("/login");
-    let fill = |tab: &Value| send(&port, login(tab, &origin(&address)));
+    let at = origin(&address);
+    let all = json!(["complete", ["username", "password"]]);
+    let fill = |tab: &Value| send(&port, login(tab, &at));
     let unroute = |tab: &Value| send(&port, json!({"op": "unroute", "tabRef": tab}));
 
     // A route that was refused leaves nothing behind.
@@ -531,8 +537,7 @@ async fn no_fill_goes_to_a_page_the_agents_routes_could_answer() {
     let host = "https://accounts.google.com/*";
     let reason = route(&port, &refused, host, content).await;
     assert_eq!(reason.as_deref(), Some("blocked_host"));
-    let (_, value) = ok_parts(fill(&refused).await);
-    assert_eq!(value.unwrap()["delivery"], "complete");
+    assert_eq!(filled(&port, login(&refused, &at)).await, all);
     ok_parts(send(&port, json!({"op": "close", "tabRef": refused})).await);
 
     // A route waiting for a request that names the secret: only while it is there.
@@ -552,8 +557,7 @@ async fn no_fill_goes_to_a_page_the_agents_routes_could_answer() {
     // That page could also reach the first one, until it is gone.
     assert_eq!(refusal(fill(&first).await), "redaction_refused");
     go(&port, &second, "about:blank").await;
-    let (_, value) = ok_parts(fill(&first).await);
-    assert_eq!(value.unwrap()["delivery"], "complete");
+    assert_eq!(filled(&port, login(&first, &at)).await, all);
     port.shutdown().await;
 }
 
@@ -562,8 +566,7 @@ async fn direct_cdp_revocation_blocks_screenshot_state_handoff_requires_trusted_
  {
     let Some(port) = port_or_skip() else { return };
     let (server, _other, _) = site(None).await;
-    let address = server.url("/fields");
-    let page_origin = origin(&address);
+    let (address, page_origin) = (server.url("/fields"), server.url(""));
     let thread_key = thread();
     let thread_str = thread_key.as_str();
 
@@ -578,9 +581,7 @@ async fn direct_cdp_revocation_blocks_screenshot_state_handoff_requires_trusted_
         ("#note", LocatorError::FieldTypeMismatch),
         ("#off", LocatorError::FieldNotEditable),
     ] {
-        let fill = json!({"op": "fill_secret", "tabRef": tab, "origin": page_origin, "kind": "secret", "value": PASSWORD,
-            "target": {"kind": "selector", "selector": selector}});
-        assert_refused(&port, fill, "field_mismatch").await;
+        assert_refused(&port, secret(&tab, &address, selector), "field_mismatch").await;
         let (error, diagnostics) = port
             .take_last_fill_diagnostics(thread_str, tab_ref.tab_id.as_str())
             .unwrap();
@@ -596,9 +597,8 @@ async fn direct_cdp_revocation_blocks_screenshot_state_handoff_requires_trusted_
         TabSend::Answered(outcome) => outcome,
         other => panic!("not answered: {other:?}"),
     };
-    let forged = export("forged-consent").await;
-    assert_eq!(refusal(forged), "state_handoff_consent_required");
-
+    let forged = refusal(export("forged-consent").await);
+    assert_eq!(forged, "state_handoff_consent_required");
     let now_ms = chrono::Utc::now().timestamp_millis();
     let consent = super::state_handoff::StateHandoffConsent {
         consent_id: "host-approved-exp-1".into(),
@@ -617,8 +617,7 @@ async fn direct_cdp_revocation_blocks_screenshot_state_handoff_requires_trusted_
 
     // Live origin revocation immediately blocks `screenshot` without restarting Chrome.
     assert_eq!(port.revoke_origin(thread_str, &page_origin), Ok(true));
-    let shot_after_revoke = send(&port, json!({"op": "screenshot", "tabRef": tab})).await;
-    assert_eq!(refusal(shot_after_revoke), "origin_grant_revoked");
-
+    let shot = json!({"op": "screenshot", "tabRef": tab});
+    assert_refused(&port, shot, "origin_grant_revoked").await;
     port.shutdown().await;
 }
