@@ -127,13 +127,6 @@ interface StepState {
 const failStep = (state: StepState, reason: string): ScreenTabOutcome =>
   state.effectStarted ? { kind: "unknown", reason: "lost_channel" } : refused(reason);
 
-async function settleScroll(port: AutomationPort & { settleFrame?(ref: AgentTabRef, frameId?: string): Promise<void> }, tab: AgentTabRef, node: FieldNode, state: StepState) {
-  const remaining = state.deadline - state.now();
-  if (remaining <= 0) return;
-  if (port.settleFrame) await raceWithTimeout(port.settleFrame(tab, node.frameId), Math.min(100, remaining));
-  else await new Promise((resolve) => setTimeout(resolve, Math.min(16, remaining)));
-}
-
 async function resolveTargetPoint(
   port: AutomationPort,
   lease: CdpLease,
@@ -173,6 +166,13 @@ async function resolveTargetPoint(
   const model = boxRes.result["model"] as Record<string, CdpProjected> | undefined;
   const center = quadCenter(model?.["content"]);
   return center ? { ...center, ...nodeTarget } : failStep(state, "unavailable");
+}
+
+async function settleScroll(port: AutomationPort & { settleFrame?(ref: AgentTabRef, frameId?: string): Promise<void> }, tab: AgentTabRef, node: FieldNode, state: StepState) {
+  const remaining = state.deadline - state.now();
+  if (remaining <= 0) return;
+  if (port.settleFrame) await raceWithTimeout(port.settleFrame(tab, node.frameId), Math.min(100, remaining));
+  else await new Promise((resolve) => setTimeout(resolve, Math.min(16, remaining)));
 }
 
 async function sendEffectStep(
