@@ -37,7 +37,7 @@ pub enum AppValueError {
     NeverShared,
     #[error("This Vault entry asks before each use, and an app uses it with nobody there to ask.")]
     NeedsApproval,
-    #[error("This Vault entry is saved for another site.")]
+    #[error("This Vault entry is saved for a site, and this use is not known to go there.")]
     OtherSite,
     #[error("An app can use a plain secret or an API key, no other kind of Vault entry.")]
     OtherKind,
@@ -126,3 +126,7 @@ impl ManagedSecretsVault {
         Err(AppValueError::Unusable(why))
     }
 }
+
+#[cfg(test)]
+#[path = "for_app_tests.rs"]
+mod tests;

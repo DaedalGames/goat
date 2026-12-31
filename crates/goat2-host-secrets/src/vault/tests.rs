@@ -3,8 +3,6 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use super::items::{ApiKeyPayload, LoginPayload, PaymentCardPayload, VaultItem, VaultPayload};
 use super::*;
 
-mod for_app;
-
 const CANARY_INITIAL: &str = "canary-super-secret-value-9f8e7d6c";
 const CANARY_ROTATED: &str = "canary-rotated-secret-value-1a2b3c4d";
 
