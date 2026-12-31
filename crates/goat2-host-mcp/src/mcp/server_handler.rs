@@ -601,6 +601,7 @@ impl ServerHandler for CircuitGuardedService {
                 None => saved,
             },
         )?;
+        let ran = framing_target.as_ref().map(|(path, _)| path.clone());
         if frame && let (Some((target, _)), Some(call_id)) = (framing_target, call_id) {
             output.structured_content = None;
             for content in &mut output.content {
@@ -613,6 +614,9 @@ impl ServerHandler for CircuitGuardedService {
                     );
                 }
             }
+        }
+        if let Some(path) = ran {
+            aside_turn::note_answer(host, &caller_grant, &req.name, path, &output);
         }
         let taken_out = taken_out.then_some(aside_turn::TAKEN_OUT);
         for note in [note, taken_out].into_iter().flatten() {
