@@ -25,11 +25,10 @@ const HEADER = /^\s*(?:(?:set-)?cookie|authorization|proxy-)/i;
 /** The lengths of the secrets that no letter or digit may follow: card numbers and one kind of key. Both hold digits. */
 const [MIN_CLOSED_SECRET, MAX_CLOSED_SECRET] = [13, 64];
 /** How many edges of lines and boxes are each tried as the one that stands for a space. */
-const MAX_PLACES = 4;
-/** How far a search goes at first. It goes further where it ends inside a secret or a token in parts. */
+const MAX_PLACES = 6;
+/** How far a search goes at first. It goes further where it ends inside a secret, a token in parts or an address. */
 const FIRST_REACH = 256;
-const TOKEN = /eyJ|g2s1\./;
-const NO_TOKEN = /[^\w.+/=-]/;
+const [TOKEN, NO_TOKEN, OPEN_ADDRESS] = [/eyJ|g2s1\.|:\/\//, /[^\w.+/=-]/, /:\/\/[^\s/?#@]*@?$/];
 /** More of one text than a read delivers. */
 const MAX_SEARCHED = 120_000;
 /** The names of plans and tabs in a row are no credentials: "Basic", "Standard", "Premium". */
@@ -52,7 +51,7 @@ class SplitSearch {
   /** How many of the first texts were searched to the end. */
   searched = 0;
   // Bounds the work a page can ask for: what is not searched any more is hidden.
-  private left = 14_000_000;
+  private left = 16_000_000;
   private readonly texts: ReadonlyArray<ObservedElement>;
   private readonly raw: ReadonlyArray<string>;
   /** The texts with the space a read shows. */
@@ -129,7 +128,7 @@ class SplitSearch {
   }
 
   /** Searches from the start of a line, a header or, in the middle of a word, a text. The first one of a line or box goes to
-   * its end. The others go on while a secret that starts early in them does, or a token. */
+   * its end. The others go on while a secret that starts early in them does, or a token or an address. */
   private searchFrom(at: number, isFirst: boolean, inWord: boolean): void {
     const { texts, values } = this, isLine = this.isOpen(at);
     let reach = isFirst ? MAX_SEARCHED : isLine ? FIRST_REACH : FIRST_REACH / 2;
@@ -140,9 +139,9 @@ class SplitSearch {
       for (; to < texts.length && this.goesOn(at, to) && (to <= Math.max(before, at + 1) || size < reach || ((TOKEN.test(tail) || (isLine && places.length === 0)) && size < MAX_SEARCHED)); to++) {
         if (to > at && this.isOpen(to) && places.push(to) === 1) reach = Math.max(reach, size + FIRST_REACH);
         size += values[to]?.length ?? 0;
-        // A page can break the start of a token too.
-        const word = (tail + (values[to] ?? "").trim()).split(NO_TOKEN).at(-1) ?? "";
-        tail = TOKEN.exec(word)?.[0] ?? word.slice(-4);
+        // A page can break the start of a token too. An address shows its password only with what follows it.
+        const seen = tail + (values[to] ?? "").trim();
+        tail = OPEN_ADDRESS.test(seen) ? "://" : (TOKEN.exec(seen.split(NO_TOKEN).at(-1) ?? "")?.[0] ?? seen.slice(-4));
       }
       const isNamed = (place: number): boolean => /\bbasic\s*$/i.test(values[place - 1] ?? "") && [place, place + 1].every((next) => NAME.test(values[next] ?? "Name"));
       const single = places.slice(0, MAX_PLACES).filter((place) => !isNamed(place)).map((place) => (next: number) => (next === place ? " " : this.tight(next)));

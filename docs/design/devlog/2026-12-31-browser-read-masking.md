@@ -25,6 +25,8 @@ The first review of the Desktop reader failed it on three leaks that the direct 
 
 The second review failed it on secrets that a rule recognises only at their end, an address with a password or a quoted value, over more than six lines. The search had a limit of lines. Now each line or box is searched whole once from its start, and the short searches from every later line only try what that one cannot see. This also made them cheap enough for a highlighted code block of 1,000 lines, which was hidden before.
 
+The third review found one more: an address right after a line that ends in a digit is no start of a word for the whole search, and the short search ended before the @ behind a long password. A short search now stays open while an address does. The random test had never made such a page, so a second one puts everyday lines, line numbers and links around wrapped secrets.
+
 A text that is too long is masked further than it is shown, so that masked secrets do not make it shorter, and what stands close to the cut goes.
 
 Chrome needs about 30 seconds to list a code block of 80,000 lines on Desktop, with or without this change.
@@ -54,5 +56,6 @@ Chrome needs about 30 seconds to list a code block of 80,000 lines on Desktop, w
 - A known password with several spaces is not recognised when some of its line breaks stand for a space and others for none.
 - A paragraph of about 4,000 letters that each have an element of their own is hidden and reported as cut.
 - An editable form with a field named like a DOM property can make a page refuse every read.
+- An observation can cut a text that masking makes more than eight times shorter without reporting it as cut.
 - A word like Bearer that is broken over more than three lines is not recognised as the start of a token by the direct engine.
 - The direct engine can show the first part of a web token that stands where a single text of more than 100,000 characters is cut. Desktop drops what stands close to such a cut.
