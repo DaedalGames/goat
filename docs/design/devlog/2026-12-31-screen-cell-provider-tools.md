@@ -92,7 +92,7 @@ Replace and paste (sixth pull request):
 - A temporary test, not kept, ran both against Chrome in plain fields, a field that cuts its text and an editor.
 - After an unknown outcome on a tab the rest of the cell does not run, also after an observation, although the message says
   so. This is as before.
-- The Windows service hands `GOAT2_BROWSER_PACE_MS` on to the host it starts.
+- On Windows, a start as a scheduled task is refused when `GOAT2_BROWSER_PACE_MS` differs from the setting of the account.
 
 ## Verification Proofs
 The pull request lists the commands and results for its final head. Pi 1.12.0 loaded the two files in RPC mode, and refused
