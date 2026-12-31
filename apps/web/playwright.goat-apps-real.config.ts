@@ -6,7 +6,7 @@ import { defineConfig } from "@playwright/test";
 export default defineConfig({
   testDir: "e2e",
   testMatch: "goat-apps.real.spec.ts",
-  outputDir: "e2e/.results-goat-apps-real",
+  outputDir: "e2e/.results/goat-apps-real",
   workers: 1,
   retries: 0,
   timeout: 180_000,

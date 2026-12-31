@@ -6,7 +6,7 @@ import { AppsRig } from "./support/goatAppsHost.ts";
 
 const CANVAS = { id: "goat-canvas", ns: "app.goat_canvas", repoUrl: "https://github.com/goat-si/goat-canvas", commitSha: "505c6253089a5019d3508316af9a3fa717702866" };
 const NOVEL = { id: "goat-novel", ns: "app.goat_novel", repoUrl: "https://github.com/goat-si/goat-novel", commitSha: "7e85fc36be2fea1fd9333cac0dc28fb7e13f7ed7" };
-const SHOTS = join(import.meta.dirname, ".results-goat-apps-real/shots");
+const SHOTS = join(import.meta.dirname, ".results/goat-apps-shots");
 
 const test = base.extend<{ rig: AppsRig }>({
   rig: async ({}, use, info) => {
