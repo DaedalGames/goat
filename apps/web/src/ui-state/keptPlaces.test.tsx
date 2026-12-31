@@ -210,8 +210,7 @@ it("asks about a key in the task of a handoff before anything starts", async () 
   await click("[data-cloud-handoff-without]");
   expect(starts()).toEqual([]);
   await click('[data-shield-action="redact"]');
-  expect(starts()).toHaveLength(1);
-  expect(starts()[0]).toContain('"use [REDACTED:github-token]"');
+  expect(starts()).toEqual([expect.stringContaining('"use [REDACTED:github-token]"')]);
 });
 
 it("a message to a cloud session", async () => {

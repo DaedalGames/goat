@@ -168,6 +168,5 @@ it.each([["question", "Thread t-one"], ["decision", "Archive policy"]])("asks ab
   expect(bar()).toBeNull();
   await ask();
   await act(async () => document.querySelector<HTMLButtonElement>('[data-shield-action="redact"]')!.click());
-  expect(sent).toHaveLength(1);
-  expect(JSON.stringify(sent)).toContain('"use [REDACTED:github-token]"');
+  expect(sent.map((answer) => JSON.stringify(answer))).toEqual([expect.stringContaining('"use [REDACTED:github-token]"')]);
 });
