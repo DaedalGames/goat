@@ -223,23 +223,24 @@ describe("desktop update rail", () => {
       const { container } = mountWithHost(<ProviderUpdatesAction variant="sidebar" />);
       await flushMicrotasks();
       await act(async () => { container.querySelector<HTMLButtonElement>('[data-fleet-update-trigger="sidebar"]')?.click(); });
-      const button = document.querySelector<HTMLButtonElement>("[data-fleet-update-apply]");
-      expect(button?.textContent).toBe("Restart to update");
+      const button = document.querySelector<HTMLButtonElement>("[data-update-ready-restart]");
+      expect(button?.textContent).toBe("Restart now");
       await act(async () => { button?.click(); });
-      expect(installUpdate).toHaveBeenCalledOnce();
+      expect(installUpdate).not.toHaveBeenCalled();
     } finally { delete window.goat2Desktop; }
   });
-  it("restarts a verified staged update directly from the sidebar", async () => {
+  it("asks before restarting a staged update even when the host is offline", async () => {
     const state = { enabled: true, status: "ready", preStaged: true, currentVersion: "1.0.0", stagedVersion: "1.2.0", pendingRestartReason: null, errorContext: null };
     const installUpdate = vi.fn().mockResolvedValue({ state });
     Object.defineProperty(window, "goat2Desktop", { configurable: true, value: { getUpdateState: async () => state, onUpdateState: () => () => {}, checkForUpdate: vi.fn(), installUpdate } });
     try {
-      const { container } = mountWithHost(<ProviderUpdatesAction variant="sidebar" />);
+      const { container } = mountWithHost(<ProviderUpdatesAction variant="sidebar" />, { open: false });
       await flushMicrotasks();
       const trigger = container.querySelector<HTMLButtonElement>('[data-fleet-update-trigger="sidebar"]');
       expect(trigger?.getAttribute("aria-label")).toBe("Restart to update");
       await act(async () => { trigger?.click(); });
-      expect(installUpdate).toHaveBeenCalledOnce();
+      expect(installUpdate).not.toHaveBeenCalled();
+      expect(document.querySelector("[data-update-ready-restart]")?.textContent).toBe("Restart now");
       expect(document.querySelector('[data-fleet-row="local:desktop"]')).toBeNull();
     } finally { delete window.goat2Desktop; }
   });

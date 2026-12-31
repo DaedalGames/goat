@@ -1,3 +1,4 @@
+import { UpdateButton } from "../updates/UpdateButton.tsx";
 // Small workspace pieces that subscribe to the host on their own so the workspace does not re-render with the cards.
 import { useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import { bootRetry, shallowEqual, useCardsSelector, useClient } from "../host/HostProvider.tsx";
@@ -16,7 +17,7 @@ import { deriveStatusBanners, StatusBanners, useHostDiskCritical } from "../thre
 import { useWebLocale } from "../i18n/index.ts";
 import { useNavigate } from "~/npm-shims/tanstack-react-router.tsx";
 import { BootScreen } from "../shell/BootScreen.tsx";
-import { SidebarResizeHandle, type useThreadSidebarWidth } from "../surfaces.shell.ts";
+import { DesktopRestartCoordinator, V1Boundary, SidebarResizeHandle, type useThreadSidebarWidth } from "../surfaces.shell.ts";
 
 export function WorkspaceCardSync({ ui, setUi, rows }: { ui: ReturnType<typeof useUi>[0]; setUi: ReturnType<typeof useUi>[1]; rows: BotRowData[] }) {
   const client = useClient();
@@ -150,8 +151,16 @@ export function Disconnected() {
   );
 }
 
+export function OfflineUpdates() {
+  return <V1Boundary style={{ position: "fixed", bottom: 8, left: 8, zIndex: 1 }}><UpdateButton /><DesktopRestartCoordinator /></V1Boundary>;
+}
+
 /** Until the first account response, keep the boot screen through retries and explain terminal failures there. */
 export function BootDisconnected() {
+  return <><BootConnection /><OfflineUpdates /></>;
+}
+
+function BootConnection() {
   const webT = useWebT();
   const client = useClient();
   const refused = useCardsSelector((s) => Boolean(s.accessRefused), Object.is);

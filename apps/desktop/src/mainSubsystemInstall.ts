@@ -61,6 +61,7 @@ export interface DesktopSubsystemInstallDeps {
   readonly channel: { readonly bundleId: string; readonly updateFeedBaseUrl: string | null };
   readonly trustedInvoke: (event: { readonly sender: Electron.WebContents; readonly senderFrame: Electron.WebFrameMain | null }) => boolean;
   readonly liveAppWindows: () => BrowserWindow[];
+  readonly allAppWindows: () => BrowserWindow[];
   readonly isAppUrl: (url: string | undefined) => boolean;
   readonly createHiddenWindow: () => BrowserWindow | null;
   readonly isSubsystemsInstalled: () => boolean;
@@ -302,9 +303,8 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
     log,
   });
   const runningWorkAdapterRef = createHostRunningWorkAdapter({ source: supervisor });
-  const appUpdateTargets = () => liveAppWindows()
-    .filter((win) => isAppUrl(win.webContents.getURL()))
-    .map((win) => win.webContents);
+  const appUpdateTargets = (windows = liveAppWindows()) =>
+    windows.filter((win) => isAppUrl(win.webContents.getURL())).map((win) => win.webContents);
   const updater = {
     rendererRestart: {
       prepare: async () => (await import("./updates/updateRendererDrafts.ts")).prepareRendererRestart(appUpdateTargets()),
@@ -337,7 +337,7 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
     updateWindowDate: () => m.openWindowDate(m.readUpdateWindow(deps.dataDir), new Date()),
     ipcMain,
     isTrustedInvoke: trustedInvoke,
-    getBroadcastTargets: appUpdateTargets,
+    getBroadcastTargets: () => appUpdateTargets(deps.allAppWindows()),
     askInstall: async ({ uiOnlyAvailable }: InstallQuestion): Promise<InstallChoice> => {
       const win = mainWindow();
       const choices: ReadonlyArray<readonly [InstallChoice, string]> = [

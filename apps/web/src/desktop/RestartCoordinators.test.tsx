@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { UpdateButton } from "../updates/UpdateButton.tsx";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -8,7 +9,6 @@ import { createDesktopUpdatesStore, describeDesktopUpdateStatus } from "./deskto
 import {
   RestartActiveWorkDialog,
   RestartProgressOverlay,
-  UpdateReadyBanner,
   UpdateRecoveryBanner,
 } from "./RestartCoordinators.tsx";
 
@@ -136,19 +136,23 @@ describe("Slice U1 — Frontier Restart UX & Store Convergence", () => {
       installUpdate: install,
     }));
     await store.refresh();
-    const view = mount(<UpdateReadyBanner store={store} nowMs={() => now} />);
+    const view = mount(<UpdateButton store={store} nowMs={() => now} />);
+    const open = () => act(() => view.container.querySelector<HTMLButtonElement>("[data-fleet-update-trigger]")!.click());
+    open();
     now += 1000;
     act(() => push?.(makeState({ seq: 2, stagedVersion: "3", downloadedVersion: "3", availableVersion: "3" })));
+    expect(document.querySelector("[data-update-ready-restart]")).toBeNull();
+    open();
     now += 499;
-    act(() => view.container.querySelector<HTMLButtonElement>("[data-update-ready-restart]")?.click());
+    act(() => document.querySelector<HTMLButtonElement>("[data-update-ready-restart]")?.click());
     expect(install).not.toHaveBeenCalled();
     now++;
-    act(() => view.container.querySelector<HTMLButtonElement>("[data-update-ready-restart]")?.click());
+    act(() => document.querySelector<HTMLButtonElement>("[data-update-ready-restart]")?.click());
     expect(install).toHaveBeenCalledTimes(1);
     act(() => push?.(makeState({ seq: 3, installPolicy: "paused" })));
-    expect(view.container.querySelector("[data-update-ready-restart]")).toBeNull();
+    expect(view.container.querySelector("[data-fleet-update-trigger]")).toBeNull();
     act(() => push?.(makeState({ seq: 4, pendingRestartReason: "running-work" })));
-    expect(view.container.querySelector("[data-update-ready-restart]")).toBeNull();
+    expect(view.container.querySelector("[data-fleet-update-trigger]")).toBeNull();
     view.unmount();
     unsub();
   });
@@ -159,9 +163,9 @@ describe("Slice U1 — Frontier Restart UX & Store Convergence", () => {
       onUpdateState: () => () => {},
     }));
     await store.refresh();
-    const view = mount(<><UpdateRecoveryBanner store={store} /><UpdateReadyBanner store={store} /></>);
+    const view = mount(<><UpdateRecoveryBanner store={store} /><UpdateButton store={store} /></>);
     act(() => view.container.querySelector<HTMLButtonElement>("[data-recovery-dismiss]")?.click());
-    expect(view.container.querySelector("[data-update-ready-restart]")).toBeNull();
+    expect(view.container.querySelector("[data-fleet-update-trigger]")).toBeNull();
     view.unmount();
     unsub();
   });
@@ -174,8 +178,9 @@ describe("Slice U1 — Frontier Restart UX & Store Convergence", () => {
       installUpdate: install,
     }));
     await store.refresh();
-    const view = mount(<UpdateReadyBanner store={store} nowMs={() => now} />);
-    const button = view.container.querySelector<HTMLButtonElement>('[data-update-ready-restart]');
+    const view = mount(<UpdateButton store={store} nowMs={() => now} />);
+    act(() => view.container.querySelector<HTMLButtonElement>("[data-fleet-update-trigger]")!.click());
+    const button = document.querySelector<HTMLButtonElement>("[data-update-ready-restart]");
     expect(button).not.toBeNull();
     now += 499;
     act(() => button?.click());
@@ -374,8 +379,7 @@ describe("Slice U1 — Frontier Restart UX & Store Convergence", () => {
     mounted.unmount();
   });
 
-  it("ConfirmUpdateWorkspace emits one-time 'Updated to vX.Y.Z' toast with What's changed action", async () => {
-    const notifyApplied = vi.fn();
+  it("opens changes once from the update dot after workspace confirmation", async () => {
     const onOpenAbout = vi.fn();
     (window as { goat2Desktop?: Partial<Goat2DesktopBridge> }).goat2Desktop = {
       confirmUpdateWorkspace: async () => ({
@@ -383,18 +387,15 @@ describe("Slice U1 — Frontier Restart UX & Store Convergence", () => {
         appliedUpdate: { fromVersion: "2.0.0", targetVersion: "2.1.0", releaseNotes: [] },
       }),
     };
-    const mounted = mount(
-      <ConfirmUpdateWorkspace onOpenAboutUpdates={onOpenAbout} notifyApplied={notifyApplied} />,
-    );
-    await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    expect(notifyApplied).toHaveBeenCalledTimes(1);
-    expect(notifyApplied).toHaveBeenCalledWith(
-      { fromVersion: "2.0.0", targetVersion: "2.1.0", releaseNotes: [] },
-      onOpenAbout,
-    );
+    const mounted = mount(<><ConfirmUpdateWorkspace onOpenAboutUpdates={onOpenAbout} />
+      <UpdateButton store={createDesktopUpdatesStore(() => ({}))} fleet={{ label: "Updates", count: 0, open: () => {}, prefetch: () => {} }} /></>);
+    await act(async () => {});
+    const button = mounted.container.querySelector("button")!;
+    expect(button.getAttribute("aria-label")).toBe("What's changed");
+    expect(button.querySelector("[data-update-applied]")).not.toBeNull();
+    act(() => button.click());
+    expect(onOpenAbout).toHaveBeenCalledTimes(1);
+    expect(button.querySelector("[data-update-applied]")).toBeNull();
     mounted.unmount();
   });
 

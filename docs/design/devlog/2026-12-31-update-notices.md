@@ -14,3 +14,10 @@ kept local restart and fleet updates accessible.
 3. Include remote critical disk readings in the status banner before removing foreground toasts. Preserve system preferences and scoped storage settings.
 
 NOT RUN: product checks at roadmap stage. Each implementation records its own results.
+
+## Update controls
+
+The isolated demo with a desktop bridge showed the new dialog with the old row still present in collapsed and Settings layouts. It also opened in a rail-less popout and with a stopped local host. The old rows and applied toast were then removed. The popout uses its existing title bar to keep the composer clear. The working workspace still confirms the installation. Its receipt supplies release notes, with a version-specific release link for empty notes.
+
+The two changed trigger expectations failed in both unit projects on the original behavior. The first implementation passed 81 web checks and 13 desktop updater checks. Final head results belong in the PR.
+NOT RUN: packaged relaunch or installation on a live app. Verification uses the isolated demo and updater tests.
