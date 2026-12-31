@@ -52,7 +52,8 @@ The pull requests list the commands and results for their final heads.
 ## Open Gaps
 - The `input` and `change` events of an upload in parts are not trusted, unlike Chrome's own. A page that ignores such events
   does not process the files, and the agent still hears that they were attached.
-- `scripts.rs` and the script catalog belong to other changes, so `ops_upload.rs` includes `upload_parts.js` itself.
+- The extension's catalog holds `upload_parts.js`, but the host does not name it yet (`broker_allowlist.rs`). It sends the text
+  with every part.
 - On a page that already is a payment page the extension refuses the paths before Chrome sees them, and the agent still hears
   `lost_channel` although nothing was sent.
 - A script's drop carries no `webkitGetAsEntry()`. Pages fall back to `getAsFile()` or `files` for a plain file. A folder is
