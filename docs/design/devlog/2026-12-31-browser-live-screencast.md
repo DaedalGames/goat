@@ -79,3 +79,10 @@ Observed with the extended Chromium test in `apps/desktop/src/preview/captureRed
 a delayed join inside a closed root, a class change and recovery from an exhausted scan each failed
 the pixel check before its fix. The final run passed all 7 tests. The 70 focused Web tests also passed
 with coverage of frame loss during a drag, including a pointer release racing teardown.
+
+The follow-up at `cfdbdba139` covers two more cases from review of `cef4c0957a`.
+A class change on a stationary trigger can reveal generated text on its sibling.
+Inline text directly under a closed shadow root needs to be classified together inside that root.
+Both failed the Chromium pixel check before their fixes. The same test advances a manual clock through
+the host's decision and checks that the safe label reappears while the split value stays covered.
+The generated-text suite passed 7 of 7 and discipline reported zero findings.
