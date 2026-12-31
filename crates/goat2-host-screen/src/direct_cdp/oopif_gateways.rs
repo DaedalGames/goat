@@ -57,7 +57,6 @@ const FRAME_SHOWN_FN: &str = r#"function () {
       if (!holds || style.display === "contents") continue;
       position = style.position;
       if (style.overflowX === "visible" && style.overflowY === "visible") continue;
-      if (b.width < 10 || b.height < 10) return null;
       // What a scroll box has scrolled away can be scrolled back.
       var away = box.right <= b.left || box.left >= b.right || box.bottom <= b.top || box.top >= b.bottom;
       if (away && /auto|scroll/.test(style.overflowX + style.overflowY)) box = { left: b.left, top: b.top, right: b.right, bottom: b.bottom };

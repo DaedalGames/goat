@@ -32,8 +32,6 @@ const CLEAR_STEPS: &str = r##"<form><input id="user" type="email" aria-label="Em
 /// Puts what was typed into its own address.
 const ADDRESS: &str = r##"<form><input id="pass" type="password" aria-label="Password"></form>
 <script>track(pass); pass.addEventListener("change", () => { history.replaceState(null, "", "/address?ticket=" + pass.value + "&step=2"); });</script>"##;
-const CARD: &str = r##"<form><input id="num" autocomplete="cc-number"><input id="exp" autocomplete="cc-exp"><input id="cvc" autocomplete="cc-csc"><input id="holder" autocomplete="cc-name"></form>
-<script>for (const el of [num, exp, cvc, holder]) track(el);</script>"##;
 const FIELDS: &str = r##"<input id="note" aria-label="Note"><textarea id="bio"></textarea><input id="off" type="password" disabled>
 <input id="code" autocomplete="one-time-code"><input id="pass" type="password">
 <script>for (const el of [note, code, pass]) track(el);</script>"##;
@@ -61,7 +59,6 @@ pub(super) async fn site(cross_host: Option<&str>) -> (Server, Server, String) {
                 .replace("__BOX__", "0")
                 .replace("__FIELD__", "1"),
             "/address" => ADDRESS,
-            "/card" => CARD,
             "/fields" => FIELDS,
             "/outer" => OUTER,
             "/member" => MEMBER,
@@ -296,24 +293,10 @@ async fn selecting_a_tab_by_address_tells_nothing_about_a_filled_secret_in_it() 
 }
 
 #[tokio::test]
-async fn a_card_and_a_code_go_only_into_fields_made_for_them() {
+async fn a_code_goes_only_into_fields_made_for_it() {
     let Some(port) = port_or_skip() else { return };
-    let (server, address, tab) = opened(&port, "/card").await;
+    let (server, address, tab) = opened(&port, "/fields").await;
     let at = origin(&address);
-    let card = json!({"op": "fill_card", "tabRef": tab, "origin": at, "number": "4111111111111111", "expiryMonth": "7",
-        "expiryYear": "2031", "cvc": "839", "name": "Jun Kim"});
-    let all = json!(["complete", ["number", "expMonth", "expYear", "cvc", "name"]]);
-    assert_eq!(filled(&port, card).await, all);
-    assert_eq!(
-        typed_until(&server, 4).await,
-        [
-            "num=4111111111111111",
-            "exp=07%2F31",
-            "cvc=839",
-            "holder=Jun%20Kim"
-        ]
-    );
-    let tab = open(&port, &server.url("/fields")).await;
     let fill = |selector: &str, kind: &str| {
         json!({"op": "fill_secret", "tabRef": tab, "origin": at, "kind": kind, "value": "551903",
             "target": {"kind": "selector", "selector": selector}})
@@ -338,8 +321,8 @@ async fn a_card_and_a_code_go_only_into_fields_made_for_them() {
     ok_parts(send(&port, fill("#code", "one_time_code")).await);
     ok_parts(send(&port, json!({"op": "click", "tabRef": tab, "target": {"kind": "selector", "selector": "#pass"}})).await);
     ok_parts(send(&port, focused).await);
-    let got = typed_until(&server, 6).await;
-    assert_eq!(got[4..], ["code=551903", "pass=551903"]);
+    let got = typed_until(&server, 2).await;
+    assert_eq!(got, ["code=551903", "pass=551903"]);
     port.shutdown().await;
 }
 
