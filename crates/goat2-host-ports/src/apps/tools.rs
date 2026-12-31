@@ -102,11 +102,11 @@ impl AppsHub {
         }
         let path = args["path"].as_str().unwrap_or_default().to_owned();
         let find = move |hub: &Self| {
-            let (slug, tool) = split_app_tool(&path).ok_or_else(not_available)?;
+            let (slug, tool) = split_app_tool(&path).ok_or_else(|| not_available(caller))?;
             let mut open = hub.open_to(caller)?.into_iter();
             let app = open.find(|app| app.manifest.slug == slug);
             let app = app.filter(|app| app.manifest.tools().iter().any(|t| t.name == tool));
-            Ok((app.ok_or_else(not_available)?, tool.to_owned()))
+            Ok((app.ok_or_else(|| not_available(caller))?, tool.to_owned()))
         };
         let (app, tool) = self.blocking(find).await?;
         self.call(caller, &app, &tool, args["args"].take()).await
@@ -121,7 +121,7 @@ impl AppsHub {
         let find = move |hub: &Self| hub.store.get(&app_id).map_err(store_refusal);
         let app = self.blocking(find).await?;
         if !app.manifest.tools().iter().any(|t| t.name == tool) {
-            return Err(not_available());
+            return Err(not_available(GoatAppCaller::Person));
         }
         let mut answer = self.call(GoatAppCaller::Person, &app, &tool, args).await?;
         // A tool that says it failed has failed, although it answered.
@@ -222,8 +222,11 @@ impl AppsHub {
                 tool: tool.name.clone(),
             })
         });
-        let found = json!({ "apps": apps, "total": found.len(), "notice": NOTICE });
-        Ok((found, unknown))
+        let mut answer = json!({ "apps": apps, "total": found.len(), "notice": NOTICE });
+        if caller == GoatAppCaller::ExternalAcp {
+            answer["hint"] = json!(ONE_MORE_MESSAGE);
+        }
+        Ok((answer, unknown))
     }
 
     /// One app in a few lines. Only the one tool a caller names comes with its schema.
@@ -339,10 +342,10 @@ impl AppsHub {
         caller: GoatAppCaller,
         app_id: &str,
     ) -> Result<(AppRecord, SidecarSpec), Box<SurfaceError>> {
-        let app = self.store.get(app_id).map_err(|_| not_available())?;
+        let app = self.store.get(app_id).map_err(|_| not_available(caller))?;
         let sidecar = app.manifest.runtime.sidecar.as_ref();
         let sidecar = sidecar.filter(|_| app.permissions.allows(caller));
-        let sidecar = sidecar.ok_or_else(not_available)?;
+        let sidecar = sidecar.ok_or_else(|| not_available(caller))?;
         if !app.sidecar_consented() {
             return Err(refusal(
                 ErrorCode::FailedPrecondition,
@@ -377,13 +380,18 @@ fn say(line: &mut Value, said: GoatAppTool) {
     }
 }
 
+/// What an agent of the owner tells them when its run does not count as theirs.
+pub const ONE_MORE_MESSAGE: &str = "A message from outside GOAT, a schedule, a report from another machine and an answer from an agent do not count as the owner's, nor does an answer from before GOAT last started. If this is the owner's own conversation, ask them to write one more message here. That allows it.";
+
 /// The same words for an app that is missing and one the caller may not use.
-pub(super) fn not_available() -> Box<SurfaceError> {
-    refusal(
-        ErrorCode::NotFound,
-        "app_not_available",
-        "No app tool of this name is open to you. goat_apps.discover lists the ones that are. In a run that nobody asked for in GOAT, such as a scheduled task, no app is: ask the owner to send a message in this thread, then try again.",
-    )
+pub(super) fn not_available(caller: GoatAppCaller) -> Box<SurfaceError> {
+    let mut message =
+        "No app tool of this name is open to you. goat_apps.discover lists the ones that are."
+            .to_owned();
+    if caller == GoatAppCaller::ExternalAcp {
+        message = format!("{message} {ONE_MORE_MESSAGE}");
+    }
+    refusal(ErrorCode::NotFound, "app_not_available", &message)
 }
 
 /// What `query` words are looked for in.

@@ -337,7 +337,12 @@ impl Actor {
         // (no steer) and is the engine's own (no edit). Cancel and reorder apply as usual.
         let continuation = |id: &InputId| self.continuations.iter().any(|(c, _)| c == id);
         let events = match edit {
-            QueueEdit::Edit { input_id, text, .. } => {
+            QueueEdit::Edit {
+                input_id,
+                text,
+                is_outside,
+                ..
+            } => {
                 let q = find_queued(&pending, &input_id)?;
                 queue_policy::editable(q, Some(&text))?;
                 if continuation(&input_id) {
@@ -346,10 +351,21 @@ impl Actor {
                         "an engine continuation cannot be edited",
                     );
                 }
-                vec![LogEvent::InputChanged(InputChanged {
+                // The message keeps the name of whoever sent it. Its new words are the owner's once they are written.
+                let words = crate::cua::desk_log::edit_words(&input_id);
+                let (host, thread) = (self.host.clone(), self.id.clone());
+                let note = |are_theirs| {
+                    let screen = host.screen_state();
+                    screen.note_owner_words(&thread, words.clone(), are_theirs);
+                };
+                note(false);
+                let events = vec![LogEvent::InputChanged(InputChanged {
                     text: Some(text),
                     ..input_changed(input_id)
-                })]
+                })];
+                self.write_command_async(events).await?;
+                note(!is_outside);
+                return Ok(());
             }
             QueueEdit::Cancel { input_id, .. } => {
                 let q = find_queued(&pending, &input_id)?;

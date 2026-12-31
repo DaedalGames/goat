@@ -19,7 +19,7 @@ use super::{
 };
 use crate::cua::approvals::is_ephemeral_pid_key;
 use crate::cua::manifest::app_key;
-use crate::gate_log::LogViews;
+use crate::gate_log::{LogViews, slim_opened, slim_resolved};
 use crate::store::ThreadStore;
 
 const MAX_LINEAGE_THREADS: usize = 32;
@@ -38,9 +38,24 @@ pub(super) fn is_late_input(input: &goat2_contracts::InputAccepted) -> bool {
 }
 const MAX_CLEAN_RUNS: usize = 8192;
 
-/// Keys of the messages in which the host goes on with what an earlier run of the same thread arranged or left open.
-/// Not of those that may carry somebody else's words, such as `held-results:` and `answer:`: the log does not say whose.
-const OWN_WAKES: [&str; 7] = [
+/// The answer to what an agent asked: `answer:<request>`.
+const ANSWER_PREFIX: &str = "answer:";
+
+/// The name of an answer among the words that the host remembers as the owner's, and the key of the message that brings it.
+pub fn answer_words(request: &RequestId) -> String {
+    format!("{ANSWER_PREFIX}{request}")
+}
+
+/// The name of an edit of a queued message among those words.
+pub fn edit_words(input: &InputId) -> String {
+    format!("edit:{input}")
+}
+
+/// Keys of the messages in which the host goes on with what an earlier run of the same thread arranged or left open. An
+/// answer counts only as the owner's words ([answer_words]). Not of those that may carry somebody else's words, such as
+/// `held-results:`: the log does not say whose.
+const OWN_WAKES: [&str; 8] = [
+    ANSWER_PREFIX,
     "background-wait:",
     "bgproc:",
     "bot-wait:",
@@ -65,6 +80,33 @@ pub(super) fn is_app_webhook(input: &goat2_contracts::InputAccepted) -> bool {
     input.from == InputSource::System && input.client_request_id.starts_with(APP_WEBHOOK_PREFIX)
 }
 
+/// What an agent opened a side chat with. The log keeps it as the person's own words, but under the key of an agent.
+pub(super) fn is_side_chat_prompt(input: &goat2_contracts::InputAccepted) -> bool {
+    let key = &input.client_request_id;
+    input.from == InputSource::User && key.starts_with("mcp_") && key.ends_with(":initial")
+}
+
+/// Whether the answer to a request puts somebody's words into the run that waits for it.
+fn takes_words(opened: &goat2_contracts::RequestOpened) -> bool {
+    matches!(opened.kind, RequestKind::Question | RequestKind::Decision)
+}
+
+/// The lines that say that somebody answered a question or edited a message, without the words.
+pub(super) fn slim_words(event: &LogEvent) -> Option<LogEvent> {
+    match event {
+        LogEvent::InputChanged(edit) if edit.text.is_some() => {
+            let mut edit = edit.clone();
+            edit.text = Some(String::new());
+            Some(LogEvent::InputChanged(edit))
+        }
+        LogEvent::RequestOpened(opened) if takes_words(opened) => {
+            Some(LogEvent::RequestOpened(slim_opened(opened)))
+        }
+        LogEvent::RequestResolved(answer) => Some(LogEvent::RequestResolved(slim_resolved(answer))),
+        _ => None,
+    }
+}
+
 /// Whether the log says who an input is from. It does not for a scheduled task, a routine, a notice of the board or an
 /// event of a connector, and anybody may have written those.
 fn names_sender(input: &goat2_contracts::InputAccepted) -> bool {
@@ -84,9 +126,9 @@ enum Asks {
     /// The per-app card of computer use. A wake is the host's own, and a run without an input is refused.
     Card,
     /// What only the owner's threads may do, in any mode. The thread of an outside client stays outside. An input that
-    /// does not say who it is from is refused, and so is a report from another machine. A run with a wake in it, or with
-    /// no input like a goal that goes on, passes only when everything its thread heard before does: the log does not say
-    /// which run arranged it.
+    /// does not say who it is from is refused, and so are a report from another machine and words that nobody remembers as
+    /// the owner's. A run with a wake in it, or with no input like a goal that goes on, passes only when everything its
+    /// thread heard before does: the log does not say which run arranged it.
     Owner,
 }
 
@@ -254,6 +296,8 @@ struct RunSenders {
     reports: Vec<(InputId, ThreadId, Option<RunId>)>,
     /// Keys of agent inputs that no thread on this machine sent ([is_unsent_agent_input]).
     unsent: Vec<String>,
+    /// Words of which the log does not say whose they are ([CuaProvenanceHost::are_owner_words]).
+    words: Vec<String>,
     /// Earlier runs of the same thread that this one goes on with.
     continued: Vec<RunId>,
 }
@@ -288,13 +332,48 @@ fn run_senders<'a>(
     let mut accepted = Vec::new();
     let mut started = None;
     let (mut in_run, mut before) = (HashSet::new(), HashSet::new());
+    let (mut edited, mut asked, mut at_work) = (HashSet::new(), HashSet::new(), None);
+    let (mut answers, mut answers_before) = (Vec::new(), Vec::new());
     for event in events {
         let (of, inputs, is_in) = match event {
             LogEvent::InputAccepted(input) => {
                 accepted.push(input);
                 continue;
             }
+            LogEvent::InputChanged(edit) => {
+                if edit.text.is_some() {
+                    edited.insert(&edit.input_id);
+                }
+                continue;
+            }
+            LogEvent::RequestOpened(opened) => {
+                if takes_words(opened) {
+                    asked.insert(&opened.request_id);
+                }
+                continue;
+            }
+            LogEvent::RequestResolved(answer) => {
+                // Nobody answered. No agent can cancel a question of another one.
+                let is_closed = matches!(
+                    answer.outcome,
+                    RequestOutcome::Cancel | RequestOutcome::Expired | RequestOutcome::Withdrawn
+                );
+                if is_closed || !asked.contains(&answer.request_id) {
+                    continue;
+                }
+                if at_work == Some(run) {
+                    answers.push(answer_words(&answer.request_id));
+                } else if started.is_none() {
+                    answers_before.push(answer_words(&answer.request_id));
+                }
+                continue;
+            }
+            LogEvent::RunFinished(finished) => {
+                at_work = at_work.filter(|at_work| *at_work != &finished.run_id);
+                continue;
+            }
             LogEvent::RunStarted(s) => {
+                at_work = Some(&s.run_id);
                 known_runs.insert(&s.run_id);
                 if s.run_id == *run {
                     started = Some(!s.input_ids.is_empty());
@@ -344,10 +423,13 @@ fn run_senders<'a>(
             return Err(!whole);
         }
         in_run.extend(before);
+        answers.append(&mut answers_before);
     }
     let mut senders = RunSenders::default();
+    let mut words = answers;
     for id in in_run {
         let mut input = *by_id.get(id.as_str()).ok_or(false)?;
+        words.extend(edited.contains(id).then(|| edit_words(id)));
         let mut repeats = 0;
         while is_late_input(input) {
             if let Some(earlier) = continued_run(&input.client_request_id) {
@@ -363,6 +445,8 @@ fn run_senders<'a>(
                 break;
             };
             input = by_id.get(first).copied().ok_or(!whole)?;
+            let id = &input.input_id;
+            words.extend(edited.contains(id).then(|| edit_words(id)));
             repeats += 1;
             if repeats > MAX_LINEAGE_THREADS {
                 return Err(false);
@@ -372,6 +456,9 @@ fn run_senders<'a>(
         if asks == Asks::Owner && !is_known && !names_sender(input) {
             return Err(false);
         }
+        let key = &input.client_request_id;
+        let is_answer = is_own_wake(input) && key.starts_with(ANSWER_PREFIX);
+        words.extend((is_answer || is_side_chat_prompt(input)).then(|| key.clone()));
         if let Some(sender) = &input.sender_thread_id {
             senders.agents.push(DispatchedInputRef {
                 input_id: input.input_id.clone(),
@@ -393,6 +480,10 @@ fn run_senders<'a>(
             _ => senders.from_channel = true,
         }
     }
+    // The card of computer use asks who started a run and not what it heard.
+    if asks == Asks::Owner {
+        senders.words = words;
+    }
     Ok(senders)
 }
 
@@ -413,6 +504,7 @@ fn sending_runs<H: CuaProvenanceHost>(
             .unsent
             .iter()
             .all(|key| host.vouched_remote_input(thread, key))
+        || !(senders.words.iter()).all(|what| host.are_owner_words(thread, what))
     {
         return None;
     }
@@ -458,7 +550,7 @@ fn walk_lines(store: &dyn ThreadStore, thread: &ThreadId) -> Option<Vec<LogLine>
             | LogEvent::RunFinished(_)
             | LogEvent::InputSteering(_)
             | LogEvent::InputDelivered(_) => {}
-            _ => return None,
+            event => line.event = slim_words(event)?,
         }
         Some(line)
     });
@@ -596,6 +688,7 @@ pub async fn is_inside_run_with_views<H: CuaProvenanceHost>(
     run: &RunId,
 ) -> bool {
     is_inside_thread(host, thread, Asks::Owner)
+        && !host.agent_answered(thread, run)
         && no_outsider_behind(host, views, thread, run, None, Asks::Owner).await
 }
 
@@ -675,6 +768,9 @@ async fn no_outsider_behind<H: CuaProvenanceHost>(
         }
         // The lineage is judged now also for a run known from before: trust may have changed.
         if met.len() > MAX_SENDING_RUNS || !is_inside_thread(host, &sender.0, asks) {
+            return false;
+        }
+        if asks == Asks::Owner && host.agent_answered(&sender.0, &sender.1) {
             return false;
         }
         if host.clean_runs().has(asks, &sender) {

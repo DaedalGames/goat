@@ -70,17 +70,21 @@ The plan was audited three times by a reviewer who did not write it (3 P1, then 
     (`app_admission.rs`), and apps now use the same one in every mode. When the owner speaks in that thread again, the run
     is the owner's. For computer use the walk answers as before.
   - A run in which somebody speaks whom the log does not name. That is a scheduled task, a routine, a notice of the board,
-    an event of a connector, an answer to a question of an agent, a question passed on from another thread or a report from
-    another machine. A new kind of message is refused until somebody adds it.
+    an event of a connector, a question passed on from another thread or a report from another machine. A new kind of
+    message is refused until somebody adds it.
+  - A run that hears words of which the log does not say whose they are, unless this host remembers them as the owner's.
+    There are three kinds: the answer to a question, whether it comes in the middle of a run or starts the next one, the
+    edit of a queued message, and the first message of a side chat that an agent opened. The host remembers an answer or an
+    edit from the owner's window, and an edit or a side chat from a run that is the owner's by these rules. An answer of an
+    agent never counts, because an agent may pass on what somebody outside told it. After a restart nothing is remembered,
+    and the answer is no.
   - A run with a follow-up in which the host goes on with the thread's own work (`OWN_WAKES`), or with no input like a goal
     that goes on, unless everything the thread heard before is the owner's. The log does not say which run arranged it, and
     an outsider's run could leave a program behind that speaks up after the owner did.
 
-  The prompt of a side chat that an agent opens is now logged as a message of that agent. Before, it was logged as if the
-  person had written it, for every rule that looks for the person.
-
-  A queued message keeps the name of whoever sent it when somebody edits it. So `queue.edit` is refused to a run that is not
-  the owner's by these rules, and to every agent on another machine. Both can cancel the message and send one of their own.
+  All of this decides about apps only. `queue.edit` works for every agent that could use it before, also from another
+  machine, and the log of a side chat is what it was. The run that such a message starts is refused apps when the words are
+  not the owner's. The refusal says that one more message of the owner allows them.
 
   Two outsiders were let in by the owner before, and stay so. A bot API key that acts as the owner has the owner's
   rights for apps too. A key without that right starts sessions that have no GOAT tools at all.
@@ -149,11 +153,42 @@ The plan was audited three times by a reviewer who did not write it (3 P1, then 
 
 | Branch | Owner | Scope | Tip |
 |---|---|---|---|
-| `feat/goat-apps-wave2-ctrl-bridge-core` | Wave 2-Core | this entry | in work |
+| `feat/goat-apps-wave2-ctrl-bridge-core` | Wave 2-Core | this entry | the last commit, in integration |
 
 ## Verification Proofs
 
-NOT RUN: everything, the work has just started.
+On macOS with `TMPDIR=/tmp/ga-w2`, at the commit that adds this section. The integration lane runs clippy and the full suites
+on Linux.
+
+| Command | Result |
+|---|---|
+| `cargo test --locked -p goat2-host --test goat_apps` | 7 passed |
+| `cargo test --locked --lib`, the tests of this change in each crate | NOT RUN yet at this commit |
+| `node scripts/check-ratchets.ts` | no ceiling exceeded |
+| `cargo metadata ... \| python3 scripts/check-layers.py`, `python3 scripts/check-frontend-layers.py` | 0 violations |
+| `node scripts/mcp-catalog-codegen.ts --check` | in sync |
+| `node scripts/check-secret-access.ts` | 60 rows match |
+| `node scripts/check-discipline.ts <common base with goat2> HEAD` | no finding of `test-bloat-ratio` |
+| `cargo fmt --check` | clean |
+| `.dSYM` folders in `target/debug/deps` | 0 |
+
+Red first: `an_answer_of_an_agent_closes_the_run_that_hears_it` failed before the host remembered who answered. After an
+agent's answer the run still got `goat_apps.list`.
+
+Reviews by somebody who did not write the code, reading only:
+
+- Behaviour, wire and concurrency at `2b2a22c7d1e`: PASS.
+- Security, six rounds from `082af068dd4` to `6bdfbc47210`: PASS in the last one. A second reviewer then found the answer in
+  the middle of a run.
+- Security of that fix at `73d2e661b1e`: PASS. Its one P2, a question that the engine takes back, is fixed in the commit
+  after it. Nobody but the author has read that fix.
+
+NOT RUN:
+
+- clippy and the full suites of the touched crates on the final commit.
+- Linux and Windows.
+- A real window, a real engine and a real server elsewhere. The tests use a fake engine and a server on this computer.
+- An older GOAT on the other machine, by a test.
 
 ## Before secrets and webhooks are turned on
 
@@ -190,19 +225,24 @@ These are P1. The gate keeps them out of reach.
     server on this computer as blocked, although it works.
 12. Other tools that manage this machine use `authorize_local_owner` alone. It looks neither at who started a thread nor
     at who is behind a run. It is so in `goat2` and not changed here.
+13. For JUN to decide, it is so in `goat2` at `24877dd4b5f` and not changed here. The prompt of a side chat that an agent
+    opens is logged as if the person had written it (`goal_side_compact.rs:150-156`, `part2_ops.rs:52-60`, `send.rs:372`). In full access its run
+    then passes every check that asks whether a person started it, also when an outsider's message is behind the agent.
 
 Follow-ups of low priority, from the reviews:
 
 - The comments of `OriginClient` and `ThreadCard.origin_client` in the contracts still say "display only". They are in ten
   generated schemas, so they wait for the next change of that contract.
 - Some runs of the owner cannot use apps until the log says more. A message the owner writes always opens one that can.
+  - A run that hears an answer or an edit from before the last restart, or an answer that the owner's own agent gave. An
+    optional field in `request.resolved` and `input.changed` that says who it was would settle all of them.
   - A run that a scheduled task starts. The task would have to keep who made or changed it.
-  - A run that starts from the owner's answer to a question of an agent. The log does not say who answered.
   - A run that starts from the report of a thread on another machine.
   - A run with a follow-up of the host, once an outsider, a schedule or a notice has reached the thread, or a child that
     reported there is deleted. After a restart also with more than 32 messages of other agents in the thread.
-- The description of `queue.edit` still offers `host`. The refusal says what to do instead.
 - A program that crashes between its handshake and a call is not tried again. The caller is told so.
+- A program whose call ran out of time goes on until its idle time ends it. Stopping it also has to take it off the list
+  of running programs, or every later call would fail.
 - Calls by the name `goat_apps.<action>` are not offered in code cells (`code_run/port.rs`). `goat_apps.manage` is.
 - The unpacked folder of a program stays on disk over a restart until the app starts or goes.
 - The store cleans up unused files at its start and holds the start up meanwhile.

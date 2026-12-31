@@ -1,7 +1,7 @@
 use goat2_contracts::SecretScope;
 
 use super::super::audit::AUDIT_FILE;
-use super::super::items::{ApiKeyPayload, LoginPayload, VaultItem};
+use super::super::items::{ApiKeyPayload, VaultItem};
 use super::super::*;
 use super::AppValueError::*;
 use super::*;
@@ -53,8 +53,8 @@ fn an_app_gets_only_what_fits_its_use() {
     let (auto, ask) = (key("AUTO", AutoUse), key("ASK", AskEveryTime));
     let never = key("NEVER", NeverShare);
     let login = serde_json::json!({"username": "ann", "password": VALUE});
-    let login: LoginPayload = serde_json::from_value(login).unwrap();
-    let login = item("Shop", AutoUse, VaultPayload::Login(login));
+    let login = VaultPayload::Login(serde_json::from_value(login).unwrap());
+    let login = item("Shop", AutoUse, login);
 
     let to = |origin| AppUse::Bearer(Some(origin));
     let (site, other) = (to(SITE), to("https://b.example"));
@@ -106,8 +106,7 @@ fn an_app_gets_only_what_fits_its_use() {
         fs::write(&path, list.replace(from, to)).unwrap();
     };
     edit("never_share", "auto_use");
-    let never = vault.resolve_for_app(&never, site).err();
-    assert_eq!(never, Some(NeverShared));
+    assert_eq!(vault.resolve_for_app(&never, site).err(), Some(NeverShared));
     edit("api.example", "b.example");
     let moved = vault.resolve_for_app(&bound, other).err();
     assert!(matches!(moved, Some(Vault(_))), "{moved:?}");
@@ -126,8 +125,11 @@ fn an_app_gets_no_value_that_does_not_fit() {
     let dir = tempfile::tempdir().unwrap();
     let vault = open(&dir);
     let entry = plain(&vault, "KEY", None);
-    let named = vault.resolve_for_app("key", AppUse::Program).ok().unwrap();
-    assert_eq!((&named.entry, named.value.as_str()), (&entry, VALUE));
+    let named = vault.resolve_for_app("key", AppUse::Program).ok();
+    assert_eq!(
+        named.map(|v| (v.entry, v.value.as_str().to_owned())),
+        Some((entry.clone(), VALUE.into()))
+    );
     for (value, usage, fits) in [
         (" spaced-out ", AppUse::Signature, true),
         ("spaced out", AppUse::Bearer(None), false),
@@ -144,6 +146,8 @@ fn an_app_gets_no_value_that_does_not_fit() {
         }
     }
     vault.revoke(&entry).unwrap();
-    let gone = vault.resolve_for_app(&entry, AppUse::Signature).err();
-    assert_eq!(gone, Some(NotFound));
+    assert_eq!(
+        vault.resolve_for_app(&entry, AppUse::Signature).err(),
+        Some(NotFound)
+    );
 }

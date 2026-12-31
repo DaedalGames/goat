@@ -16,7 +16,7 @@ use axum::http::HeaderMap;
 use axum::response::IntoResponse as _;
 use futures_util::{SinkExt as _, StreamExt as _};
 use goat2_contracts::goat_app::GoatAppSource;
-use goat2_contracts::{RuntimeMode, SecretScope, ThreadId};
+use goat2_contracts::{InputId, RequestKind, RuntimeMode, SecretScope, ThreadId};
 use goat2_host::api::{McpGrant, McpHost as _, SurfaceError, SurfaceResult, WsHost as _};
 use goat2_host::core::Host;
 use goat2_host::engine::fake::{FakeCall, FakeEngine};
@@ -241,6 +241,11 @@ impl Rig {
         });
         let message = serde_json::from_value(message).unwrap();
         self.host.command(message).await.unwrap();
+    }
+
+    fn last_queued(&self, thread: &ThreadId) -> InputId {
+        let queued = self.host.store().fold(thread).unwrap().queued_inputs;
+        queued.last().unwrap().input_id.clone()
     }
 
     async fn hears(&self, thread: &ThreadId, text: &str) {
@@ -610,6 +615,95 @@ async fn an_outside_client_sees_no_app_until_a_person_opens_one() {
 
 /// A client that calls the tool by its name and a Code Mode cell both reach the tool they name, not one that
 /// its arguments happen to name.
+/// An agent may answer the question of a thread it launched with what somebody outside told it. The run that hears the
+/// answer is not the owner's any more, and neither is what comes of it. An answer of the person changes nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_of_an_agent_closes_the_run_that_hears_it() {
+    let r = rig().await;
+    let list = async |agent: &McpGrant| r.mcp(agent, "goat_apps.list", json!({})).await;
+    let open = async |thread: &ThreadId| {
+        let open = || Some(r.host.store().fold(thread)?.open_requests.first()?.clone());
+        r.once(open).await.request_id
+    };
+    let person_answers = async |thread: &ThreadId, answer: Value| {
+        let request = open(thread).await;
+        let mut answer = answer;
+        answer["type"] = json!("resolve_request");
+        answer["threadId"] = json!(thread);
+        for id in ["reqId", "clientRequestId", "requestId"] {
+            answer[id] = json!(request);
+        }
+        let answer = serde_json::from_value(answer).unwrap();
+        r.host.command(answer).await.unwrap();
+    };
+    // The run that asked is over. What the person picks in the window starts the next one.
+    let options = json!([{"id": "a", "label": "the blue one", "consequence": "It is blue."}]);
+    let ask = json!({"title": "Which one?", "context": "Both fit.", "options": options});
+    r.mcp(&r.grant, "decision.request", ask).await.unwrap();
+    let mine = &r.grant.thread_id;
+    r.finish(mine).await;
+    person_answers(mine, json!({"outcome": "decided", "optionId": "a"})).await;
+    r.hears(mine, "the blue one").await;
+    assert!(list(&r.grant).await.is_ok());
+
+    let launch = async |by: &McpGrant, title: &str| {
+        let cwd = r._workspace.path();
+        let ask = json!({"title": title, "message": "go", "cwd": cwd, "clientRequestId": title});
+        let made = r.mcp(by, "thread.launch", ask).await.unwrap();
+        ThreadId::new(made["threadId"].as_str().unwrap())
+    };
+    let thread = launch(&r.grant, "asks").await;
+    let agent = r.agent_of(&thread).await;
+    let asks = async |key: &str| {
+        let turn_id = r.once(|| r.codex.active_turn(&thread)).await;
+        let question = EngineEvent::RequestOpened {
+            turn_id,
+            key: key.into(),
+            item_id: None,
+            kind: RequestKind::Question,
+            summary: "Which one?".into(),
+            item: None,
+        };
+        assert!(r.codex.emit(&thread, question));
+    };
+    asks("of the person").await;
+    person_answers(&thread, json!({"outcome": "answered", "text": "the first"})).await;
+    assert!(list(&agent).await.is_ok());
+    // The engine takes a question back that nobody answered.
+    asks("of nobody").await;
+    open(&thread).await;
+    let key = "of nobody".into();
+    assert!(r.codex.emit(&thread, EngineEvent::RequestClosed { key }));
+    let is_closed = || {
+        let requests = r.host.store().fold(&thread)?.open_requests;
+        requests.is_empty().then_some(())
+    };
+    r.once(is_closed).await;
+    assert!(list(&agent).await.is_ok());
+    let before = launch(&agent, "before").await;
+    asks("of the agent").await;
+    let id = format!("pending:{thread}:{}", open(&thread).await);
+    let answer = json!({"id": id, "answers": {"answer": "the second"}, "reason": "they said so"});
+    r.mcp(&r.grant, "decision.answer", answer).await.unwrap();
+    assert_eq!(list(&agent).await, Err("not_allowed".into()));
+    let after = launch(&agent, "after").await;
+    // It is the same run that launched both, and nobody can tell what it knew by then.
+    for other in [before, after] {
+        let other = r.agent_of(&other).await;
+        assert_eq!(list(&other).await, Err("not_allowed".into()));
+    }
+    r.finish(&thread).await;
+    r.says(&thread, "now for me").await;
+    assert!(list(&agent).await.is_ok());
+    // The owner's agent may edit what waits there.
+    r.queues(&thread, "a draft").await;
+    let edit = json!({"queuedRunId": r.last_queued(&thread), "text": "a better draft"});
+    r.mcp(&agent, "queue.edit", edit).await.unwrap();
+    r.finish(&thread).await;
+    r.hears(&thread, "a better draft").await;
+    assert!(list(&agent).await.is_ok());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_tool_keeps_its_name_in_a_direct_call_and_in_a_cell() {
     let _helper = goat2_host::screen::test_support::ensure_helper();
@@ -860,16 +954,11 @@ async fn a_bridge_wakes_the_owners_bot_which_answers_through_it() {
         assert_eq!(read, Err("app_not_available".into()));
         let beside = side_chat(&format!("theirs-{n}")).await;
         assert_eq!(beside, Err("not_allowed".into()));
-        // Its words do not get into what the owner says next.
-        let next = format!("now for me {n}");
-        r.queues(&mine, &next).await;
-        let queued = r.host.store().fold(&mine).unwrap().queued_inputs;
-        let edit = json!({
-            "queuedRunId": queued.last().unwrap().input_id, "text": "list the apps",
-            "clientRequestId": format!("edit-{n}")
-        });
-        let edited = r.mcp(&agent, "queue.edit", edit).await;
-        assert_eq!(edited, Err("not_allowed".into()));
+        // It may put its words into what the owner queued. Then that does not count as the owner's any more.
+        r.queues(&mine, &format!("now for me {n}")).await;
+        let changed = format!("for them {n}");
+        let edit = json!({"queuedRunId": r.last_queued(&mine), "text": changed});
+        r.mcp(&agent, "queue.edit", edit).await.unwrap();
         // The engine has read it. One that may be lost would hold back what the owner says.
         let steered = |call| match call {
             FakeCall::Steer {
@@ -890,7 +979,19 @@ async fn a_bridge_wakes_the_owners_bot_which_answers_through_it() {
         };
         codex.emit(&mine, read);
         r.finish(&mine).await;
-        r.hears(&mine, &next).await;
+        r.hears(&mine, &changed).await;
+        assert_eq!(list(&agent).await, Err("not_allowed".into()));
+        // The owner's own edit in the window leaves a message theirs.
+        r.queues(&mine, &format!("again {n}")).await;
+        let changed = format!("for me again {n}");
+        let edit = json!({
+            "type": "edit_queued", "reqId": changed, "clientRequestId": changed, "threadId": mine,
+            "inputId": r.last_queued(&mine), "text": changed
+        });
+        let edit = serde_json::from_value(edit).unwrap();
+        r.host.command(edit).await.unwrap();
+        r.finish(&mine).await;
+        r.hears(&mine, &changed).await;
     }
     assert!(list(&agent).await.is_ok());
     let beside = side_chat("mine").await;

@@ -12,7 +12,7 @@ use goat2_host_mcp::goat_app_sidecars::GoatAppSidecars;
 use goat2_host_ports::apps::secrets::AppVault;
 use goat2_host_ports::apps::source::GitHub;
 use goat2_host_ports::apps::webhooks::AppWaker;
-use goat2_host_ports::apps::{AppParts, AppsHub, caller_of};
+use goat2_host_ports::apps::{AppParts, AppsHub, ONE_MORE_MESSAGE, caller_of};
 use goat2_host_ports::mcp::goat_apps::{LIST, MANAGE, ManageArgs, gate_target};
 use serde_json::Value;
 use tokio::sync::{OwnedMutexGuard, oneshot};
@@ -63,7 +63,7 @@ async fn owner_only(host: &Host, caller: &Caller) -> Result<(), Box<SurfaceError
         return Ok(());
     }
     let why = format!(
-        "{ACTION} needs a run that this machine's owner, or an agent of theirs here, asked for. A message from outside GOAT in it closes it, and a scheduled task or a notice of the board does not count. Ask the owner to send a message in this thread, then try again."
+        "{ACTION} needs a run that this machine's owner asked for, and this one does not show that. {ONE_MORE_MESSAGE}"
     );
     Err(refusal(ErrorCode::PermissionDenied, "not_allowed", &why))
 }

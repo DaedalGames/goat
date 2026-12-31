@@ -92,7 +92,7 @@ impl AppsHub {
         self.blocking(move |hub| {
             let app = hub.store.get(&app_id).map_err(store_refusal)?;
             if !app.permissions.allows(caller) {
-                return Err(not_available());
+                return Err(not_available(caller));
             }
             let Some(server) = app.server() else {
                 let message = "The app is not connected to its server. Its owner sets the address with set_bridge, or turns the network on again with set_permissions.";
