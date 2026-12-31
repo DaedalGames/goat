@@ -12,7 +12,11 @@
 //! `proc_pidinfo` reports; Linux: the start time in `/proc/<pid>/stat`, and `pidfd_send_signal` on a pidfd opened
 //! before that check). A process group is signalled only while its leader is one of the launch's processes and that
 //! leader is still alive, so its group id cannot have been handed to another group.
+//!
+//! Carrying the marker is not enough to be ended: [super::lineage] decides that from a process's ancestors.
 
+use super::lineage::Scope;
+use std::collections::HashMap;
 use std::path::Path;
 
 /// What identifies one launch's processes.
@@ -60,6 +64,13 @@ impl Needle {
     }
 }
 
+/// One launch a scan looks for, and what a sweep of it ends.
+#[derive(Debug, Clone)]
+pub(crate) struct Search {
+    pub(crate) needle: Needle,
+    pub(crate) scope: Scope,
+}
+
 /// A process's arguments and environment entries, as the kernel holds them.
 pub(crate) type ArgsAndEnv = (Vec<Vec<u8>>, Vec<Vec<u8>>);
 
@@ -86,38 +97,46 @@ fn names_prefix(arg: &[u8], prefix: &[u8]) -> bool {
 pub(crate) struct Found {
     pub(crate) pid: i32,
     pub(crate) pgid: i32,
-    /// Which needle matched (index into the scan's needles).
-    pub(crate) needle: usize,
+    /// Which launch it carries the marker of (index into the scan's searches).
+    pub(crate) search: usize,
     /// The kernel's identity of the process (see the module docs); a reused pid reads differently.
-    id: u64,
+    pub(crate) id: u64,
 }
 
 /// What a process looks like to a scan.
-struct Info {
-    uid: u32,
-    pgid: i32,
-    id: u64,
+pub(super) struct Info {
+    pub(super) uid: u32,
+    pub(super) ppid: i32,
+    pub(super) pgid: i32,
+    pub(super) id: u64,
+    /// Launchd itself started it (macOS): an app from `open` or a launch agent. An orphan that launchd only adopted is
+    /// not one, whatever it executed since.
+    pub(super) by_launchd: bool,
     /// Exited and not yet reaped: it runs nothing and has no arguments to read.
-    zombie: bool,
+    pub(super) zombie: bool,
 }
 
 /// What one pass over the process table found.
 #[derive(Debug, Default)]
 pub(crate) struct Scan {
+    /// The processes a sweep ends.
     pub(crate) found: Vec<Found>,
+    /// Those that carry a launch's marker and are left alone ([Scope]).
+    pub(crate) spared: Vec<Found>,
     /// False when the pass may have missed a process of this user: the process list did not fit, or a live process's
     /// arguments could not be read. A record is never removed on an incomplete pass.
     pub(crate) complete: bool,
 }
 
-/// Every process of the current user whose arguments or environment match one of `needles`, never pid 0 or 1, this
-/// process or its parent.
-pub(crate) fn scan(needles: &[Needle]) -> Scan {
-    if needles.is_empty() {
-        return Scan {
-            found: Vec::new(),
-            complete: true,
-        };
+/// Every process of the current user whose arguments or environment match one of `searches`, never pid 0 or 1, this
+/// process or its parent. A reclaimed tree in `searches` grows by the members found.
+pub(crate) fn scan(searches: &mut [Search]) -> Scan {
+    let mut scan = Scan {
+        complete: true,
+        ..Scan::default()
+    };
+    if searches.is_empty() {
+        return scan;
     }
     let me = std::process::id() as i32;
     // SAFETY: getppid and geteuid have no preconditions.
@@ -126,18 +145,13 @@ pub(crate) fn scan(needles: &[Needle]) -> Scan {
     let Some(pids) = os::all_pids() else {
         return Scan::default();
     };
-    let mut scan = Scan {
-        found: Vec::new(),
-        complete: true,
-    };
-    for pid in pids {
-        if pid <= 1 || pid == me || pid == parent {
-            continue;
-        }
-        let Some(info) = os::info(pid) else { continue };
-        if info.uid != uid || info.zombie {
-            continue;
-        }
+    let procs: HashMap<i32, Info> = pids
+        .into_iter()
+        .filter(|pid| *pid > 1 && *pid != me && *pid != parent)
+        .filter_map(|pid| Some((pid, os::info(pid)?)))
+        .filter(|(_, info)| info.uid == uid && !info.zombie)
+        .collect();
+    for (&pid, info) in &procs {
         let Some((argv, env)) = reader.read(pid) else {
             // Gone meanwhile is fine; still there and unreadable is a process this pass cannot vouch for.
             if os::info(pid).is_some_and(|now| now.id == info.id && !now.zombie) {
@@ -145,13 +159,21 @@ pub(crate) fn scan(needles: &[Needle]) -> Scan {
             }
             continue;
         };
-        if let Some(needle) = needles.iter().position(|n| n.matches(&argv, &env)) {
-            scan.found.push(Found {
+        if let Some(search) = searches
+            .iter()
+            .position(|search| search.needle.matches(&argv, &env))
+        {
+            let found = Found {
                 pid,
                 pgid: info.pgid,
-                needle,
+                search,
                 id: info.id,
-            });
+            };
+            if searches[search].scope.ends(pid, &procs) {
+                scan.found.push(found);
+            } else {
+                scan.spared.push(found);
+            }
         }
     }
     scan
@@ -170,6 +192,20 @@ pub(crate) fn still_running(found: &Found) -> bool {
     os::info(found.pid).is_some_and(|info| info.id == found.id)
 }
 
+/// The kernel's identity of a running process.
+pub(crate) fn identity(pid: i32) -> Option<u64> {
+    os::info(pid)
+        .filter(|info| !info.zombie)
+        .map(|info| info.id)
+}
+
+/// The file name of the program a process runs, for the log: never its path or arguments.
+pub(crate) fn program_name(pid: i32) -> String {
+    os::program(pid)
+        .and_then(|path| Some(path.file_name()?.to_string_lossy().into_owned()))
+        .unwrap_or_else(|| "unknown".into())
+}
+
 /// The process group of this process: a sweep never signals it.
 pub(crate) fn own_group() -> i32 {
     // SAFETY: getpgrp has no preconditions.
@@ -179,6 +215,7 @@ pub(crate) fn own_group() -> i32 {
 #[cfg(target_os = "macos")]
 mod os {
     use super::{Found, Info};
+    use std::path::PathBuf;
 
     /// `PROC_PIDUNIQIDENTIFIERINFO` and its record (xnu `sys/proc_info.h`; libc does not carry them).
     const PROC_PIDUNIQIDENTIFIERINFO: libc::c_int = 17;
@@ -187,10 +224,31 @@ mod os {
     struct UniqueIdentifierInfo {
         uuid: [u8; 16],
         unique_id: u64,
+        /// Rewritten when an orphan executes another program, so it does not name the process that started this one.
         parent_unique_id: u64,
         id_version: i32,
-        reserved: [u32; 1],
-        reserved2: [u64; 2],
+        /// `id_version` of the process that started this one, kept for life; 0 on a system that does not report it.
+        original_parent_version: i32,
+        reserved: [u64; 2],
+    }
+
+    fn started_by_launchd(info: &UniqueIdentifierInfo) -> bool {
+        static LAUNCHD: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
+        let launchd = *LAUNCHD.get_or_init(|| {
+            pid_info::<UniqueIdentifierInfo>(1, PROC_PIDUNIQIDENTIFIERINFO)
+                .map_or(0, |info| info.id_version)
+        });
+        launchd != 0 && info.original_parent_version == launchd
+    }
+
+    pub(super) fn program(pid: i32) -> Option<PathBuf> {
+        use std::os::unix::ffi::OsStringExt;
+        let mut path = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+        let size = u32::try_from(path.len()).ok()?;
+        // SAFETY: proc_pidpath writes at most `size` bytes into the buffer.
+        let len = unsafe { libc::proc_pidpath(pid, path.as_mut_ptr().cast(), size) };
+        path.truncate(usize::try_from(len).ok().filter(|len| *len > 0)?);
+        Some(std::ffi::OsString::from_vec(path).into())
     }
 
     /// Every pid, or None when the list could not be read whole (a full buffer may have cut it short).
@@ -230,16 +288,20 @@ mod os {
         if zombie {
             return Some(Info {
                 uid: bsd.pbi_uid,
+                ppid: i32::try_from(bsd.pbi_ppid).ok()?,
                 pgid: i32::try_from(bsd.pbi_pgid).ok()?,
                 id: 0,
+                by_launchd: false,
                 zombie,
             });
         }
         let unique: UniqueIdentifierInfo = pid_info(pid, PROC_PIDUNIQIDENTIFIERINFO)?;
         Some(Info {
             uid: bsd.pbi_uid,
+            ppid: i32::try_from(bsd.pbi_ppid).ok()?,
             pgid: i32::try_from(bsd.pbi_pgid).ok()?,
             id: unique.unique_id,
+            by_launchd: started_by_launchd(&unique),
             zombie,
         })
     }
@@ -338,6 +400,7 @@ mod os {
     use super::{Found, Info};
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     use std::os::unix::fs::MetadataExt;
+    use std::path::PathBuf;
 
     pub(super) fn all_pids() -> Option<Vec<i32>> {
         let entries = std::fs::read_dir("/proc").ok()?;
@@ -355,8 +418,9 @@ mod os {
         Some(pids)
     }
 
-    /// `/proc/<pid>/stat`: the state (field 3), the process group (field 5) and the start time since boot (field 22).
-    fn stat(pid: i32) -> Option<(u8, i32, u64)> {
+    /// `/proc/<pid>/stat`: the state (field 3), the parent (field 4), the process group (field 5) and the start time
+    /// since boot (field 22).
+    fn stat(pid: i32) -> Option<(u8, i32, i32, u64)> {
         let text = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
         let fields: Vec<&str> = text
             .get(text.rfind(')')? + 1..)?
@@ -364,6 +428,7 @@ mod os {
             .collect();
         Some((
             *fields.first()?.as_bytes().first()?,
+            fields.get(1)?.parse().ok()?,
             fields.get(2)?.parse().ok()?,
             fields.get(19)?.parse().ok()?,
         ))
@@ -371,13 +436,19 @@ mod os {
 
     pub(super) fn info(pid: i32) -> Option<Info> {
         let uid = std::fs::metadata(format!("/proc/{pid}")).ok()?.uid();
-        let (state, pgid, id) = stat(pid)?;
+        let (state, ppid, pgid, id) = stat(pid)?;
         Some(Info {
             uid,
+            ppid,
             pgid,
             id,
+            by_launchd: false,
             zombie: matches!(state, b'Z' | b'X'),
         })
+    }
+
+    pub(super) fn program(pid: i32) -> Option<PathBuf> {
+        std::fs::read_link(format!("/proc/{pid}/exe")).ok()
     }
 
     fn pidfd_open(pid: i32) -> std::io::Result<OwnedFd> {
@@ -394,7 +465,7 @@ mod os {
         // The pidfd pins the process the pid named when it was opened; the start time read after it proves that
         // process is the one the scan found (a reused pid starts later).
         let pidfd = pidfd_open(found.pid);
-        if stat(found.pid).map(|(_, _, start)| start) != Some(found.id) {
+        if stat(found.pid).map(|(_, _, _, start)| start) != Some(found.id) {
             return false;
         }
         match pidfd {
@@ -462,6 +533,7 @@ mod os {
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 mod os {
     use super::{Found, Info};
+    use std::path::PathBuf;
 
     /// Other Unix systems: no process table reader, so no pass is complete and no record is ever removed.
     pub(super) fn all_pids() -> Option<Vec<i32>> {
@@ -469,6 +541,10 @@ mod os {
     }
 
     pub(super) fn info(_pid: i32) -> Option<Info> {
+        None
+    }
+
+    pub(super) fn program(_pid: i32) -> Option<PathBuf> {
         None
     }
 
@@ -491,7 +567,7 @@ mod os {
 
 #[cfg(test)]
 mod tests {
-    use super::{Found, Needle, parse_procargs2, signal};
+    use super::{Found, Needle, Scope, Search, parse_procargs2, signal};
     use std::path::Path;
     use std::process::Command;
 
@@ -507,7 +583,7 @@ mod tests {
         Found {
             pid,
             pgid,
-            needle: 0,
+            search: 0,
             id: info.id,
         }
     }
@@ -544,10 +620,13 @@ mod tests {
         );
         // Let the children exec (bounded): their arguments are read once they run their own image.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        let needles = [Needle::new(&marker, None)];
+        let mut searches = [Search {
+            needle: Needle::new(&marker, None),
+            scope: Scope::Launch,
+        }];
         let mut pids = Vec::new();
         while std::time::Instant::now() < deadline {
-            let pass = super::scan(&needles);
+            let pass = super::scan(&mut searches);
             pids = pass.found.iter().map(|found| found.pid).collect::<Vec<_>>();
             pids.sort_unstable();
             if pids.len() >= 2 {

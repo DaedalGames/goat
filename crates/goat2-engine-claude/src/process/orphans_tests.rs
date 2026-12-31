@@ -122,6 +122,30 @@ fn gone_within(pid: i32, limit: Duration) -> bool {
     !alive(pid)
 }
 
+/// What `run` logs on this thread.
+fn logged(run: impl FnOnce()) -> String {
+    #[derive(Clone, Default)]
+    struct Capture(std::sync::Arc<Mutex<Vec<u8>>>);
+    impl Write for Capture {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let capture = Capture::default();
+    let writer = capture.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_ansi(false)
+        .finish();
+    tracing::subscriber::with_default(subscriber, run);
+    let bytes = capture.0.lock().unwrap().clone();
+    String::from_utf8(bytes).unwrap()
+}
+
 /// A long-running system binary: macOS hides the environment of `/sbin/ping` (SIP), the case #5694 reported.
 fn long_command() -> &'static str {
     if cfg!(target_os = "macos") {
@@ -295,8 +319,19 @@ fn a_sweep_ends_the_commands_of_a_launch_and_spares_everything_else() {
     sleep.arg("600");
     let sibling = Quiet::start(sleep);
 
-    let signalled = registry.sweep_owned(owner_id(), 0);
+    let mut signalled = 0;
+    let logged = logged(|| signalled = registry.sweep_owned(owner_id(), 0));
     assert!(signalled > 0);
+    let line = logged
+        .lines()
+        .find(|line| line.contains(&format!("pid={}", launched.pid())))
+        .unwrap_or_else(|| panic!("the signalled process is not in the log: {logged}"));
+    assert!(
+        line.contains("signal=\"SIGTERM\"") && line.contains("program=\""),
+        "{line}"
+    );
+    // Names only: no argument or environment of the process.
+    assert!(!logged.contains(&marker) && !logged.contains("command.pid"));
     assert!(
         gone_within(command, Duration::from_secs(5)),
         "the launch's command survived the sweep"
@@ -310,6 +345,28 @@ fn a_sweep_ends_the_commands_of_a_launch_and_spares_everything_else() {
         !registry.record_dir(&marker).exists(),
         "the record of a swept launch stays"
     );
+}
+
+/// A second sweep waits for the first, which removes the record, or a removal stopped halfway: what such a record
+/// said about its launch is gone, so nothing may be ended by it.
+#[test]
+fn a_record_that_is_being_removed_ends_nothing() {
+    let scratch = Scratch::new("retired");
+    let registry = ProcessRegistry::install(scratch.dir.join("claude-processes")).unwrap();
+    let marker = crate::util::uuid();
+    let prefix = registry.register(&marker).unwrap();
+    let mut marked = Command::new("/bin/sh");
+    marked.args([
+        "-c",
+        &format!("# GOAT2_CLAUDE_CLI_MARKER={marker}\n{}; :", long_command()),
+    ]);
+    std::os::unix::process::CommandExt::process_group(&mut marked, 0);
+    let marked = Quiet::start(marked);
+    let _group = GroupGuard(marked.pid());
+    std::fs::remove_file(prefix).unwrap();
+    assert_eq!(registry.sweep_owned(owner_id(), 0), 0);
+    assert!(alive(marked.pid()));
+    assert!(!registry.record_dir(&marker).exists());
 }
 
 #[test]
