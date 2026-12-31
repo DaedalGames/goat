@@ -346,8 +346,9 @@ fn a_plan_never_shows_the_secrets_it_carries() {
     let with = |server: Value| json!([set("a", "mcpServers", json!({"a": server}))]);
     let server = json!({"transport": "stdio", "command": "c", "env": {"KEY": {"kind": "value", "value": "hunter2"}}});
     let address = "https://me:hunter2@h.example/mcp?a=1&api_key=hunter2#x";
-    let args = "--api-key hunter2 --token=hunter2 --header=Cookie:hunter2";
-    let args: Vec<&str> = args.split(' ').collect();
+    let args = "--api-key|hunter2|--token=hunter2,https://h|--header=X: a; Cookie: hunter2|note: key=hunter2|\
+        https://h/?header=Cookie:hunter2&next=https://me:hunter2@e/|--token=hunter2;at=https://h";
+    let args: Vec<&str> = args.split('|').map(str::trim).collect();
     for steps in [
         create("hunter2"),
         act(json!({"type": "rotate_secret", "id": "s", "value": "hunter2"})),
@@ -373,9 +374,15 @@ fn a_plan_never_shows_the_secrets_it_carries() {
         assert!(read_back.steps()[0].action.is_masked(), "{shown}");
         assert_eq!(read_back.plan_hash(), plan.plan_hash());
     }
-    let plain = json!({"url": "https://h.example/mcp?a=1", "args": ["--port", "1", "a:b", "x=y"]});
+    let plain = json!([
+        "https://h/mcp?a=1",
+        "a:b",
+        "x=y",
+        "--format=value:json",
+        "--sort=key:asc"
+    ]);
     assert!(!goat2_contracts::carries_secret(&plain));
-    let named = json!({"secretRef": "prod"});
+    let named = json!({"secretRef": "secret:a"});
     assert!(goat2_contracts::carries_secret(&named));
     assert_eq!(goat2_contracts::mask_secrets(named.clone()), named);
     let hash = |value: &str| plan(create(value)).unwrap().plan_hash();

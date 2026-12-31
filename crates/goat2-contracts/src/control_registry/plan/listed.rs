@@ -170,7 +170,8 @@ fn hide(value: &mut Value, secret: bool) {
             }
         }
         Value::Object(fields) => {
-            for (field, value) in fields {
+            // The name of a Vault item stays, so a person sees which one they approve.
+            for (field, value) in fields.iter_mut().filter(|(field, _)| *field != "secretRef") {
                 hide(value, holds_secret(field));
             }
         }
@@ -184,45 +185,47 @@ fn mark(text: &str) -> String {
     format!("{MASK}{mark:016x}]")
 }
 
-/// Hides the sign-in and the secret parameters of an address, and the value of a secret name=value or header. The rest
-/// stays, so a person sees which program or server they approve.
+/// Hides what follows every secret name and = or :, and the sign-in of every address. In an address a value ends at the
+/// next parameter, elsewhere at the end. The rest stays, so a person sees which program or server they approve.
 fn hide_inside(text: &str) -> String {
-    let Some((scheme, rest)) = text.split_once("://") else {
-        return hide_pair(text, &['=', ':']);
-    };
-    let (authority, tail) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
-    let authority = match authority.rsplit_once('@') {
-        Some((user, host)) => format!("{}@{host}", mark(user)),
-        None => authority.to_owned(),
-    };
-    let parts = tail.split_inclusive(['?', '&', '#']).map(|part| {
-        let end = part.trim_end_matches(['?', '&', '#']);
-        hide_pair(end, &['=']) + &part[end.len()..]
-    });
-    format!("{scheme}://{authority}{}", parts.collect::<String>())
+    let (mut out, mut rest) = (String::with_capacity(text.len()), text);
+    while let Some(at) = rest.find(['=', ':']) {
+        let (head, tail) = rest.split_at(at + 1);
+        out.push_str(head);
+        rest = tail;
+        let is_header = head.ends_with(':');
+        let before = out[..out.len() - 1].trim_end();
+        let is_name = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-');
+        let name = before.rsplit(|c| !is_name(c)).next().unwrap_or_default();
+        let end = if names_secret(name) && !(is_header && name.eq_ignore_ascii_case("key")) {
+            let next = rest.find(['&', '#']).filter(|_| out.contains("://"));
+            next.unwrap_or(rest.len())
+        } else if let Some(address) = rest.strip_prefix("//").filter(|_| is_header) {
+            let host_end = address.find(['/', '?', '#', '&']);
+            let Some(user) = address[..host_end.unwrap_or(address.len())].rfind('@') else {
+                continue;
+            };
+            out.push_str("//");
+            rest = address;
+            user
+        } else {
+            continue;
+        };
+        let (value, after) = rest.split_at(end);
+        let shown = value.trim_start();
+        out.push_str(&value[..value.len() - shown.len()]);
+        if !shown.is_empty() {
+            out.push_str(&mark(shown));
+        }
+        rest = after;
+    }
+    out + rest
 }
 
-fn hide_pair(text: &str, separators: &[char]) -> String {
-    let Some(at) = text.find(separators) else {
-        return text.to_owned();
-    };
-    let (name, value) = (&text[..at], &text[at + 1..]);
-    if value.is_empty() || name.contains(' ') {
-        return text.to_owned();
-    }
-    if !names_secret(name) {
-        return format!("{}{}", &text[..=at], hide_pair(value, separators));
-    }
-    format!("{}{}", &text[..=at], mark(value))
-}
-
-/// Like a field name, with the short names addresses, flags and headers use.
+/// Whether a value after this name in a text, or after this flag, is a secret.
 fn names_secret(name: &str) -> bool {
-    let name = name
-        .trim_start_matches('-')
-        .to_lowercase()
-        .replace('-', "_");
-    holds_secret(&name)
+    let name = name.trim_start_matches('-').to_lowercase();
+    has_secret_part(&name)
         || matches!(
             &*name,
             "key" | "auth" | "authorization" | "cookie" | "sig" | "signature"
@@ -231,10 +234,13 @@ fn names_secret(name: &str) -> bool {
 
 fn holds_secret(field: &str) -> bool {
     let field = field.to_lowercase();
-    // The name of a Vault item stays, so a person sees which one they approve.
-    matches!(&*field, "value" | "email")
-        || field != "secretref"
-            && ["token", "secret", "password", "apikey", "api_key"]
-                .iter()
-                .any(|part| field.contains(part))
+    matches!(&*field, "value" | "email") || has_secret_part(&field)
+}
+
+fn has_secret_part(name: &str) -> bool {
+    [
+        "token", "secret", "password", "apikey", "api_key", "api-key",
+    ]
+    .iter()
+    .any(|part| name.contains(part))
 }

@@ -33,10 +33,21 @@ settings showed no value.
 - The token of a new remote MCP client passes the router's token filter once: in the step that made it, in the direct answer of
   control.run. Every other place hides it.
 
-**Review.** gemini-4-hydrogen, two rounds. At ad367f1ed3: 0 P0, 2 P1, 2 P2, 4 P3. At 6dea6cad6b: 0 P0, 1 P1, 2 P2 and at least 2 P3
-(the report arrived cut off). Every P1 and P2 is fixed. The P1 of round two: a turn narrowed while a plan ran still got its remaining
-steps, and now each batch checks the mode first. Not taken: hiding values in the plan that control.plan returns, because an agent
-sends that plan back and would save the hidden text as the value. The open P3 of round one are among the limits.
+**Review.** gemini-4-hydrogen, three rounds.
+
+| Commit | P0 | P1 | P2 | P3 |
+|---|---|---|---|---|
+| ad367f1ed3 | 0 | 2 | 2 | 4 |
+| 6dea6cad6b | 0 | 1 | 2 | at least 2 (the report arrived cut off) |
+| 29144054e0 (fixes only) | 0 | 1 | 1 | 1 |
+
+Every P1 and P2 is fixed. Round two: a turn narrowed while a plan ran still got its remaining steps, and now each batch checks the
+mode first. Round three: secrets deeper inside an argument were shown, and now one scan finds every secret name and address. Its
+examples are test cases. That last fix had no further review.
+
+Not taken: hiding values in the plan that control.plan returns, because an agent sends that plan back and would save the hidden text
+as the value. Also not taken: keeping a new client token when a call to surface.call goes straight to Service::call, because the MCP
+endpoint unwraps goat_call before that.
 
 **Limits.**
 
