@@ -45,7 +45,7 @@ First pull request (2026-12-31):
 
 - Built extension and Rust broker with scratch profiles on macOS. Aside 2.0 connects as `aside`, Google
   Chrome 159 connects as `chrome`, and `open_tab` answers ok in both.
-- `cargo test --locked -p goat2-host-screen --lib -- chrome_bridge engines tabs`: 356 passed, 2 failed.
+- `cargo test --locked -p goat2-host-screen --lib -- chrome_bridge engines tabs`: 355 passed, 2 failed.
   Both failures are in `shot_browser_tests` and compare `/var` with `/private/var`. They fail the
   same way at the baseline.
 - `goat2-host-skills` 179 passed, `goat2-host-core` instructions 34 and prompt budget 3 passed,
