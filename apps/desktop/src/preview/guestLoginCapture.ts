@@ -45,7 +45,7 @@ const WRONG = /(?:incorrect|invalid|wrong|not (?:match|recogni[sz]ed)|doesn.t ma
 const HELP = /\b(?:forgot|show|hide|reveal|vergessen|anzeigen|afficher|mostrar)\b|찾기|잊|보기|표시|숨기|忘|显示|隐藏|表示|oubli|olvid|esquec|забыл|показать|\b(?:with|via|using|mit|avec|con|com) (?:google|apple|facebook|github|microsoft|kakao|naver|sso|a passkey)/iu;
 /** Signs in with another account or as nobody. */
 const OTHER_WAY = /\breset\b|\b(?:with|via|using|mit|avec|con|com)\b(?!.*(?:e-?mail|password))|google|facebook|github|kakao|naver|passkey|guest|재설정|카카오|네이버|구글|애플|패스키|게스트|비회원|重置|访客|游客|パスキー|ゲスト|\bgast\b|invité|invitado|convidado|гост/iu;
-const USERNAME = /^(?:user|login|account|id|uid)$|(?:user|login|account|member)[\s_-]?(?:name|id)|e-?mail|identifier|loginfmt|아이디|이메일/iu;
+const USERNAME = /^(?:user|login|account|id|uid)$|(?:user|login|account|member)[\s_-]?(?:name|id)|identifier|loginfmt|아이디/iu;
 const IGNORED = ["1p-ignore", "lpignore", "bwignore", "bro-ignore"].map((name) => "[data-" + name + ']:not([data-' + name + '="false"])').join();
 const CONTROL = "button, input[type=submit], input[type=image], input[type=button], a[href], [role=button]";
 const ALERTS = "[role=alert], [aria-live=assertive], [class*=error i], [id*=error i]";
@@ -87,10 +87,13 @@ const inputsIn = (scope: ParentNode): HTMLInputElement[] =>
     .filter((field): field is HTMLInputElement => field instanceof HTMLInputElement && isText(field));
 const scopeOf = (element: Element): ParentNode =>
   (element as HTMLInputElement).form ?? element.closest("form, dialog, [role=dialog]") ?? (element.getRootNode() as ParentNode);
-const isEmail = (field: HTMLInputElement): boolean => /\bemail\b/u.test(field.autocomplete) || field.type === "email";
 /** Of user[email] only the last part tells what the field is. */
+const isNamed = (field: HTMLInputElement, pattern: RegExp): boolean =>
+  [field.name.split(/[[\].]+/u).filter(Boolean).at(-1) ?? "", field.id].some((name) => pattern.test(name));
+const isEmail = (field: HTMLInputElement): boolean =>
+  /\bemail\b/u.test(field.autocomplete) || field.type === "email" || isNamed(field, /e-?mail|이메일/iu);
 const namesUser = (field: HTMLInputElement): boolean =>
-  /\busername\b/u.test(field.autocomplete) || isEmail(field) || [field.name.split(/[[\].]+/u).filter(Boolean).at(-1) ?? "", field.id].some((name) => USERNAME.test(name));
+  /\busername\b/u.test(field.autocomplete) || isEmail(field) || isNamed(field, USERNAME);
 /** Shadow roots end closest(), so the search goes on at the host. */
 const isIgnored = (element: Element | null | undefined): boolean => {
   for (let at = element; at; at = (at.getRootNode() as Partial<ShadowRoot>).host) if (at.closest(IGNORED)) return true;
@@ -109,9 +112,14 @@ const passwordIn = (scope: ParentNode): HTMLInputElement | undefined => {
     (filled.length > 1 ? filled.find((field) => /\bnew-password\b/u.test(field.autocomplete)) : undefined) ?? filled[0];
 };
 const SOLID = "img, svg, canvas, video, iframe, input, button";
-/** Whether the page shows anything. An app may put its whole page into a box without a size of its own. */
-const isDrawn = (): boolean => document.body !== null && [document.body, ...[...document.body.querySelectorAll("*")].slice(0, 5_000)].some((element) =>
-  (element.matches(SOLID) || [...element.childNodes].some((node) => node.nodeType === Node.TEXT_NODE && node.textContent?.trim() !== "")) && visible(element));
+/** Whether the page shows anything. An app may put its whole page into a box without a size of its own, or into a shadow root. */
+const isDrawn = (): boolean => document.body !== null && [document.body, ...[...document.body.querySelectorAll("*:not(svg *, script, style)")].slice(0, 5_000)].some((element) =>
+  (element.matches(SOLID) || (element.localName.includes("-") && element.getBoundingClientRect().height > 0) || [...element.childNodes].some((node) => node.nodeType === Node.TEXT_NODE && node.textContent?.trim() !== "")) && visible(element));
+const isSubmit = (element: Element | null): element is HTMLButtonElement | HTMLInputElement =>
+  (element instanceof HTMLButtonElement || element instanceof HTMLInputElement) && element.form !== null && /^(?:submit|image)$/u.test(element.type);
+/** "Continue as guest" beside a plain sign-in button of the same form. Alone, a name like "Sign in to GitHub" is the sign-in. */
+const isOtherWay = (submitter: HTMLElement | null, form: HTMLFormElement): boolean => submitter !== null && OTHER_WAY.test(labelOf(submitter)) &&
+  [...HTMLFormElement.prototype.querySelectorAll.call(form, "button, input")].some((other) => other !== submitter && isSubmit(other) && !OTHER_WAY.test(labelOf(other)));
 /** Told apart by a number, so no text of the page is kept. */
 const signOf = (text: string): number => [...text].reduce((sum, char) => (Math.imul(sum, 31) + (char.codePointAt(0) ?? 0)) | 0, 7);
 const errorSigns = (roots: readonly ParentNode[], passwordVisible: boolean): number[] => roots.flatMap((root) => [
@@ -195,7 +203,7 @@ class SignInWatch {
     if (HELP.test(label) || OTHER_WAY.test(label)) return this.#setAside();
     const signsIn = SIGN_IN.test(label);
     if (LEAVE.test(label) || (control.matches("a[href]") && !signsIn)) return this.#stop();
-    const submits = (control instanceof HTMLButtonElement || control instanceof HTMLInputElement) && control.form && /^(?:submit|image)$/u.test(control.type);
+    const submits = isSubmit(control);
     if (submits || signsIn) return this.#submitted(this.#attempt && !submits ? scopeOf(this.#attempt.field) : scopeOf(control));
     this.#pressed(control);
   };
@@ -203,7 +211,7 @@ class SignInWatch {
   readonly onSubmit = (event: Event): void => {
     const { submitter } = event as SubmitEvent;
     if (!event.isTrusted || !navigator.userActivation.isActive || (submitter && HELP.test(labelOf(submitter)))) return;
-    if (event.target instanceof HTMLFormElement) this.#submitted(event.target);
+    if (event.target instanceof HTMLFormElement && !isOtherWay(submitter, event.target)) this.#submitted(event.target);
   };
 
   readonly onLeave = (): void => {
