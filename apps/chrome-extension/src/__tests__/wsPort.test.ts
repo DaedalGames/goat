@@ -165,10 +165,10 @@ it("carries whole frames in records and refuses the rest", () => {
 });
 
 /** A carrier whose sockets give the recorded answers, with the random values they were recorded for. */
-async function recordedCarrier() {
+async function recordedCarrier(pairing = host.pairing) {
   const storage = new MemoryStorage();
   const sockets: RecordedHost[] = [];
-  const answers = [host.pairing, host.again].map((messages) => messages.map(bytes));
+  const answers = [pairing, host.again].map((messages) => messages.map(bytes));
   const seeds = [0x40, 1, 2, 3, 0x20];
   vi.spyOn(crypto, "getRandomValues").mockImplementation(
     (array) => ((array as unknown as Uint8Array).fill(seeds.shift() ?? 0x50), array),
@@ -222,10 +222,13 @@ it("keeps a pairing for later connections and spends a code on one", async () =>
 });
 
 it("does not bring back a pairing that was forgotten while it finished", async () => {
-  const { carrier, sockets, saved } = await recordedCarrier();
+  const [last] = host.pairing.slice(2);
+  const { carrier, sockets, saved } = await recordedCarrier(host.pairing.slice(0, 2));
   const pairing = carrier.pair(host.code);
   await vi.waitFor(() => expect(sockets[0]?.sent).toBe(4));
   await Promise.all([carrier.forget(), pairing]);
+  sockets[0]!.dispatchEvent(new MessageEvent("message", { data: bytes(last!).buffer }));
   await new Promise(setImmediate);
-  expect([carrier.isPaired(), Object.keys((await saved()) as object)]).toEqual([false, ["browserKey"]]);
+  expect([carrier.isPaired(), carrier.failure]).toEqual([false, null]);
+  expect(Object.keys((await saved()) as object)).toEqual(["browserKey"]);
 });
