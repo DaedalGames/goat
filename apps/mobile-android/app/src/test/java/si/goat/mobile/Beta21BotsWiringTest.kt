@@ -1,6 +1,10 @@
 // discipline-allow: test-bloat-ratio Lost words and wrong-chat sends of the dock, whose production file is in navigation/.
 package si.goat.mobile
 
+import si.goat.mobile.navigation.LocalGoatEntryKey
+import si.goat.mobile.features.bots.chat.GoatBotComposerTarget
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.key
 import si.goat.mobile.navigation.DockMessageEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -544,6 +548,63 @@ class Beta21BotsWiringTest {
         ui.settle()
         ui.close()
         assertEquals("" to "go on", text to dock.pending?.text)
+    }
+
+    @Test
+    fun onlyThePageTheDockOpenedTakesItsMessage() {
+        handOver("go on")
+        dock.pending!!.page = 1L
+        var onTop by mutableStateOf(1L)
+        var chat by mutableStateOf("chat a")
+        var ready by mutableStateOf(false)
+        val sentBy = mutableListOf<Long>()
+        val ui = Beta25TestScreen {
+            key(onTop) {
+                var text by remember { mutableStateOf("") }
+                CompositionLocalProvider(LocalGoatEntryKey provides onTop) {
+                    DockMessageEffect(dock, WorkspaceTab.BOTS, if (onTop == 1L) chat else "peer", ready || onTop != 1L, text, true, emptyList(), true, { text = it }) { sentBy += onTop }
+                }
+            }
+        }
+        onTop = 2L
+        ui.settle()
+        assertEquals("go on", dock[WorkspaceTab.BOTS])
+        onTop = 1L
+        ui.settle()
+        ready = true
+        ui.settle()
+        assertEquals(listOf(1L) to "", sentBy to dock[WorkspaceTab.BOTS])
+
+        // The chat of the page changed while it was covered.
+        ready = false
+        handOver("go on")
+        dock.pending!!.page = 1L
+        dock.pending!!.destination = "chat a"
+        onTop = 2L
+        ui.settle()
+        chat = "chat b"
+        ready = true
+        onTop = 1L
+        ui.settle()
+        ui.close()
+        assertEquals(listOf(1L) to "go on", sentBy to dock[WorkspaceTab.BOTS])
+    }
+
+    @Test
+    fun theDocksWordsNeverGoToARecipientPickedBefore() {
+        handOver("ship it")
+        openChat(before = {
+            viewModel.load()
+            idle(20)
+            viewModel.setComposerTarget(GoatBotComposerTarget("ops", "Ops"))
+        })
+        assertEquals("ship it", viewModel.uiState.value.composerText)
+        assertEquals(emptyList<String>(), shipItWasSentTo())
+        viewModel.setComposerTarget(null)
+        idle()
+        tap("Send message")
+        assertEquals(listOf("thr-bot"), shipItWasSentTo())
+        assertFalse("ops" in bridge.sentRpcs.single { "ship it" in it.paramsJson }.paramsJson)
     }
 
     @Test

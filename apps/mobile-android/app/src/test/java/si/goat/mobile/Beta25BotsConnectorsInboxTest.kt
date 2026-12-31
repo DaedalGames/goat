@@ -1237,6 +1237,8 @@ class Beta25BotsConnectorsInboxTest {
         ui.await("the roster") { ui.has("Scout") }
         ui.type("Message GOAT", "ship it")
         assertTrue("No page opened: ${ui.texts()}", ui.has("Scout") && ui.isEnabled("Send message"))
+        ui.click("Send message")
+        ui.await("the page the dock opened sends it") { live.bridge.sentRpcs.count { "ship it" in it.paramsJson } == 1 }
     }
 
     @Test
