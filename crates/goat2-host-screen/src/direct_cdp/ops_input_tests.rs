@@ -928,7 +928,7 @@ const LISTS: &str = r#"<!doctype html><p id="out">log:</p>
 <select id="gone" style="display:none"><option>a</option><option>b</option></select><select id="veiled" style="visibility:hidden"><option>a</option><option>b</option></select>
 <select id="anew" onchange="const next = this.cloneNode(true); next.value = this.value; this.replaceWith(next)"><option>a</option><option>b</option></select>
 <select id="reused" onchange="this.options[1].value = 'c'"><option>a</option><option>b</option></select><select id="speaks" onchange="for (const o of this.options) o.label = o.value + '!'"><option>a</option><option>b</option></select>
-<select id="back" onchange="this.value = 'a'"><option>a</option><option>b</option></select><select id="later" onchange="Promise.resolve().then(() => this.value = 'a')"><option>a</option><option>b</option></select>
+<select id="back" onchange="this.value = 'a'"><option>a</option><option>b</option></select><select id="later" onchange="setTimeout(() => this.value = 'a', 20)"><option>a</option><option>b</option></select>
 <iframe srcdoc="<select id='torn' onfocus='frameElement.remove()'><option>a</option><option>b</option></select>"></iframe><select id="shuts" onfocus="this.disabled = true"><option>a</option><option>b</option></select>
 <select id="asks" onfocus="confirm('Sure?')"><option>a</option><option>b</option></select><select id="asksLate" onchange="confirm('Sure?')"><option>a</option><option>b</option></select>
 <select id="leaves" onchange="location = '/next'"><option>a</option><option>b</option></select>
@@ -994,6 +994,90 @@ async fn select_refuses_what_is_unclear_and_reports_what_the_page_did() {
     assert!(text.contains(log) && !text.contains("shuts="), "{text}");
     let leaves = json!({"op": "select", "target": selector("#leaves"), "value": "b"});
     ok_parts(run_op(&port, &tab, leaves).await);
+    port.shutdown().await;
+}
+
+const FIELDS: &str = r#"<!doctype html><p id="out">log:</p>
+<input id="plain" value="old text"><textarea id="area">one
+two</textarea><input id="mail" type="email" value="a@b.c"><label id="tag">Name <input id="named" value="old"></label>
+<div id="rich" contenteditable><b>old</b> text</div><input id="late" readonly value="old" onfocus="this.readOnly = false"><input id="same" value="new">
+<input id="cut" maxlength="3" value="old"><input id="caps" value="old" oninput="this.value = this.value.toUpperCase()">
+<input id="keeps" value="old" onbeforeinput="event.preventDefault()"><input id="back" value="old" oninput="setTimeout(() => this.value = 'old', 20)">
+<input id="adds" value="old" oninput="this.value = 'old' + this.value"><input id="wipes" value="old" oninput="this.value = ''">
+<input id="off" disabled value="old"><input id="box" type="checkbox"><input id="day" type="date"><select id="list"><option>a</option></select>
+<div id="form" contenteditable>old <input value="x"></div><div class="cm-editor"><div id="code" contenteditable>old</div></div>
+<input id="secret" type="password" value="old"><input id="turns" value="old" onfocus="this.type = 'password'">
+<input id="moves" value="old" onfocus="plain.focus()"><input id="asks" value="old" onclick="confirm('Sure?')">
+<script>document.addEventListener('input', (e) => out.textContent += ' ' + e.target.id + '=' + (e.target.value ?? e.target.innerText), true);</script>"#;
+
+/// replace says what became of the text: refused before the click, unknown when the page did not take it, and ok only
+/// when the field holds something new.
+#[tokio::test]
+async fn replace_writes_the_whole_field_or_says_that_it_did_not() {
+    let Some(port) = port_or_skip() else { return };
+    let (_server, tab) = open_page(&port, FIELDS).await;
+    let mut wrong = Vec::new();
+    for (id, text, expected) in [
+        ("#plain", "new", "ok"),
+        ("#plain", "", "ok"),
+        ("#area", "1\r\n2", "ok"),
+        ("#mail", "x@y.z", "ok"),
+        ("#tag", "new", "ok"),
+        ("#rich", "new words", "ok"),
+        ("#rich", "", "ok"),
+        ("#late", "new", "ok"),
+        ("#same", "new", "ok"),
+        ("#cut", "longer", "differs"),
+        ("#caps", "new", "differs"),
+        ("#keeps", "new", "lost_channel"),
+        ("#back", "new", "lost_channel"),
+        ("#adds", "new", "lost_channel"),
+        ("#wipes", "new", "lost_channel"),
+        ("#off", "new", "field_mismatch"),
+        ("#box", "new", "field_mismatch"),
+        ("#day", "new", "field_mismatch"),
+        ("#list", "new", "field_mismatch"),
+        ("#form", "new", "field_mismatch"),
+        ("#code", "new", "field_mismatch"),
+        ("#secret", "new", "redaction_refused"),
+        ("#turns", "new", "redaction_refused"),
+        ("#moves", "new", "focus_mismatch"),
+        ("#asks", "new", "lost_channel"),
+    ] {
+        let op = json!({"op": "type_text", "target": selector(id), "text": text, "replace": true});
+        let outcome = serde_json::to_value(run_op(&port, &tab, op).await).unwrap();
+        let differs = outcome["value"]["matches"] == json!(false);
+        let said = if differs {
+            Some("differs")
+        } else {
+            outcome["reason"].as_str().or(outcome["kind"].as_str())
+        };
+        if said != Some(expected) {
+            wrong.push(format!("{id} {text:?}: {said:?}, not {expected}"));
+        }
+        ok_parts(run_op(&port, &tab, json!({"op": "observe"})).await);
+        if id == "#asks" {
+            ok_parts(run_op(&port, &tab, json!({"op": "dialog", "accept": true})).await);
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    let text = page_text(&port, &tab).await;
+    for wrote in [
+        "plain=new",
+        "area=1",
+        "mail=x@y.z",
+        "named=new",
+        "rich=new words",
+        "late=new",
+        "cut=lon",
+    ] {
+        assert!(text.contains(wrote), "{wrote}: {text}");
+    }
+    for untouched in [
+        "keeps=", "secret=", "turns=", "moves=", "asks=", "form=", "code=",
+    ] {
+        assert!(!text.contains(untouched), "{untouched}: {text}");
+    }
     port.shutdown().await;
 }
 

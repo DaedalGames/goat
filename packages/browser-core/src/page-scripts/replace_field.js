@@ -1,0 +1,113 @@
+(function(args, node) {
+  // Three calls replace the text of a field: "looks" judges it before the click, "marks" selects all it holds once the
+  // click has focused it, "took" says what became of the text the host then inserted. Each is a call of its own, so a
+  // dialog the page opens stops the ones after it. isSecretField comes from the scope around this script.
+  // node is the element itself when the host resolved it (a closed shadow root's element has no walker id).
+  var PIN_KEY = "__goat2_replace_pin__";
+  var TEXT_TYPES = ["text", "search", "email", "url", "tel", "number"];
+  var CODE_EDITORS = ".monaco-editor,.cm-editor,.ace_editor,.CodeMirror";
+  var FIELDS = "input,textarea,select,iframe";
+  var pin = globalThis[PIN_KEY];
+  if (pin && pin.key !== args.key) pin = null;
+
+  function lookupId(id) {
+    var reg = globalThis.__goat2_isolated_reg__;
+    var ref = reg && reg.idToEl instanceof Map ? reg.idToEl.get(id) : null;
+    return ref && typeof WeakRef === "function" && ref instanceof WeakRef ? ref.deref() : ref;
+  }
+  function isLive(el) { return Boolean(el && el.isConnected && el.ownerDocument.defaultView); }
+  function isNative(el) { return el.tagName === "INPUT" || el.tagName === "TEXTAREA"; }
+  // The field a click on the element types into: itself, the control of its label, or the editor around it.
+  function fieldOf(el) {
+    var label = typeof el.closest === "function" ? el.closest("label") : null;
+    var at = !isNative(el) && !el.isContentEditable && label && label.control ? label.control : el;
+    while (at.isContentEditable && at.parentElement && at.parentElement.isContentEditable) at = at.parentElement;
+    return at;
+  }
+  // Why the field takes no replacement, or null. A field may be read-only until it has the focus.
+  function refusal(el, focused) {
+    if (isSecretField(el)) return "redaction_refused";
+    if (el.closest(CODE_EDITORS)) return "field_mismatch";
+    if (isNative(el)) {
+      var typed = el.tagName === "TEXTAREA" || TEXT_TYPES.indexOf(el.type) !== -1;
+      return !typed || el.matches(":disabled") || (focused && el.readOnly) ? "field_mismatch" : null;
+    }
+    return el.isContentEditable && !el.querySelector(FIELDS) ? null : "field_mismatch";
+  }
+  function holdsFocus(el) {
+    var active = el.getRootNode().activeElement;
+    return active === el || (!isNative(el) && el.contains(active));
+  }
+  function plain(text) { return String(text).normalize("NFC").replace(/\r\n?/g, "\n").replace(/\u00a0/g, " "); }
+  // An editor ends its last line with a break of its own.
+  function textOf(el) { return isNative(el) ? plain(el.value) : plain(el.innerText).replace(/\n$/, ""); }
+  function selectAll(el) {
+    if (isNative(el)) { el.select(); return; }
+    var range = el.ownerDocument.createRange();
+    range.selectNodeContents(el);
+    var selection = el.ownerDocument.defaultView.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }
+  // Email and number fields do not tell their selection.
+  function isAllSelected(el) {
+    if (isNative(el)) return el.selectionStart === null || (el.selectionStart === 0 && el.selectionEnd === el.value.length);
+    if (textOf(el) === "") return true;
+    return plain(el.ownerDocument.defaultView.getSelection().toString()).trim() === textOf(el).trim();
+  }
+  function wait(ms) { return new Promise(function(resolve) { setTimeout(resolve, ms); }); }
+  // A page that is not painted draws no frame.
+  function drawn() {
+    return Promise.race([new Promise(function(resolve) { requestAnimationFrame(resolve); }), wait(100)]);
+  }
+  // The page kept its old text, dropped the new one, or holds both.
+  function isUnreplaced(now, before, wanted) {
+    if (now === before || now === "") return true;
+    if (before === "" || wanted === "") return false;
+    var at = now.indexOf(wanted);
+    if (at !== -1 && now.slice(0, at) + now.slice(at + wanted.length) === before) return true;
+    return now.length > before.length && now.startsWith(before) && wanted.startsWith(now.slice(before.length));
+  }
+
+  if (args.phase === "looks") {
+    delete globalThis[PIN_KEY];
+    var target = node || lookupId(args.backendNodeId);
+    if (!isLive(target)) return "field_mismatch";
+    var field = fieldOf(target);
+    var why = refusal(field, false);
+    if (why === null) globalThis[PIN_KEY] = { key: args.key, field: field, before: null };
+    return why || "ok";
+  }
+  if (!pin) return "gone";
+  var el = pin.field;
+
+  if (args.phase === "marks") {
+    var check = function() {
+      if (!isLive(el)) return "gone";
+      return holdsFocus(el) ? refusal(el, true) : "focus_mismatch";
+    };
+    var early = check();
+    if (early) return early;
+    selectAll(el);
+    return drawn().then(function() {
+      var late = check();
+      if (late) return late;
+      pin.before = textOf(el);
+      return isAllSelected(el) ? "ok" : "not_selected";
+    });
+  }
+
+  if (pin.before === null) return "gone";
+  var wanted = plain(args.text);
+  var until = performance.now() + 500;
+  return (async function() {
+    while (isLive(el) && textOf(el) === pin.before && pin.before !== wanted && performance.now() < until) await wait(10);
+    // A framework may put the old text back a moment later.
+    await wait(50);
+    if (globalThis[PIN_KEY] === pin) delete globalThis[PIN_KEY];
+    if (!isLive(el)) return "gone";
+    var now = textOf(el);
+    if (now === wanted) return "ok";
+    return isUnreplaced(now, pin.before, wanted) ? "not_replaced" : "differs";
+  })();
+})

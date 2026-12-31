@@ -11,6 +11,18 @@ pub(crate) const OBSERVE_FN: &str = concat!(
     include_str!("../../../../packages/browser-core/src/page-scripts/observe.js"),
     "\n)(opts);\n})"
 );
+/// The replace steps, with the walk's own judgement of what a secret field is around them.
+pub(crate) const REPLACE_FIELD_FN: &str = concat!(
+    "(function (args, node) {\n",
+    include_str!("../../../../packages/browser-core/src/page-scripts/parts/observe_fields.js"),
+    include_str!("../../../../packages/browser-core/src/page-scripts/parts/observe_names.js"),
+    "function isSecretField(el) {\n",
+    "  frame = { doc: el.ownerDocument, win: el.ownerDocument.defaultView };\n",
+    "  var info = fieldInfo(el, frame.win.getComputedStyle(el));\n",
+    "  return Boolean(info && info.sensitive);\n}\nreturn (\n",
+    include_str!("../../../../packages/browser-core/src/page-scripts/replace_field.js"),
+    "\n)(args, node);\n})"
+);
 pub(crate) const QUERY_SELECTOR_FN: &str =
     include_str!("../../../../packages/browser-core/src/page-scripts/query_selector.js");
 pub(crate) const CENTER_BY_ID_FN: &str =
