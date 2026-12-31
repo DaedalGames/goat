@@ -419,17 +419,23 @@ fn clean_up_when_deleted(state: &AccountHttpState) {
     let state = state.clone();
     tokio::spawn(async move {
         for _ in 0..LATE_DELETION_CHECKS {
-            tokio::time::sleep(LATE_DELETION_EVERY).await;
-            let asked = json!({ "op": "account.status" });
-            let Ok(raw) = state.client.call(asked, PEN_STATUS_TIMEOUT).await else {
-                continue;
-            };
-            let status = build_status_payload(&state, Some(&raw), None);
-            if !status.authenticated && !status.mesh_bound && !status.deletion_pending {
-                clear_host_account_caches(&state);
-                remove_paired_browsers(&state).await;
-                return;
+            {
+                let _guard = state.mutation_lock.lock().await;
+                let asked = json!({ "op": "account.status" });
+                if let Ok(raw) = state.client.call(asked, PEN_STATUS_TIMEOUT).await {
+                    let status = build_status_payload(&state, Some(&raw), None);
+                    // Pen says so for as long as the deletion runs or waits for a retry. A later sign-out is none.
+                    if !status.deletion_pending {
+                        let bound = status.mesh_bound && !status.deletion_hold;
+                        if !status.authenticated && !bound {
+                            clear_host_account_caches(&state);
+                            remove_paired_browsers(&state).await;
+                        }
+                        return;
+                    }
+                }
             }
+            tokio::time::sleep(LATE_DELETION_EVERY).await;
         }
     });
 }

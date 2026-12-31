@@ -15,20 +15,24 @@ use super::*;
 
 const MAX_RELAYS: usize = 8;
 
-/// Pen cuts the sessions of a browser it no longer lists, so it hears of a change this much later. The sessions that a
-/// change ends are over at once, and tell their browsers in this time.
+/// Pen cuts the sessions of a browser it no longer lists, so it hears of a removal this much later. Those sessions have
+/// ended by then, and told their browsers.
 const PEN_HEARS_AFTER: Duration = Duration::from_secs(1);
 
 /// Runs until the carrier's `turn` is over or this is dropped, which ends every session.
 pub(super) async fn run(bridge: Arc<WsBridge>, data_dir: PathBuf, turn: u64) {
     let mut state = bridge.watch();
     let is_on = |state: &State| state.turn() == Some(turn);
+    if !is_on(&state.borrow()) {
+        return;
+    }
     bridge.set_route(Err("connecting".into()));
     let (pen_hears, heard) = watch::channel(state.borrow_and_update().clone());
     let mut due = None;
     let (tx, mut streams) = mpsc::channel(MAX_WAITING);
     let on_node = |node: Result<NodeInfo, String>| {
-        if !is_on(&bridge.watch().borrow()) {
+        // An address stored now would not reach the browsers when remote use comes back with the same one.
+        if !is_on(&bridge.watch().borrow()) || !bridge.remote().0 {
             return;
         }
         bridge.set_route(node.and_then(|node| {
@@ -50,7 +54,11 @@ pub(super) async fn run(bridge: Arc<WsBridge>, data_dir: PathBuf, turn: u64) {
     loop {
         tokio::select! {
             () = &mut service => return,
-            Ok(()) = state.changed(), if due.is_none() => due = Some(tokio::time::Instant::now() + PEN_HEARS_AFTER),
+            Ok(()) = state.changed(), if due.is_none() => {
+                let next = state.borrow().listed();
+                let ends_one = pen_hears.borrow().listed().iter().any(|browser| !next.contains(browser));
+                due = Some(tokio::time::Instant::now() + if ends_one { PEN_HEARS_AFTER } else { Duration::ZERO });
+            }
             () = tokio::time::sleep_until(due.unwrap_or_else(tokio::time::Instant::now)), if due.is_some() => {
                 due = None;
                 let now = state.borrow_and_update().clone();
