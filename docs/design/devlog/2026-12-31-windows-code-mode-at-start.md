@@ -18,6 +18,8 @@ Baseline `ebfcb0ba2d`, Windows 11.
 - No wait for agents with a code mode of their own (Codex, OpenCode, Pi) or with code mode off. A waiting session gives its start
   slot back, so these start meanwhile.
 - A withdrawn start (a Stop, a closed thread) ends the wait at once.
+- The test setup `ensure_helper` no longer replaces a helper that is already the same. Windows refuses that while the helper runs, and
+  the earlier test made it more frequent: up to 26 tests of one `goat2-host-mcp-dispatch` run failed on it, 2 or 3 on the baseline.
 
 ## Verification
 Windows, host with fake agents and a held test: four sessions waited, a Codex session started after 0.1 s, all four started within

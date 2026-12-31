@@ -124,8 +124,7 @@ async fn dynamic_capability_delta_injects_cua_and_screen_code_on_enable_and_pres
                         caller_run: None,
                         target_boundary: None,
                         model_override: None,
-                        quoted_message: None,
-                        trigger: None,
+                        quoted_message: None, trigger: None,
                     },
                     tx,
                 )
@@ -525,14 +524,13 @@ async fn a_session_waits_for_the_sandbox_probe_which_no_forged_file_replaces() {
 
     let dir = tempfile::tempdir().unwrap();
     let forged = dir.path().join(LEGACY_PROBE_CACHE_FILE);
-    let passed = r#"{"version":1,"sandbox":"win-appcontainer-v1"}"#;
-    std::fs::write(&forged, passed).unwrap();
+    std::fs::write(&forged, r#"{"version":1,"sandbox":"win-appcontainer-v1"}"#).unwrap();
     let (release, released) = tokio::sync::oneshot::channel::<()>();
     let runner = sandbox_test(released, Ok(()));
     let (host, claude) = claude_code_mode_host(dir.path(), Some(runner)).await;
     assert!(!forged.exists(), "deleted at host open");
-    let waits = async |sessions| {
-        let started = next_prompt(&claude, sessions);
+    let waits = async || {
+        let started = next_prompt(&claude, 0);
         let started = tokio::time::timeout(Duration::from_millis(500), started).await;
         assert!(started.is_err(), "started before the probe passed");
         assert_eq!(
@@ -541,7 +539,7 @@ async fn a_session_waits_for_the_sandbox_probe_which_no_forged_file_replaces() {
         );
     };
     open_claude_thread(&host, "stopped").await;
-    waits(0).await;
+    waits().await;
     let cards = host.store().cards();
     let stopped = cards.iter().find(|c| c.kind == ThreadKind::User).unwrap();
     host.stop_thread(&stopped.id, true).await.unwrap();
@@ -553,11 +551,10 @@ async fn a_session_waits_for_the_sandbox_probe_which_no_forged_file_replaces() {
     .await
     .expect("a stop ends the wait");
 
-    let sessions = claude.start_instructions().len();
     open_claude_thread(&host, "waiting").await;
-    waits(sessions).await;
+    waits().await;
     release.send(()).unwrap();
-    assert!((next_prompt(&claude, sessions).await).contains("<code_mode>"));
+    assert!((next_prompt(&claude, 0).await).contains("<code_mode>"));
     host.shutdown().await;
 }
 
