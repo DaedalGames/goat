@@ -196,8 +196,7 @@ describe("SecretsSettingsPage", () => {
     ] as const) {
       const button = container.querySelector<HTMLButtonElement>(`[data-vault-category="${category}"]`)!;
       await act(async () => { button.click(); });
-      expect(button.getAttribute("aria-pressed")).toBe("true");
-      expect(button.textContent).toContain(String(ids.length));
+      expect([button.getAttribute("aria-pressed"), button.lastElementChild?.textContent]).toEqual(["true", String(ids.length)]);
       expect(shown(), category).toEqual(ids);
       const rotate = [...container.querySelectorAll<HTMLElement>("[data-secret-row]")].filter((row) => findButton(row, "Rotate"));
       expect(rotate.map((row) => row.dataset.secretRow), category).toEqual(ids.filter((id) => ["s1", "s5", "s6"].includes(id)));
@@ -242,9 +241,7 @@ describe("SecretsSettingsPage", () => {
     expect(command).toHaveBeenCalledTimes(3);
 
     const { container: remote } = await renderSecretsPage(store, true);
-    expect(remote.querySelectorAll("[data-secret-row]")).toHaveLength(3);
-    expect(findButton(remote, "Edit")).toBeUndefined();
-    expect(remote.textContent).not.toContain("GOAT encrypts each value");
+    expect([remote.querySelectorAll("[data-secret-row]").length, findButton(remote, "Edit"), remote.textContent?.includes("GOAT encrypts each value")]).toEqual([3, undefined, false]);
   });
 
   it("keeps a refused edit open and never leaves the focus behind", async () => {
