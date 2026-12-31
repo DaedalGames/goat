@@ -117,8 +117,7 @@ impl Rig {
         let url = format!("http://{}/mcp", listener.local_addr().unwrap());
         host.set_mcp_url(url.clone());
         host.start(&[]).await.unwrap();
-        // The tool list depends on it on Windows.
-        host.sandbox_probe().wait_settled().await;
+        host.sandbox_probe().wait_settled().await; // Windows lists goat_run only after it.
         let app = goat2_host::mcp::router(Arc::new(McpSurface(host.clone())));
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         Self {
