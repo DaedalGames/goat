@@ -80,11 +80,7 @@ mod tests {
     #[test]
     fn one_site_is_one_registrable_domain_over_https() {
         for (a, b, same) in [
-            (
-                "https://www.shop.example",
-                "https://id.shop.example:8443",
-                true,
-            ),
+            ("https://a.shop.example", "https://shop.example:444", true),
             ("https://a.co.uk", "https://login.a.co.uk", true),
             ("http://www.shop.example", "https://id.shop.example", false),
             ("https://bank.example", "https://evil.example", false),

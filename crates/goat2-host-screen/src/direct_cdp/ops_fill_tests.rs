@@ -115,6 +115,11 @@ async fn evaluate(port: &DirectCdpTabPort, tab: &Value, expression: &str) -> Res
     }
 }
 
+async fn assert_refused(port: &DirectCdpTabPort, request: Value, reason: &str) {
+    let answer = refusal(send(port, request.clone()).await);
+    assert_eq!(answer, reason, "{request}");
+}
+
 /// The agent can run no script on the tab, so it cannot read what was typed.
 async fn assert_fenced(port: &DirectCdpTabPort, tab: &Value) {
     let answer = evaluate(port, tab, "1").await;
@@ -195,11 +200,7 @@ async fn a_login_fill_is_noticed_by_the_page_and_never_readable_by_the_agent() {
     ] {
         let mut request = op.clone();
         request["tabRef"] = tab.clone();
-        assert_eq!(
-            refusal(send(&port, request).await),
-            "redaction_refused",
-            "{op}"
-        );
+        assert_refused(&port, request, "redaction_refused").await;
     }
     let shot = send(&port, json!({"op": "screenshot", "tabRef": tab})).await;
     let shot = serde_json::to_value(shot).unwrap();
@@ -360,14 +361,11 @@ async fn a_card_and_a_code_go_only_into_fields_made_for_them() {
     }
     let mut point = fill("#pass", "secret");
     point["target"] = json!({"kind": "point", "point": {"x": 5, "y": 5}});
-    assert_eq!(refusal(send(&port, point).await), "params_not_allowed");
+    assert_refused(&port, point, "params_not_allowed").await;
     // Without a target the focused field is filled, and here nothing has the focus.
     let mut focused = fill("#pass", "secret");
     focused.as_object_mut().unwrap().remove("target");
-    assert_eq!(
-        refusal(send(&port, focused.clone()).await),
-        "field_mismatch"
-    );
+    assert_refused(&port, focused.clone(), "field_mismatch").await;
     ok_parts(send(&port, fill("#code", "one_time_code")).await);
     ok_parts(send(&port, json!({"op": "click", "tabRef": tab, "target": {"kind": "selector", "selector": "#pass"}})).await);
     ok_parts(send(&port, focused).await);
@@ -415,7 +413,7 @@ async fn a_frame_takes_only_its_own_origins_login_and_only_inside_its_own_site()
         let host = cross_host.unwrap_or("127.0.0.1");
         let mut request = login(&tab, &format!("http://{host}:{}", other.port));
         request["target"] = element(&port, &tab, |e| e["name"] == "Member email").await;
-        assert_eq!(refusal(send(&port, request).await), "top_origin_mismatch");
+        assert_refused(&port, request, "top_origin_mismatch").await;
         assert!(typed(&page).is_empty() && typed(&other).is_empty());
         assert_eq!(evaluate(&port, &tab, "1").await, Ok(json!(1)));
     }
@@ -434,12 +432,12 @@ async fn a_frame_takes_only_its_own_origins_login_and_only_inside_its_own_site()
     ] {
         let mut request = request.clone();
         request["origin"] = json!(wrong);
-        assert_eq!(refusal(send(&port, request).await), reason);
+        assert_refused(&port, request, reason).await;
     }
     let click = json!({"op": "click", "tabRef": tab, "target": field});
     ok_parts(send(&port, click).await);
     let typing = json!({"op": "type_text", "tabRef": tab, "target": field, "text": "x"});
-    assert_eq!(refusal(send(&port, typing).await), "field_mismatch");
+    assert_refused(&port, typing, "field_mismatch").await;
     let (_, value) = ok_parts(send(&port, request).await);
     assert_eq!(
         value.unwrap()["filledFields"],
@@ -499,17 +497,11 @@ async fn no_fill_goes_to_an_origin_a_script_ran_on_until_every_such_page_is_gone
     let second = open(&port, &address).await;
     evaluate(&port, &first, "1").await.unwrap();
     for tab in [&first, &second] {
-        assert_eq!(
-            refusal(send(&port, login(tab, &at)).await),
-            "redaction_refused"
-        );
+        assert_refused(&port, login(tab, &at), "redaction_refused").await;
     }
     // The other tab was on the origin when the script ran, so it holds the fill back too.
     go(&port, &first, &address).await;
-    assert_eq!(
-        refusal(send(&port, login(&first, &at)).await),
-        "redaction_refused"
-    );
+    assert_refused(&port, login(&first, &at), "redaction_refused").await;
     ok_parts(send(&port, json!({"op": "close", "tabRef": second})).await);
     assert!(typed(&server).is_empty());
     ok_parts(send(&port, login(&first, &at)).await);
@@ -554,7 +546,7 @@ async fn after_a_fill_no_route_or_download_wait_can_test_the_address_for_the_sec
         assert_eq!(refused.as_deref(), Some("redaction_refused"));
     }
     let download = json!({"op": "wait_for_download", "tabRef": tab, "urlIncludes": "ticket=P", "timeoutMs": 100});
-    assert_eq!(refusal(send(&port, download).await), "redaction_refused");
+    assert_refused(&port, download, "redaction_refused").await;
     port.shutdown().await;
 }
 
@@ -621,7 +613,7 @@ async fn direct_cdp_revocation_blocks_screenshot_state_handoff_requires_trusted_
     ] {
         let fill = json!({"op": "fill_secret", "tabRef": tab, "origin": page_origin, "kind": "secret", "value": PASSWORD,
             "target": {"kind": "selector", "selector": selector}});
-        assert_eq!(refusal(send(&port, fill).await), "field_mismatch");
+        assert_refused(&port, fill, "field_mismatch").await;
         let (error, diagnostics) = port
             .take_last_fill_diagnostics(thread_str, tab_ref.tab_id.as_str())
             .unwrap();

@@ -117,17 +117,16 @@ describe("credential fills in frames", () => {
   });
 
   it("sends no secret into a frame unless https pages of its own site are all around it", async () => {
-    for (const [around, answer] of [
-      [["https://example.test"], "ok"], [["https://www.example.test:8443", "https://example.test"], "ok"], [["http://example.test"], "top_origin_mismatch"],
-      [["https://evil.test"], "top_origin_mismatch"], [["https://evil.test", "https://example.test"], "top_origin_mismatch"], [["null"], "top_origin_mismatch"],
+    for (const [field, around, answer] of [
+      [origin, ["https://example.test"], "ok"], [origin, ["https://www.example.test:8443", "https://example.test"], "ok"], [origin, ["http://example.test"], "top_origin_mismatch"],
+      [origin, ["https://evil.test"], "top_origin_mismatch"], [origin, ["https://evil.test", "https://example.test"], "top_origin_mismatch"], [origin, ["null"], "top_origin_mismatch"],
+      ["https://a.github.io", ["https://b.github.io"], "top_origin_mismatch"], ["https://192.0.2.1", ["https://198.51.2.1"], "top_origin_mismatch"],
     ] as const) {
       const { calls, helpers } = nestedFrames({}, ({ method, params }) => method !== "Runtime.callFunctionOn" ? undefined
         : JSON.stringify(params["arguments"]).includes('"pw"') ? filled() : { result: { value: { error: "top_origin_mismatch", ancestors: around } } });
-      assert.equal(await helpers.fillSecretField("t", 7, "pw", origin, "secret", "leaf"), answer, around.join());
+      assert.equal(await helpers.fillSecretField("t", 7, "pw", field, "secret", "leaf"), answer, around.join());
       assert.equal(JSON.stringify(calls).includes('"pw"'), answer === "ok");
     }
-    const shared = nestedFrames({}, answering(() => ({ result: { value: { error: "top_origin_mismatch", ancestors: ["https://b.github.io"] } } })));
-    assert.equal(await shared.helpers.fillSecretField("t", 7, "pw", "https://a.github.io", "secret", "leaf"), "top_origin_mismatch");
   });
 
   it("never reports a fill that may have typed as one that typed nothing", async () => {
