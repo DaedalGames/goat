@@ -1,9 +1,12 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
-import { DEFAULT_RESOLVED_KEYBINDINGS } from "@goat2/client/runtime/shared/keybindings";\nimport { parseKeybindingShortcut } from "@goat2/client/keybinding-shortcut";\nimport { afterEach, expect, it } from "vitest";
+import { DEFAULT_RESOLVED_KEYBINDINGS } from "@goat2/client/runtime/shared/keybindings";
+import { parseKeybindingShortcut } from "@goat2/client/keybinding-shortcut";
+import { afterEach, expect, it } from "vitest";
 import { createTestDom } from "../test/virtualListLayout.ts";
 import { readVoicePreferences, useVoicePreferences, writeVoicePreferences } from "../voice/voicePreferences.ts";
-import { DictationShortcutRows } from "./DictationShortcutRows.tsx";\nimport { dictationShortcutProblem } from "./dictationShortcutRules.ts";
+import { DictationShortcutRows } from "./DictationShortcutRows.tsx";
+import { dictationShortcutProblem } from "./dictationShortcutRules.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 const { cleanup, render } = createTestDom();
