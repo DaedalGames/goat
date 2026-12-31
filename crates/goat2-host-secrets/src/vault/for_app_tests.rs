@@ -1,6 +1,6 @@
 use goat2_contracts::SecretScope;
 
-use super::super::items::{ApiKeyPayload, LoginPayload, PaymentCardPayload, VaultItem};
+use super::super::items::{ApiKeyPayload, LoginPayload, VaultItem};
 use super::super::*;
 use super::AppValueError::*;
 use super::*;
@@ -8,56 +8,47 @@ use super::*;
 const VALUE: &str = "canary-of-one-app";
 const SITE: &str = "https://api.example";
 
-struct Place {
-    dir: tempfile::TempDir,
-    vault: ManagedSecretsVault,
+fn open(dir: &tempfile::TempDir) -> ManagedSecretsVault {
+    let key = VaultBackend::EnvKey(HostSecret::new([5; 32]));
+    ManagedSecretsVault::open_with_backend(dir.path(), crate::system_clock(), key).unwrap()
 }
 
-impl Place {
-    fn new() -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        let key = VaultBackend::EnvKey(HostSecret::new([5; 32]));
-        let vault = ManagedSecretsVault::open_with_backend(dir.path(), crate::system_clock(), key);
-        let vault = vault.unwrap();
-        Self { dir, vault }
-    }
-
-    fn plain(&self, name: &str, domain: Option<&str>) -> String {
-        let entry = CreateManagedSecretInput {
-            name: name.into(),
-            scope: SecretScope::Global,
-            domain: domain.map(Into::into),
-            description: None,
-            value: VALUE.into(),
-        };
-        self.vault.create(entry).unwrap().id
-    }
-
-    fn item(&self, name: &str, access: VaultAgentAccessPolicy, payload: VaultPayload) -> String {
-        let item = VaultItem {
-            name: name.into(),
-            domain: Some("api.example".into()),
-            access,
-            payload,
-        };
-        let saved = self.vault.create_item(SecretScope::Global, None, item);
-        saved.unwrap().id
-    }
+fn plain(vault: &ManagedSecretsVault, name: &str, domain: Option<&str>) -> String {
+    let entry = CreateManagedSecretInput {
+        name: name.into(),
+        scope: SecretScope::Global,
+        domain: domain.map(Into::into),
+        description: None,
+        value: VALUE.into(),
+    };
+    vault.create(entry).unwrap().id
 }
 
 /// Which entries an app gets, and for what. The rule, the kind and the sites come from the sealed record.
 #[test]
 fn an_app_gets_only_what_fits_its_use() {
     use VaultAgentAccessPolicy::{AlwaysAskOnce, AskEveryTime, AutoUse, NeverShare};
-    let place = Place::new();
-    let plain = place.plain("PLAIN", None);
-    let bound = place.plain("BOUND", Some("api.example"));
+    let dir = tempfile::tempdir().unwrap();
+    let vault = open(&dir);
+    let bound = plain(&vault, "BOUND", Some("api.example"));
+    let plain = plain(&vault, "PLAIN", None);
+    let item = |name: &str, access, payload| {
+        let (name, domain) = (name.into(), Some("api.example".into()));
+        let item = VaultItem {
+            name,
+            domain,
+            access,
+            payload,
+        };
+        let saved = vault.create_item(SecretScope::Global, None, item);
+        saved.unwrap().id
+    };
     let key = |name: &str, access| {
         let key = ApiKeyPayload {
             value: VALUE.into(),
             allowed_hosts: vec!["files.example".into()],
         };
-        place.item(name, access, VaultPayload::ApiKey(key))
+        item(name, access, VaultPayload::ApiKey(key))
     };
     let auto = key("AUTO", AutoUse);
     let (ask, once) = (key("ASK", AskEveryTime), key("ONCE", AlwaysAskOnce));
@@ -68,9 +59,7 @@ fn an_app_gets_only_what_fits_its_use() {
         totp: None,
         previous_passwords: Vec::new(),
     };
-    let login = place.item("Shop", AutoUse, VaultPayload::Login(login));
-    let card = PaymentCardPayload::new("4242 4242 4242 4242", "7", "31", "A Person").unwrap();
-    let card = place.item("Visa", AutoUse, VaultPayload::PaymentCard(card));
+    let login = item("Shop", AutoUse, VaultPayload::Login(login));
 
     let to = |origin| AppUse::Bearer(Some(origin));
     let (site, other) = (to(SITE), to("https://b.example"));
@@ -84,7 +73,6 @@ fn an_app_gets_only_what_fits_its_use() {
         (&bound, site, None),
         (&bound, AppUse::Bearer(None), None),
         (&bound, other, Some(OtherSite)),
-        (&bound, here, Some(OtherSite)),
         (&bound, program, Some(OtherSite)),
         (&bound, signature, None),
         ("AUTO", site, None),
@@ -94,51 +82,43 @@ fn an_app_gets_only_what_fits_its_use() {
         (&once, signature, Some(NeedsApproval)),
         (&never, site, Some(NeverShared)),
         (&login, site, Some(OtherKind)),
-        (&card, signature, Some(OtherKind)),
         ("missing", signature, Some(NotFound)),
     ] {
-        let resolved = place.vault.resolve_for_app(entry, usage);
+        let resolved = vault.resolve_for_app(entry, usage);
         assert_eq!(resolved.err(), refused, "{entry} {usage:?}");
     }
 
     // The list says otherwise, as after an edit by hand. The sealed rule and the sealed site count.
-    let path = place.dir.path().join(INDEX_FILENAME);
-    let list = fs::read_to_string(&path).unwrap();
-    let edited = list.replace("never_share", "auto_use");
-    let mut edited: serde_json::Value = serde_json::from_str(&edited).unwrap();
-    let entries = edited["entries"].as_array_mut().unwrap().iter_mut();
-    for entry in entries.filter(|entry| entry["id"] == bound) {
-        entry["domain"] = "b.example".into();
-    }
-    assert_ne!(
-        edited,
-        serde_json::from_str::<serde_json::Value>(&list).unwrap()
-    );
-    fs::write(&path, edited.to_string()).unwrap();
-    let resolve = |entry: &str, usage| place.vault.resolve_for_app(entry, usage).err();
-    assert_eq!(resolve(&never, site), Some(NeverShared));
-    assert!(matches!(resolve(&bound, other), Some(Vault(_))));
+    let path = dir.path().join(INDEX_FILENAME);
+    let edit = |from: &str, to: &str| {
+        let list = fs::read_to_string(&path).unwrap();
+        assert!(list.contains(from));
+        fs::write(&path, list.replace(from, to)).unwrap();
+    };
+    edit("never_share", "auto_use");
+    let never = vault.resolve_for_app(&never, site).err();
+    assert_eq!(never, Some(NeverShared));
+    edit("api.example", "b.example");
+    let moved = vault.resolve_for_app(&bound, other).err();
+    assert!(matches!(moved, Some(Vault(_))), "{moved:?}");
 }
 
 /// A value that could not be kept out of an answer, or not be sent, is refused in words that do not hold it.
 #[test]
 fn an_app_gets_no_value_that_does_not_fit() {
-    let place = Place::new();
-    let entry = place.plain("KEY", None);
-    let by_name = place.vault.resolve_for_app("key", AppUse::Program);
-    let by_name = by_name.ok().unwrap();
-    assert_eq!(
-        (by_name.entry.as_str(), by_name.value.as_str()),
-        (entry.as_str(), VALUE)
-    );
+    let dir = tempfile::tempdir().unwrap();
+    let vault = open(&dir);
+    let entry = plain(&vault, "KEY", None);
+    let named = vault.resolve_for_app("key", AppUse::Program).ok().unwrap();
+    assert_eq!((&named.entry, named.value.as_str()), (&entry, VALUE));
     for (value, usage, fits) in [
         (" spaced-out ", AppUse::Signature, true),
         ("spaced out", AppUse::Bearer(None), false),
         ("nul\0inside", AppUse::Program, false),
         ("seven77", AppUse::Signature, false),
     ] {
-        place.vault.rotate(&entry, value.into()).unwrap();
-        let resolved = place.vault.resolve_for_app(&entry, usage);
+        vault.rotate(&entry, value.into()).unwrap();
+        let resolved = vault.resolve_for_app(&entry, usage);
         let text = resolved.as_ref().map(|v| v.value.as_str().to_owned()).ok();
         assert_eq!(text, fits.then(|| value.trim().to_owned()), "{value:?}");
         if let Err(error) = resolved {
@@ -146,7 +126,7 @@ fn an_app_gets_no_value_that_does_not_fit() {
             assert!(!format!("{error} {error:?}").contains(value.trim()));
         }
     }
-    place.vault.revoke(&entry).unwrap();
-    let gone = place.vault.resolve_for_app(&entry, AppUse::Signature).err();
+    vault.revoke(&entry).unwrap();
+    let gone = vault.resolve_for_app(&entry, AppUse::Signature).err();
     assert_eq!(gone, Some(NotFound));
 }

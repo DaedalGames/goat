@@ -12,7 +12,7 @@ const BEARER: &str = "canary-of-the-bridge";
 /// A server that keeps sessions. The name of a tool says what it does with the call.
 #[derive(Default)]
 struct Fake {
-    /// The method, the tool and the session of each request.
+    /// Each request: the tool of a call, else its method, and the session it names.
     asked: Mutex<Vec<String>>,
     opened: AtomicU64,
     /// Where "away" sends a client.
@@ -20,25 +20,21 @@ struct Fake {
 }
 
 impl Fake {
-    fn asked(&self) -> Vec<String> {
-        std::mem::take(&mut self.asked.lock().unwrap())
+    fn asked(&self) -> String {
+        std::mem::take(&mut *self.asked.lock().unwrap()).join(", ")
     }
 }
 
 async fn handle(State(fake): State<Arc<Fake>>, headers: HeaderMap, body: String) -> Response {
-    let header = |name: &str| {
-        headers
-            .get(name)
-            .map_or("", |value| value.to_str().unwrap())
-    };
+    let header = |name: &str| headers.get(name).map_or("", |v| v.to_str().unwrap());
     let (sent, session) = (header("authorization"), header("mcp-session-id"));
     if !sent.starts_with("Bearer canary-") {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let asked: Value = serde_json::from_str(&body).unwrap();
     let method = asked["method"].as_str().unwrap();
-    let tool = asked["params"]["name"].as_str().unwrap_or("-");
-    let line = format!("{method} {tool} {session}");
+    let tool = asked["params"]["name"].as_str().unwrap_or(method);
+    let line = format!("{tool} {session}").trim_end().to_owned();
     fake.asked.lock().unwrap().push(line);
     let answer = |result: Value| json!({"jsonrpc": "2.0", "id": asked["id"], "result": result});
     let stream = |events: String| ([("content-type", "text/event-stream")], events);
@@ -101,42 +97,32 @@ async fn an_app_talks_to_its_server_in_one_session() {
         let call = json!({"name": tool, "arguments": {}});
         servers.request(&server, "tools/call", call).await
     };
-    let opens = |n: u8| {
-        [
-            "initialize - ".to_owned(),
-            format!("notifications/initialized - s-{n}"),
-        ]
-    };
-
+    let opened = |n: u8| format!("initialize, notifications/initialized s-{n}");
     let echo = call(BEARER, "echo").await.unwrap();
     assert_eq!(echo["content"][0]["text"], "Bearer [REDACTED]");
     let refused = RemoteError::Refused("no Bearer [REDACTED]".into());
     assert_eq!(call(BEARER, "fail").await, Err(refused));
-    let calls = ["tools/call echo s-1", "tools/call fail s-1"].map(str::to_owned);
-    assert_eq!(fake.asked(), [opens(1), calls].concat());
+    let asked = format!("{}, echo s-1, fail s-1", opened(1));
+    assert_eq!(fake.asked(), asked);
 
     // The server has ended the session, so nobody has looked at the call yet. That is tried once more.
     assert_eq!(call(BEARER, "forget").await, Ok(json!({})));
-    let asked = fake.asked();
-    assert_eq!(asked[0], "tools/call forget s-1");
-    assert_eq!((&asked[1..3], asked.len()), (&opens(2)[..], 4));
+    let asked = format!("forget s-1, {}, forget s-2", opened(2));
+    assert_eq!(fake.asked(), asked);
     let gone = Err(RemoteError::Protocol("HTTP 404".into()));
     assert_eq!(call(BEARER, "gone").await, gone);
-    assert_eq!(fake.asked().len(), 4);
+    let asked = format!("gone s-2, {}, gone s-3", opened(3));
+    assert_eq!(fake.asked(), asked);
 
     for tool in ["lost", "busy", "away"] {
-        let failed = call(BEARER, tool).await;
-        assert!(
-            matches!(failed, Err(RemoteError::Protocol(_))),
-            "{failed:?}"
-        );
-        assert_eq!(fake.asked(), [format!("tools/call {tool} s-3")]);
+        let failed = call(BEARER, tool).await.unwrap_err();
+        assert!(matches!(failed, RemoteError::Protocol(_)), "{failed:?}");
+        assert_eq!(fake.asked(), format!("{tool} s-3"));
     }
-    assert!(elsewhere.asked().is_empty());
+    assert_eq!(elsewhere.asked(), "");
 
     assert!(call("canary-after-it", "echo").await.is_ok());
-    let echo = ["tools/call echo s-4".to_owned()];
-    assert_eq!(fake.asked(), [&opens(4)[..], &echo].concat());
+    assert_eq!(fake.asked(), format!("{}, echo s-4", opened(4)));
     let refused = call("another", "echo").await;
     assert_eq!(refused, Err(RemoteError::Unauthorized));
 }
@@ -166,6 +152,7 @@ async fn a_server_is_called_only_where_the_owner_may_mean_it() {
     let private = "it leads to a private network, to this computer or to nobody";
     let private = RemoteError::Address(private);
     let plain = RemoteError::Address("it is not encrypted");
+    let nowhere = RemoteError::Unreachable;
     for (url, on_this_computer, refused) in [
         ("https://inside.example/mcp", false, &private),
         ("https://inside.example/mcp", true, &private),
@@ -175,11 +162,7 @@ async fn a_server_is_called_only_where_the_owner_may_mean_it() {
         ("https://192.168.0.9/mcp", true, &private),
         ("http://127.0.0.1:9/mcp", false, &private),
         ("http://93.184.215.14/mcp", false, &plain),
-        (
-            "https://nowhere.example/mcp",
-            false,
-            &RemoteError::Unreachable,
-        ),
+        ("https://nowhere.example/mcp", false, &nowhere),
     ] {
         let server = RemoteServer {
             app_id: "bridge".into(),
