@@ -71,7 +71,7 @@ async function querySelectorInNestedRoots(session: LiveSession, selector: string
   return typeof backendNodeId === "number" && backendNodeId > 0 ? backendNodeId : null;
 }
 
-// Retry only transient document errors. Invalid selectors must fail immediately.
+// Retry only transient document errors. Invalid selectors must fail immediately. "li >> nth=-1" names one of several matches.
 export async function querySelectorWithRetry(
   sessionFor: SessionLookup,
   tabId: string,
@@ -79,8 +79,11 @@ export async function querySelectorWithRetry(
 ): Promise<{ readonly backendNodeId: number | null } | "devtools_open" | "unavailable" | null> {
   const found = await sessionFor(tabId);
   if (found === null || typeof found === "string") return found;
+  const css = selector.replace(/\s*>>\s*nth=0\s*$/, "");
+  const nth = />>\s*nth=-?\d{1,6}\s*$/.test(css);
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
+      if (nth) return { backendNodeId: await querySelectorInNestedRoots(found, css).catch(() => null) };
       const doc = (await found.send("DOM.getDocument", { depth: 0 })) as { root?: { nodeId?: number } };
       const rootNodeId = doc.root?.nodeId;
       if (typeof rootNodeId !== "number" || rootNodeId <= 0) {
@@ -90,8 +93,8 @@ export async function querySelectorWithRetry(
         }
         return { backendNodeId: null };
       }
-      const match = (await found.send("DOM.querySelector", { nodeId: rootNodeId, selector })) as { nodeId?: number };
-      if (typeof match.nodeId !== "number" || match.nodeId <= 0) return { backendNodeId: await querySelectorInNestedRoots(found, selector).catch(() => null) };
+      const match = (await found.send("DOM.querySelector", { nodeId: rootNodeId, selector: css })) as { nodeId?: number };
+      if (typeof match.nodeId !== "number" || match.nodeId <= 0) return { backendNodeId: await querySelectorInNestedRoots(found, css).catch(() => null) };
       const described = (await found.send("DOM.describeNode", { nodeId: match.nodeId })) as {
         node?: { readonly backendNodeId?: number };
       };

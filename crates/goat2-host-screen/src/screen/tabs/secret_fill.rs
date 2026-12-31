@@ -181,7 +181,7 @@ fn parse_login_delivery(value: &Value) -> crate::secrets::LoginDelivery {
 }
 
 /// The page's password field, for the second step of a login when the cell names no field.
-const PASSWORD_FIELD: &str = "input[type=\"password\"]";
+const PASSWORD_FIELD: &str = "input[type=\"password\"] >> nth=0";
 
 pub(super) fn classify_browser_action_outcome(
     method: TabMethod,

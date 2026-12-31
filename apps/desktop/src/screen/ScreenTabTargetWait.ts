@@ -4,11 +4,10 @@ import type { ObservedElement } from "../preview/automation/Observation.ts";
 import { clickTargetBlocked } from "./ScreenTabClickTarget.ts";
 import { quadCenter } from "./ScreenTabInput.ts";
 import {
-  findByRoleSelector,
   findElementForTarget,
   isRefusal,
-  parseRoleSelector,
   refused,
+  resolveSelector,
   resolveTargetNode,
   type ScreenTabOutcome,
   type ScreenTabTarget,
@@ -46,10 +45,8 @@ export async function resolveObservedElementForChecked(
     const obs = await port.observe(tabRef);
     if (isRefusal(obs)) return refused(obs.reason);
     if (target.kind !== "selector") return { element: findElementForTarget(port, tabRef, obs, target, null) };
-    const roleQuery = parseRoleSelector(target.selector);
-    if (roleQuery) return { element: findByRoleSelector(obs, roleQuery) };
-    const queried = await port.querySelector(tabRef, target.selector);
-    if (isRefusal(queried)) return refused(queried.reason);
+    const queried = await resolveSelector(port, tabRef, target.selector, obs);
+    if ("kind" in queried) return queried;
     return { element: findElementForTarget(port, tabRef, obs, target, queried.backendNodeId) };
   };
   return retryOnLadder({ attempt, retry: (found) => !("kind" in found) && found.element === null, until, now });

@@ -173,12 +173,44 @@ async fn in_open_frames(handle: &TabHandle, id: u64) -> bool {
     }
 }
 
-/// The observe-walker id of a ref, role selector or CSS selector target.
+/// A selector without its `>> nth=N`, and N.
+fn split_nth(selector: &str) -> (&str, Option<i64>) {
+    selector
+        .rsplit_once(">>")
+        .and_then(|(all, tail)| {
+            let nth = tail.trim().strip_prefix("nth=")?.parse().ok()?;
+            Some((all.trim_end(), Some(nth)))
+        })
+        .unwrap_or((selector, None))
+}
+
+/// The element a CSS selector finds, when an observation may show it.
+async fn query(handle: &TabHandle, selector: &str) -> Result<Option<u64>, Value> {
+    match handle
+        .call_world(scripts::QUERY_SELECTOR_FN, &[json!(selector)])
+        .await
+    {
+        Ok(found) => match found.as_u64() {
+            Some(id) if in_open_frames(handle, id).await => Ok(Some(id)),
+            _ => Ok(None),
+        },
+        Err(OpError::Failed) => Ok(None),
+        Err(OpError::Expired) => Err(refused("expired")),
+        Err(OpError::Closed) => Err(refused("tab_closed")),
+    }
+}
+
+/// The observe-walker id of a ref, role selector or CSS selector target. A selector that fits several elements is
+/// refused unless `>> nth=N` names one.
 pub(crate) async fn resolve_node(handle: &TabHandle, target: &Target) -> Result<u64, Value> {
     match target {
         Target::Ref(id) => Ok(*id),
         Target::Selector(selector) => {
-            if let Some((role, matcher)) = parse_role_selector_spec(selector) {
+            let (all, nth) = split_nth(selector);
+            if let Some((role, matcher)) = parse_role_selector_spec(all) {
+                if nth.is_some_and(|nth| nth != 0) {
+                    return Err(refused("params_not_allowed"));
+                }
                 let compiled = match &matcher {
                     Some(RoleNameMatcher::Regex { source, flags }) => Some(
                         compile_role_regex(source, flags)
@@ -190,11 +222,11 @@ pub(crate) async fn resolve_node(handle: &TabHandle, target: &Target) -> Result<
                 let (observation, _) = super::super::ops::observe_value(handle, &limits, None)
                     .await
                     .map_err(|_| refused("field_mismatch"))?;
-                return observation["elements"]
+                let mut fitting = observation["elements"]
                     .as_array()
                     .into_iter()
                     .flatten()
-                    .find(|e| {
+                    .filter(|e| {
                         e["role"].as_str().map(str::to_ascii_lowercase).as_deref()
                             == Some(role.as_str())
                             && matcher.as_ref().is_none_or(|m| {
@@ -205,26 +237,25 @@ pub(crate) async fn resolve_node(handle: &TabHandle, target: &Target) -> Result<
                                         .as_str()
                                         .is_some_and(|s| matches_role_name(m, compiled.as_ref(), s))
                             })
-                    })
+                    });
+                let first = fitting.next();
+                if nth.is_none() && fitting.next().is_some() {
+                    return Err(refused("target_ambiguous"));
+                }
+                return first
                     .and_then(|e| e["backendNodeId"].as_u64())
                     .ok_or_else(|| refused("field_mismatch"));
             }
-            match handle
-                .call_world(scripts::QUERY_SELECTOR_FN, &[json!(selector)])
-                .await
+            let found = query(handle, selector).await?;
+            if found.is_some()
+                && nth.is_none()
+                && query(handle, &format!("{selector} >> nth=1"))
+                    .await?
+                    .is_some()
             {
-                Ok(Value::Number(n)) => {
-                    let id = n.as_u64().ok_or_else(|| refused("field_mismatch"))?;
-                    if in_open_frames(handle, id).await {
-                        Ok(id)
-                    } else {
-                        Err(refused("field_mismatch"))
-                    }
-                }
-                Ok(_) | Err(OpError::Failed) => Err(refused("field_mismatch")),
-                Err(OpError::Expired) => Err(refused("expired")),
-                Err(OpError::Closed) => Err(refused("tab_closed")),
+                return Err(refused("target_ambiguous"));
             }
+            found.ok_or_else(|| refused("field_mismatch"))
         }
         Target::Point(..) | Target::ScreenshotPoint(..) => Err(refused("params_not_allowed")),
     }
