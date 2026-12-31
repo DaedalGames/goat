@@ -28,7 +28,7 @@ class RemoteBrowserViewModel(
     private val client: RemoteBrowserClient,
     initialControl: RemoteBrowserControlState,
     private val releaseScope: CoroutineScope = RemoteBrowserControlQueue.scope,
-    private val controlQueue: RemoteBrowserControlQueue = RemoteBrowserControlQueue.shared,
+    internal val controlQueue: RemoteBrowserControlQueue = RemoteBrowserControlQueue.shared,
     /** A watching surface (the thread's browser card): it never claims or releases the phone's control lease. */
     private val viewOnly: Boolean = false,
     private val nowMs: () -> Long = { System.currentTimeMillis() },
@@ -338,9 +338,9 @@ class RemoteBrowserViewModel(
         if (revoke) startRelease(snap.control)
     }
 
-    fun setRemoteMachineName(name: String?) {
-        _uiState.update { it.copy(remoteMachineName = name) }
-    }
+    fun setRemoteMachineName(name: String?) = _uiState.update { it.copy(remoteMachineName = name) }
+
+    internal fun setHandingBack(isHandingBack: Boolean) = _uiState.update { it.copy(isHandingBack = isHandingBack) }
 
     fun takeControl() {
         val snap = _uiState.value

@@ -2991,10 +2991,8 @@ class Wave11FRemoteBrowserReviewR1Test {
             inputs += tabId to input
         }
 
-        override suspend fun openAddress(threadId: String, tabId: String?, url: String): RemoteBrowserOpenResult {
-            openGate?.let { return it.await() }
-            return openResult ?: error("open result missing")
-        }
+        override suspend fun openAddress(threadId: String, tabId: String?, url: String): RemoteBrowserOpenResult =
+            openGate?.await() ?: openResult ?: error("open result missing")
 
         override suspend fun emergencyStop(threadId: String, surface: RemoteBrowserSurface, reason: String) { stopGate?.await() ?: Unit }
     }
@@ -3293,9 +3291,12 @@ class Wave11FRemoteBrowserReviewR1Test {
         val vm = RemoteBrowserViewModel(client, base)
         val answers = mutableListOf(false, true)
         val step = RemoteBrowserHandoff(si.goat.mobile.navigation.GoatThreadRef("env", "thr-step"), "a", flowOf(RemoteBrowserStep(true, true)), takeOver = {}) { answers.removeAt(0) }
+        vm.onTabs(listOf("a", "b").map { RemoteBrowserTab(it, RemoteBrowserTabOwner.AGENT) }, ownersReady = true)
         vm.takeControl()
+        vm.selectTab("b") // Gives up the request, which the computer still answers.
         val finishing = launch { step.finish(vm) }
         runCurrent()
+        assertFalse(vm.uiState.value.canTakeControl)
         client.takeGate!!.complete(base.copy(controller = RemoteBrowserController.YOU, canOperate = true))
         finishing.join()
         client.releaseError = null // Or it is tried again for ever.

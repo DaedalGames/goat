@@ -79,6 +79,7 @@ import si.goat.mobile.features.inbox.InboxRequestRef
 import si.goat.mobile.features.inbox.InboxSecretKind
 import si.goat.mobile.features.inbox.InboxSecretReply
 import si.goat.mobile.features.liveview.LiveViewHostRpc
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserFrame
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserHandoff
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserHandoffBar
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserHandoffs
@@ -447,7 +448,8 @@ class Beta17DetailP0WorktreeAutoTest {
             assertNull("Once", RemoteBrowserHandoffs.take("env-1::thr-1", "tab-1"))
         }
         bar.error = Wave11FText.Raw("The machine is busy")
-        val shown = mutableStateOf(RemoteBrowserUiState(RemoteBrowserControlState("thr-1", RemoteBrowserSurface.BROWSER), selectedTabId = "tab-2", streamUnavailableReason = "private"))
+        val shown = mutableStateOf(RemoteBrowserUiState(RemoteBrowserControlState("thr-1", RemoteBrowserSurface.BROWSER), selectedTabId = "tab-2",
+            frame = RemoteBrowserFrame.Image(seq = 1, width = 1, height = 1, viewportWidth = 1, viewportHeight = 1, bytes = byteArrayOf(1))))
         mounted({ RemoteBrowserHandoffBar(bar, shown.value, onDone = { handoffActions += "done" }, onLeave = {}) }) {
             assertNotNull(findByText("The machine is busy"))
             fun isOff() = generateSequence(findByText("Done, Resume Agent")) { it.parent }.any { SemanticsProperties.Disabled in it.config }

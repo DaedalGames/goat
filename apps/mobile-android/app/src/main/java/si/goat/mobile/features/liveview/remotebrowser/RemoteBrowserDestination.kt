@@ -34,9 +34,8 @@ fun RemoteBrowserDestination(
 ) {
     // RN BrowserPreviewRouteScreen.tsx:180-185: desktop live view carries no browser tab target.
     val initialTabId = if (surface == RemoteBrowserSurface.BROWSER) tabId?.ifEmpty { null } else null
-    val viewModel: RemoteBrowserViewModel = viewModel(
-        key = "remote-browser:$threadId:${surface.name}:${initialTabId.orEmpty()}",
-    ) {
+    val page = "$threadId:${surface.name}:${initialTabId.orEmpty()}"
+    val viewModel: RemoteBrowserViewModel = viewModel(key = "remote-browser:$page") {
         RemoteBrowserViewModel(
             client = source.client,
             initialControl = RemoteBrowserControlState(
@@ -52,17 +51,17 @@ fun RemoteBrowserDestination(
         val feed = source.connect(threadId, viewModel)
         onStopOrDispose { feed.close() }
     }
-    val step = viewModel(key = "handoff:$threadId") {
+    val step = viewModel(key = "handoff:$page") {
         RemoteBrowserHandoffHolder(if (surface == RemoteBrowserSurface.BROWSER) RemoteBrowserHandoffs.take(threadId, initialTabId) else null)
     }
     LaunchedEffect(step) { step.start() }
-    val navigator = LocalGoatNavigator.current
     val entryKey = LocalGoatEntryKey.current
+    val navigator = if (entryKey != null) LocalGoatNavigator.current else null
     RemoteBrowserScreen(
         viewModel = viewModel,
         handoff = step.handoff,
         onStepDone = { step.finish(viewModel) },
         // The step can end while the person already leaves. The thread under this view stays then.
-        onBack = { if (isGoatEntryOnTop(navigator.stack, entryKey)) onBack() },
+        onBack = { if (navigator == null || isGoatEntryOnTop(navigator.stack, entryKey)) onBack() },
     )
 }

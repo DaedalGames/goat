@@ -65,19 +65,21 @@ class RemoteBrowserHandoff(
     }
 
     fun shows(browser: RemoteBrowserUiState) {
-        if (browser.hasLiveItem && (tabId == null || browser.selectedTabId == tabId)) wasOnTab = true
+        if (browser.frame != null && browser.unavailableReason == null && (tabId == null || browser.selectedTabId == tabId)) wasOnTab = true
     }
 
     /** Gives back control first: the agent cannot use the tab while this phone controls it. */
     suspend fun finish(browser: RemoteBrowserViewModel) {
         if (isFinishing || !step.first().canFinish) return
         isFinishing = true
+        browser.setHandingBack(true)
         error = null
         try {
             if (!browser.handBackControl()) error = Wave11FText.Res(R.string.w11f_remote_could_not_release_control)
             // Someone can have answered it on another device in the meantime.
             else if (step.first().canFinish) isDone = complete(this)
         } finally {
+            browser.setHandingBack(false)
             isFinishing = false
         }
     }
@@ -85,12 +87,14 @@ class RemoteBrowserHandoff(
 
 private const val RELEASE_WAIT_MS = 5_000L
 
-/** Returns whether this phone holds no control any more. A request for control that is on its way counts, and so does an earlier release. */
+/** Returns whether this phone holds no control any more. */
 private suspend fun RemoteBrowserViewModel.handBackControl(): Boolean {
     val now = uiState.value
-    // Requests for one page run in turn, so a release that is sent now follows a take that is still open.
     if (now.hasControlLease || now.takeInFlight || now.addressOpening) releaseControl() else cancelAndReleaseControl()
-    return withTimeoutOrNull(RELEASE_WAIT_MS) { uiState.first { it.pendingReleaseCount == 0 } } != null
+    // Takes and releases of a page run in turn. After this one, also a take that a change of the tab gave up is settled.
+    val target = RemoteBrowserControlTarget(now.control.threadId, now.control.surface)
+    val settled = controlQueue.enqueue(target) { controlQueue.reconcileInLockedSlot(target, overrideClient = null) }
+    return withTimeoutOrNull(RELEASE_WAIT_MS) { settled.await() } == RemoteBrowserReconcileOutcome.Ok
 }
 
 /** Hands a step from its card to the browser view that the card opens. A route carries plain data only. Main thread. */
@@ -124,7 +128,8 @@ internal fun RemoteBrowserHandoffBar(handoff: RemoteBrowserHandoff, browser: Rem
     val step = handoff.step.collectAsStateWithLifecycle(initialValue = null).value
     LaunchedEffect(handoff, browser) { handoff.shows(browser) }
     LaunchedEffect(handoff.isDone) { if (handoff.isDone) onLeave() }
-    if (step?.isOpen != true) return
+    // What went wrong stays also when the step is gone, for one that someone else has answered.
+    if (step?.isOpen != true && handoff.error == null) return
     val colors = GoatTheme.colors
     Column(
         modifier = Modifier.fillMaxWidth().background(colors.card).padding(horizontal = 12.dp).padding(bottom = 10.dp),
@@ -133,7 +138,7 @@ internal fun RemoteBrowserHandoffBar(handoff: RemoteBrowserHandoff, browser: Rem
         handoff.error?.let {
             Text(it.resolve(), style = GoatTheme.type.caption, color = colors.danger, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
         }
-        GoatPrimaryButton(
+        if (step?.isOpen == true) GoatPrimaryButton(
             text = stringResource(R.string.w4c_handoff_done),
             enabled = step.canFinish && handoff.wasOnTab && !handoff.isFinishing,
             fullWidth = true,

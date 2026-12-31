@@ -72,7 +72,7 @@ private fun solveInBrowser(handoff: ThreadPendingHandoffRequest, controller: Thr
         // The browser view shows what goes wrong with its step, so the thread under it does not.
         suspend fun RemoteBrowserHandoff.isAccepted(sent: Deferred<CoreActionResult>?): Boolean {
             val result = sent?.await() ?: return false
-            errorText(result)?.let { message ->
+            ((result as? CoreActionResult.QueuedOffline)?.message ?: errorText(result))?.let { message ->
                 error = Wave11FText.Raw(message)
                 controller.dismissError(message)
             }
