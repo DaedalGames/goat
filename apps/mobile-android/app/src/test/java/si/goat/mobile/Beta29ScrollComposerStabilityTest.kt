@@ -223,6 +223,12 @@ class Beta29ScrollComposerStabilityTest : Beta23BranchingHarness() {
         val pasted = load(listOf(input(1, "user", "pasted.json", report), input(2, "user", "shot.png", "", "image/png")))
         assertTrue("A photo needs no caption", pasted.items.any { it.kind == ThreadMessageKind.USER && it.attachments.singleOrNull()?.kind == AttachmentKind.IMAGE })
         screen(RunningClient(pasted)) { assertTrue("A pasted report keeps the person's upload", has("pasted.json")) }
+        val echoed = load(listOf("user", "child").flatMapIndexed { i, source ->
+            val original = input(2 * i + 1, source, "$source.json", report)
+            val echo = JSONObject(original).put("type", "user_message").put("messageId", "$source.json").put("creationSource", "provider")
+            listOf(original, """{"seq":${2 * i + 2},"type":"item.completed","item":$echo}""")
+        })
+        screen(RunningClient(echoed)) { assertTrue(has("user.json") && !has("child.json")) }
     }
 
     @Test
@@ -240,7 +246,7 @@ class Beta29ScrollComposerStabilityTest : Beta23BranchingHarness() {
 
     @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    fun longScreenshotSurvivesCommandOutputFoldingBetweenTiles() {
+    fun longScreenshotSurvivesCommandOutputFoldingBetweenTiles() = listOf(false, true).forEach { early ->
         val command = ThreadFeedActivity("test", 1, "r1", kind = ThreadFeedItemKind.COMMAND_EXECUTION,
             lifecycle = ThreadFeedLifecycle.IN_PROGRESS, label = "Running", detail = "output\n".repeat(60))
         var expanded by mutableStateOf(true)
@@ -250,17 +256,19 @@ class Beta29ScrollComposerStabilityTest : Beta23BranchingHarness() {
             val tile = Rect(0, 0, bounds.width(), 80)
             ImageReader.newInstance(tile.width(), tile.height(), PixelFormat.RGBA_8888, 3).use { reader ->
                 val session = ScrollCaptureSession(reader.surface, bounds, target.positionInWindow)
+                expanded = !early
+                frames(4)
                 target.callback.onScrollCaptureStart(session, CancellationSignal()) {}
                 try {
                     for (top in listOf(0, tile.height(), -tile.height())) {
-                        expanded = top == 0
+                        expanded = !early && top == 0
                         tile.offsetTo(0, top)
                         frames(4)
                         var result: Rect? = null
                         target.callback.onScrollCaptureImageRequest(session, CancellationSignal(), tile) { result = it }
                         frames(6)
-                        assertEquals("Tile at $top", tile, result)
-                        assertTrue(has(command.detail!!.trimEnd()))
+                        assertEquals("Tile at $top, folded before start=$early", if (early) Rect() else tile, result)
+                        assertEquals(!early, has(command.detail!!.trimEnd()))
                     }
                 } finally {
                     target.callback.onScrollCaptureEnd {}
