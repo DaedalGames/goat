@@ -204,7 +204,8 @@ export function captureRedactionPage(
     let cur = node instanceof Element ? node : node.parentElement;
     for (let hops = 0; cur && hops < 64; hops += 1) {
       let display = "";
-      try { if (typeof getComputedStyle === "function") display = String(getComputedStyle(cur)?.display ?? "").trim().toLowerCase(); } catch { display = ""; }
+      try { if (typeof getComputedStyle === "function") display = String(getComputedStyle(cur)?.display ?? "").trim().toLowerCase(); } catch (error) { if (isLive) throw error; }
+      if (isLive && display !== "contents" && Element.prototype.checkVisibility?.call(cur) === false) return null;
       if (!INLINE_DISPLAYS.has(display)) return cur;
       // Walking a host's light DOM would lose the adjacent fragments of an inline shadow run.
       if (cur.parentNode instanceof ShadowRoot) return cur.parentNode;
@@ -255,12 +256,11 @@ export function captureRedactionPage(
       step?.();
       const parent = node.parentNode;
       if (parent instanceof Element && isSkippedElement(parent)) continue;
-      if ((node.nodeValue ?? "").trim().length === 0) continue;
       yield node as Text;
     }
   }
   const eachText = (root: Node, visit: (text: Text) => boolean | void) => {
-    for (const text of textNodes(root)) if (visit(text) === false) return;
+    for (const text of textNodes(root)) if (text.nodeValue?.trim() && visit(text) === false) return;
   };
   /** The element's text and that of its shadow root. */
   const eachTextOf = (element: Element, visit: (text: Text) => void) => {
@@ -275,6 +275,10 @@ export function captureRedactionPage(
       if (parent instanceof Element && isSkippedElement(parent)) continue;
       const raw = node.nodeValue ?? "";
       const block = blockContainerOf(node);
+      if (isLive && !block) {
+        if (phase === "installed" && raw.trim()) maskSingleText(node);
+        continue;
+      }
       if (block !== prevBlock) { prevBlock = block; pendingSep = []; }
       if (raw.trim().length === 0) { pendingSep.push(raw); continue; }
       const sep = pendingSep.join("");

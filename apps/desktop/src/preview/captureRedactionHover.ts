@@ -10,7 +10,7 @@ interface RecordingPage {
 // Runs in Chromium's isolated world. A hover selector can change the content of
 // an unrelated element, even in another tree via :host or a custom property.
 export function captureRedactionHover(page: RecordingPage) {
-  const blocks = new WeakMap<Text, Node | null>();
+  const groups = new WeakMap<Text, { block: Node | null; size: number }>();
   const generatedHosts = new Set<Element>();
   let previous: Node[] = [], animating = new Set<Element>();
   // Exhaustion covers the frame until the host can perform its full check.
@@ -29,17 +29,29 @@ export function captureRedactionHover(page: RecordingPage) {
   }
 
   function inspectText(root: Node) {
-    const runs = new Map<Node | null, Text[]>(), changed = new Set<Node | null>();
+    const runs: Array<{ block: Node | null; texts: Text[] }> = [];
+    const hidden: Text[] = [];
     for (const text of page.textNodes(root, visit)) {
       const block = page.blockContainerOf(text);
-      if (blocks.has(text) && blocks.get(text) !== block) changed.add(block);
-      const run = runs.get(block) ?? [];
-      run.push(text);
-      runs.set(block, run);
+      if (!block) { hidden.push(text); continue; }
+      const tail = runs.at(-1);
+      if (tail?.block === block) tail.texts.push(text);
+      else runs.push({ block, texts: [text] });
     }
-    for (const block of changed) for (const text of runs.get(block) ?? []) page.maskText(text);
+    // Removing an intervening label can join fragments that never moved.
+    for (const { block, texts } of runs) {
+      const changed = texts.some(text => {
+        const before = groups.get(text);
+        return before && (before.block !== block || before.size !== texts.length);
+      });
+      if (changed) for (const text of texts) if (text.data.trim()) page.maskText(text);
+    }
     // A scan that ran out of budget must leave the previous grouping for recovery to check.
-    for (const [block, run] of runs) for (const text of run) blocks.set(text, block);
+    runs.push({ block: null, texts: hidden });
+    for (const { block, texts } of runs) {
+      const group = { block, size: texts.length };
+      for (const text of texts) groups.set(text, group);
+    }
   }
 
   // An animated custom property can first produce content on a descendant,
@@ -51,7 +63,7 @@ export function captureRedactionHover(page: RecordingPage) {
     function inspect(node: Node) {
       visit();
       if (node instanceof Element) elements.add(node);
-      else if (node instanceof Text && blocks.has(node) && blocks.get(node) !== page.blockContainerOf(node)) regrouped.add(node.getRootNode());
+      else if (node instanceof Text && groups.has(node) && groups.get(node)?.block !== page.blockContainerOf(node)) regrouped.add(node.getRootNode());
     }
     for (const el of elements) {
       el.childNodes.forEach(inspect);

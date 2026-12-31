@@ -1,5 +1,4 @@
-// Real headless Chrome under the screenshot and recording masks: text a stylesheet adds with ::before and ::after, and a
-// full-page picture of a scrolled page. Skipped when no Chrome or Chromium is installed.
+// Chromium pixel checks for generated text, hover reveals and scrolled full-page captures.
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import { openHeadlessPage, TEST_CHROME, type HeadlessPage } from "./automation/testing/headlessChrome.test.harness.ts";
@@ -39,6 +38,13 @@ describe("masks on real Chrome", { skip: TEST_CHROME === undefined ? "no Chrome 
     const xs = model.border.filter((_, i) => i % 2 === 0), ys = model.border.filter((_, i) => i % 2 === 1);
     return { x: Math.min(...xs), y: Math.min(...ys), width: Math.max(...xs) - Math.min(...xs), height: Math.max(...ys) - Math.min(...ys) };
   };
+  const pixels = (bytes: Uint8Array) => {
+    const { width, rgba } = decodePngRgba(bytes);
+    const at = (x: number, y: number) => [...rgba.slice((Math.floor(y) * width + Math.floor(x)) * 4, (Math.floor(y) * width + Math.floor(x)) * 4 + 3)];
+    const covers = ({ x, y, width: w, height: h }: Box): boolean =>
+      [[1, 1], [w - 2, 1], [w / 2, h / 2], [1, h - 2], [w - 2, h - 2]].every(([dx = 0, dy = 0]) => String(at(x + dx, y + dy)) === String(GREY));
+    return { at, covers };
+  };
   const picture = async (options: { fullPage?: boolean; filledSecrets?: string[]; during?: string; between?: string } = {}) => {
     const fullPage = options.fullPage === true;
     const metrics = await page.sendCommand("Page.getLayoutMetrics");
@@ -54,11 +60,7 @@ describe("masks on real Chrome", { skip: TEST_CHROME === undefined ? "no Chrome 
       if (options.during) await evaluate(options.during);
       const { data } = (await page.sendCommand("Page.captureScreenshot", { format: "png", captureBeyondViewport: fullPage, fromSurface: true, clip })) as { data: string };
       await redaction.verify();
-      const { width, rgba } = decodePngRgba(redaction.redactPng(Buffer.from(data, "base64"), { cssWidth: clip.width, cssHeight: clip.height }));
-      const at = (x: number, y: number) => [...rgba.slice((Math.floor(y) * width + Math.floor(x)) * 4, (Math.floor(y) * width + Math.floor(x)) * 4 + 3)];
-      const covers = ({ x, y, width: w, height: h }: Box): boolean =>
-        [[1, 1], [w - 2, 1], [w / 2, h / 2], [1, h - 2], [w - 2, h - 2]].every(([dx = 0, dy = 0]) => String(at(x + dx, y + dy)) === String(GREY));
-      return { at, covers };
+      return pixels(redaction.redactPng(Buffer.from(data, "base64"), { cssWidth: clip.width, cssHeight: clip.height }));
     } finally {
       await redaction.cleanup();
     }
@@ -136,6 +138,7 @@ describe("masks on real Chrome", { skip: TEST_CHROME === undefined ? "no Chrome 
         #trigger:hover ~ #popup::before{opacity:1}
         #joined{position:fixed;top:100px;left:400px;transform:translateX(20px)}#joined span{display:none}
         #trigger:hover ~ #joined span,#budget:hover + div span{display:inline}
+        #trigger:is(:hover,.visible) ~ #around em,#permanent em{display:none}#permanent span{display:none}#trigger:is(:hover,.visible) ~ #permanent span{display:inline}
         #budget{position:fixed;top:530px;left:20px}#budget + div span{display:none}
         #dynamic span{display:none}#dynamic.visible span{display:inline}
         #trigger.visible ~ #sibling::before{content:"${CARD}";position:fixed;left:400px;top:310px}
@@ -147,6 +150,7 @@ describe("masks on real Chrome", { skip: TEST_CHROME === undefined ? "no Chrome 
         #fault{position:fixed;top:420px;left:20px}#fault:hover::before{content:"${CARD}";position:fixed;top:380px;left:20px;rotate:10deg}
       </style><button id=trigger aria-describedby=popup><span>Hover</span></button>
       <div id=joined>${split}</div><button id=budget>Budget</button><div id=recovery>${split}</div>
+      ${["around", "permanent"].map(id => `<div id=${id}>${split.replace("</span>", "</span><em>other text</em>")}</div>`).join("")}
       <div id=dynamic>${split}</div><div id=sibling></div><div id=safe></div><div id=ancestor><div id=inherited></div></div>
       ${"<i></i>".repeat(150)}<div id=popup role=tooltip data-tip="${CARD}"></div><div id=shadow></div><div id=late></div><button id=fault>Rotate</button>`,
       `const root = shadow.attachShadow({mode:'closed'});
@@ -159,11 +163,7 @@ describe("masks on real Chrome", { skip: TEST_CHROME === undefined ? "no Chrome 
     const covered = async (target: string | Box): Promise<boolean> => {
       const box = typeof target === "string" ? await drawnAt(target) : target;
       const { data } = (await page.sendCommand("Page.captureScreenshot", { format: "png", fromSurface: true })) as { data: string };
-      const { width, rgba } = decodePngRgba(Buffer.from(data, "base64"));
-      return [[1, 1], [box.width - 2, box.height - 2], [box.width / 2, box.height / 2]].every(([dx = 0, dy = 0]) => {
-        const at = (Math.floor(box.y + dy) * width + Math.floor(box.x + dx)) * 4;
-        return String([...rgba.slice(at, at + 3)]) === String(GREY);
-      });
+      return pixels(Buffer.from(data, "base64")).covers(box);
     };
     try {
       await redaction.verify();
@@ -182,7 +182,7 @@ describe("masks on real Chrome", { skip: TEST_CHROME === undefined ? "no Chrome 
         assert.equal(boxes.length, 2);
         for (const box of boxes) assert.equal(await covered(box), true, selector);
       };
-      await checkRun("joined");
+      for (const id of ["joined", "around", "permanent"]) await checkRun(id);
       assert.equal(await covered("plain"), false);
       await evaluate("Promise.all(document.getAnimations().map(a => a.finished)).then(() => " + paint + ")");
       for (const id of ["late", "inherited"]) assert.equal(await covered(id), true, id);
@@ -196,7 +196,7 @@ describe("masks on real Chrome", { skip: TEST_CHROME === undefined ? "no Chrome 
       redaction.startHold();
       for (let i = 0; i < 2; i++) { timers.advance(RECORDING_VERIFY_INTERVAL_MS); await redaction.verify(); }
       assert.deepEqual([await covered("safe"), await covered("sibling")], [false, true]);
-      await checkRun("root");
+      for (const id of ["root", "around", "permanent"]) await checkRun(id);
       await hover(30);
       assert.equal(await covered("popup"), true);
       await hover(430);
