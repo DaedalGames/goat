@@ -94,11 +94,23 @@ describe("app shell formatting, cleanup preview, artifact error, accessibility a
     await act(async () => first.click());
     expect(answers).toEqual([]);
     expect(scope).toBe("remote");
+    const previous = review();
+    const previousFeed = publish;
+    await act(async () => installCleanupPort({
+      watch: (cb) => { publish = cb; cb(feed("second")); return () => {}; },
+      respond: async ({ previewId, response }) => { answers.push(previewId + ":" + response); },
+    }));
+    await act(async () => previousFeed(feed("old-host")));
+    await act(async () => previous.click());
+    expect(answers).toEqual([]);
     await act(async () => review().click());
     expect(answers).toEqual(["second:seen"]);
     expect(scope).toBe("");
     await act(async () => publish(feed("third", false)));
     expect(host.querySelector("output")?.textContent).toBe("0");
+    await act(async () => publish(feed("third")));
+    expect(host.querySelector("output")?.textContent).toBe("1");
+    expect(answers).toEqual(["second:seen"]);
   });
 
   it("says why an artifact did not open", async () => {

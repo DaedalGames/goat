@@ -219,7 +219,7 @@ export function buildInboxEntries(
   filter: InboxFilter,
   query: string,
   t: WebTranslate,
-  cleanup: { readonly id: string; readonly plannedCount: number } | null,
+  cleanup: { readonly key: string; readonly id: string; readonly plannedCount: number } | null,
 ): {
   readonly entries: ReadonlyArray<InboxEntry>;
   readonly counts: InboxFilterCounts;
@@ -289,7 +289,7 @@ export function buildInboxEntries(
       ? t("appError.cleanupPlannedOne")
       : t("appError.cleanupPlannedOther", { count: cleanup.plannedCount });
     if (title.toLowerCase().includes(normalizedQuery)) {
-      entries.push({ kind: "cleanup", key: `cleanup:${cleanup.id}`, previewId: cleanup.id, title });
+      entries.push({ kind: "cleanup", key: cleanup.key, previewId: cleanup.id, title });
     }
   }
 

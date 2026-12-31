@@ -608,7 +608,7 @@ export function InboxDetail({
   return (
     <main aria-label={t("inbox.detailAria")} className="goat2-inbox-detail">
       {selectedEntry.kind === "cleanup" ? (
-        <WorktreeCleanupNotice key={selectedEntry.key} previewId={selectedEntry.previewId} title={selectedEntry.title} />
+        <WorktreeCleanupNotice key={selectedEntry.key} entry={selectedEntry} />
       ) : selectedEntry.kind === "item" ? (
         <SelectedItemDetail
           key={selectedEntry.item.id}
