@@ -80,3 +80,12 @@ The confirmation review also covered manual updates outside the menu. Scope the 
 its own attempt so a paused automatic policy still permits a separate manual install. If the person
 explicitly waits for work to finish, a temporary readiness hold keeps that choice pending. A fake
 clock and the live-dialog branch cover both cases independently of the native question.
+
+## Ready app with an older core
+
+`DesktopUpdates.setHostCore` publishes a core change without clearing a staged app. In the
+standalone button used by `OfflineUpdates` and `SurfacePopoutChrome`, the service banner cannot
+represent this core. A regression reproduced a missing button on `83f5df12b5c6`. The standalone
+button now opens a read-only warning with both core versions and the ready app version. Clearing
+the stale core dismisses the warning without opening restart choices. The rail still opens the
+fleet dialog. Neither route bypasses the installation restriction.

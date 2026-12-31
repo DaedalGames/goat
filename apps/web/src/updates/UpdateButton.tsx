@@ -19,10 +19,27 @@ function readyVersion(state: ReturnType<DesktopUpdatesStore["getSnapshot"]>) {
 }
 
 type Notice = Omit<UpdateMenuResult, "acknowledge" | "deadline"> & {
+  warningState?: ReturnType<DesktopUpdatesStore["getSnapshot"]>;
   prompt?: { state: ReturnType<DesktopUpdatesStore["getSnapshot"]>; snooze: ReturnType<typeof updateReadySnooze.getSnapshot>; armed(): boolean };
   mounted?: (element: HTMLElement | null) => void;
   seen?: () => void;
 };
+
+function isStale(menu: Notice | null, state: ReturnType<DesktopUpdatesStore["getSnapshot"]>, snooze: ReturnType<typeof updateReadySnooze.getSnapshot>) {
+  if (menu?.warningState) return menu.warningState !== state;
+  return menu?.prompt && (menu.prompt.state !== state || menu.prompt.snooze !== snooze);
+}
+
+function coreWarningFor(state: ReturnType<DesktopUpdatesStore["getSnapshot"]>, t: ReturnType<typeof useWebT>): Notice | null {
+  const core = state?.hostCore;
+  if (!core || !isReadyDesktopUpdateStatus(state.status)) return null;
+  const app = state.stagedVersion ?? state.downloadedVersion;
+  return {
+    warning: true, warningState: state, title: t("desktop.updates.hostCoreTitle"),
+    message: t("desktop.updates.hostCoreVersions", { running: core.runningVersion, shipped: core.shippedVersion }),
+    detail: app ? t("desktop.updateReadyVersion", { name: "GOAT", version: app }) : t("desktop.updateReadyGeneric", { name: "GOAT" }),
+  };
+}
 
 function watchPresentation(store: DesktopUpdatesStore, content: Notice, result: UpdateMenuResult | null, discard: (notice: Notice) => void, nowMs: () => number): Notice {
   const deadline = result?.deadline ?? Infinity;
@@ -76,8 +93,13 @@ function useUpdateNotice(inRail: boolean, store: DesktopUpdatesStore, nowMs: () 
     const discard = (notice: Notice) => setMenu(current => current === notice ? null : current);
     setMenu(watchPresentation(store, content, result, discard, nowMs));
   };
-  const showButtonPrompt = (version: string) => {
+  const showButtonPrompt = (version: string | null) => {
     const state = store.getSnapshot();
+    if (!inRail) {
+      const warning = coreWarningFor(state, t);
+      if (warning) { setMenu(warning); return; }
+    }
+    if (!version) return;
     if (readyVersion(state) !== version) return;
     const target = state?.epoch && state.seq !== undefined ? { version, epoch: state.epoch, seq: state.seq } : null;
     show({ title: t("desktop.updates.installAction"), message: version, warning: false, ...(target ? { ready: target } : {}) }, null);
@@ -170,7 +192,8 @@ function useUpdateControl(fleet: UpdateButtonProps["fleet"], store: DesktopUpdat
   const muted = snooze && snooze.version === version && snooze.untilMs > nowMs();
   const ready = version && snooze !== undefined && !muted;
   const changed = !ready && !state?.hostCore && applied.open;
-  const label = ready ? t("desktop.updates.installAction") : changed ? t("desktop.updates.whatsChanged") : fleet?.label;
+  const coreWarning = fleet ? null : coreWarningFor(state, t);
+  const label = coreWarning ? coreWarning.title : ready ? t("desktop.updates.installAction") : changed ? t("desktop.updates.whatsChanged") : fleet?.label;
   const count = fleet ? (fleet.count ?? 0) - (muted ? 1 : 0) : 1;
   const activate = () => {
     if (changed) {
@@ -179,20 +202,20 @@ function useUpdateControl(fleet: UpdateButtonProps["fleet"], store: DesktopUpdat
       void desktop.dismissPostUpdateNotice();
     } else fleet?.open();
   };
-  return { desktop, state, snooze, ready: ready ? version : null, changed, count, label, activate };
+  return { desktop, state, snooze, coreWarning, ready: ready ? version : null, changed, count, label, activate };
 }
 
 export function UpdateButton({ fleet, side = "right", store = sharedDesktopUpdatesStore, nowMs = Date.now }: UpdateButtonProps) {
   const t = useWebT();
-  const { desktop, state, snooze, ready: version, changed, count, label, activate } = useUpdateControl(fleet, store, nowMs);
+  const { desktop, state, snooze, coreWarning, ready: version, changed, count, label, activate } = useUpdateControl(fleet, store, nowMs);
   const ready = !!version;
   const trigger = useRef<HTMLButtonElement>(null);
   const notice = useUpdateNotice(!!fleet, store, nowMs, () => trigger.current?.focus({ preventScroll: true }));
   const { menu, dismiss } = notice;
   const prompt = menu?.prompt;
-  if (prompt && (!ready || prompt.state !== state || prompt.snooze !== snooze)) notice.invalidate();
-  if (!ready && !fleet && !menu) return null;
-  const usesPopover = ready || menu;
+  if (isStale(menu, state, snooze)) notice.invalidate();
+  const usesPopover = ready || coreWarning || menu;
+  if (!usesPopover && !fleet) return null;
   const prefetch = usesPopover || changed ? undefined : fleet?.prefetch;
   const button = (
     <button
@@ -222,7 +245,7 @@ export function UpdateButton({ fleet, side = "right", store = sharedDesktopUpdat
   return (
     <Popover modal={false} open={!!menu} onOpenChange={(open, details) => {
       if (!open) { dismiss(); return; }
-      if (ready && details.reason === "trigger-press") notice.showButtonPrompt(version);
+      if (details.reason === "trigger-press") notice.showButtonPrompt(version);
     }}>
       <HintTooltip label={menu ? null : label} side={side}>
         <PopoverTrigger render={button} />
