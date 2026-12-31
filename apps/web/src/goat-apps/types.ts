@@ -214,7 +214,7 @@ export interface AppStorageEventsBatch {
 }
 
 /** What a page of the app may reach for as long as it is loaded: the network at all, and the addresses there. */
-export const reachOf = ({ manifest, permissions: { network } }: InstalledGoatApp) => network ? ["network", ...manifest.network?.allowlist ?? []] : [];
+export const reachOf = ({ manifest, permissions: { network } }: InstalledGoatApp) => network ? ["network", ...(manifest.network?.allowlist ?? []).toSorted()] : [];
 
 export const PINNED_SHA_PATTERN = /^[0-9a-f]{40}$/i;
 
