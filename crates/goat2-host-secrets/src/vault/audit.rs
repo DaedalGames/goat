@@ -140,7 +140,9 @@ impl ManagedSecretsVault {
         let access = if self.core.is_item(&managed_record(&listed))? {
             Some(self.read_item(&listed)?.access)
         } else {
-            None
+            // Only a value that opens has no rule. An item whose header was changed does not.
+            let value = self.core.open_record(&managed_record(&listed))?;
+            value.map(|_| None).ok_or(VaultError::NotFound)?
         };
         if access == Some(VaultAgentAccessPolicy::NeverShare)
             || (without_card && !goes_without_card(access.as_ref()))

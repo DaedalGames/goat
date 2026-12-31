@@ -47,8 +47,8 @@ fn save_key(host: &Host, name: &str, access: VaultAgentAccessPolicy) {
     vault_of(host).create_item(scope, None, item).unwrap();
 }
 
-/// A value from before there were rules. Returns its id.
-fn save_raw(host: &Host, name: &str) -> String {
+/// A value from before there were rules.
+fn save_raw(host: &Host, name: &str) {
     let raw = CreateManagedSecretInput {
         name: name.into(),
         scope: goat2_contracts::SecretScope::Global,
@@ -56,7 +56,7 @@ fn save_raw(host: &Host, name: &str) -> String {
         description: None,
         value: goat2_contracts::SecretPlaintext::new("shop-canary-value-123456"),
     };
-    vault_of(host).create(raw).unwrap().id
+    vault_of(host).create(raw).unwrap();
 }
 
 async fn person_run(mode: RuntimeMode) -> (Host, tempfile::TempDir, ThreadId, Caller) {
@@ -104,7 +104,7 @@ async fn full_access_uses_a_secret_directly_unless_its_rule_asks() {
     save_key(&host, "AUTO_KEY", AutoUse);
     save_key(&host, "ONCE_KEY", AlwaysAskOnce);
     save_key(&host, "NEVER_KEY", NeverShare);
-    let raw = save_raw(&host, "RAW_KEY");
+    save_raw(&host, "RAW_KEY");
     let call = |name: &str, key: &str| {
         let mut args = call_args();
         (args["secret"], args["clientRequestId"]) = (json!(name), json!(key));
@@ -121,28 +121,21 @@ async fn full_access_uses_a_secret_directly_unless_its_rule_asks() {
         needs_human_id(fetch(&host, &caller, call(name, name)).await, PATH);
     }
 
-    // The list is a plain file. Without its rules the sealed ones still hold.
-    let secrets = host.options().data_dir.join("secrets");
-    let list = secrets.join("managed-secrets.json");
+    // The list is a plain file. Without its rules the sealed ones still hold, and a record does not
+    // open for another site, which says nothing about its rule.
+    let list = (host.options().data_dir).join("secrets/managed-secrets.json");
     let mut edited: Value = serde_json::from_slice(&std::fs::read(&list).unwrap()).unwrap();
     for entry in edited["entries"].as_array_mut().unwrap() {
         entry.as_object_mut().unwrap().remove("vault");
+        entry["domain"] = match entry["name"].as_str() {
+            Some("RAW_KEY") => json!("api.example.invalid"),
+            _ => Value::Null,
+        };
     }
     std::fs::write(&list, edited.to_string()).unwrap();
-    needs_human_id(
-        fetch(&host, &caller, call("SHOP_KEY", "edited")).await,
-        PATH,
-    );
-    // A record that does not open says nothing about its rule.
-    let mut files = std::fs::read_dir(&secrets)
-        .unwrap()
-        .map(|f| f.unwrap().path());
-    let sealed = files.find(|path| path.to_string_lossy().ends_with(&format!("{raw}.vault")));
-    std::fs::write(sealed.unwrap(), "damaged").unwrap();
-    needs_human_id(
-        fetch(&host, &caller, call("RAW_KEY", "damaged")).await,
-        PATH,
-    );
+    for name in ["SHOP_KEY", "RAW_KEY"] {
+        needs_human_id(fetch(&host, &caller, call(name, "edited")).await, PATH);
+    }
     let unattended = unattended_run(&host, &id).await;
     needs_human_id(
         fetch(&host, &unattended, call("AUTO_KEY", "wake")).await,

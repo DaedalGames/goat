@@ -256,8 +256,9 @@ fn edited_files_neither_loosen_nor_move_a_secret() {
     let alone = ManagedSecretsVaultAdapter::new(&place.vault, "thr_1".into(), true);
     let given = |name: &str| alone.read_secret_value(name).unwrap().is_some();
     assert!(given("AUTO") && !given("ASKED") && !given("NEVER"));
-    place.vault.create(secret("PLAIN", None)).unwrap();
+    let plain = place.vault.create(secret("PLAIN", None)).unwrap();
     assert!(given("PLAIN"), "it has no rule");
+    place.vault.revoke(&plain.id).unwrap();
     let mut newer = place.vault.read_named("AUTO").unwrap().unwrap();
     newer.access = Some(VaultAgentAccessPolicy::Unknown("later".into()));
     assert_eq!(newer.rule(), Some(AskEveryTime));
@@ -703,6 +704,14 @@ fn no_value_leaves_before_its_use_is_written_down() {
     ] {
         assert_eq!(refused, Err(SecretFetchError::SecretUnavailable));
     }
+    // An item changed to look like a raw value since then does not count as one without a rule.
+    let sealed = sealed_path(place.dir.path(), &key.id);
+    let item = fs::read(&sealed).unwrap();
+    let mut forged = item.clone();
+    forged[..12].copy_from_slice(b"GOATVLT2\0\0\0\x02");
+    fs::write(&sealed, forged).unwrap();
+    assert!(alone.record_use(&api, &url).is_err());
+    fs::write(&sealed, item).unwrap();
     assert_eq!(history().len(), before);
 
     fs::remove_file(&path).unwrap();
