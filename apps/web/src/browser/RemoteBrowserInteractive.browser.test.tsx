@@ -107,7 +107,8 @@ it.each(["local", "remote"])("opens, decodes, and controls a %s tab in Light and
   state.threads[key] = { ...emptyThread(key, null), lines: [] } as never;
   const snapshot = { state, connection: "open", fromCache: false, outbox: [], demo: null };
 
-  const previewCbs: Array<(event: PreviewFrameEvent) => void> = [];
+  type Request = { tabId: string; frameCap?: { maxFps?: number } };
+  const previews = new Map<string, { input: Request; emit: (event: PreviewFrameEvent) => void }>();
   const controlListeners = new Set<(control: LiveViewControlState) => void>();
   const navigated: Array<Record<string, unknown>> = [];
   const inputs: Array<LiveViewInputEvent> = [];
@@ -130,7 +131,6 @@ it.each(["local", "remote"])("opens, decodes, and controls a %s tab in Light and
     emitControl(control);
     return { ok: true, value: { liveViewControl: control } };
   };
-  const subscriptions: Array<{ frameCap?: { maxFps?: number } }> = [];
   const base: Record<string, unknown> = {
     getSnapshot: () => snapshot,
     subscribe: () => () => undefined,
@@ -140,10 +140,9 @@ it.each(["local", "remote"])("opens, decodes, and controls a %s tab in Light and
       cb({ type: "host_status", remotePreview: true });
       return () => undefined;
     },
-    subscribePreviewFrames: (input: (typeof subscriptions)[number], cb: (event: PreviewFrameEvent) => void) => {
-      subscriptions.push(input);
-      previewCbs.push(cb);
-      return () => undefined;
+    subscribePreviewFrames: (input: Request, emit: (event: PreviewFrameEvent) => void) => {
+      previews.set(input.tabId, { input, emit });
+      return () => previews.delete(input.tabId);
     },
     subscribeLiveViewControl: (cb: (control: LiveViewControlState) => void) => {
       controlListeners.add(cb);
@@ -184,7 +183,8 @@ it.each(["local", "remote"])("opens, decodes, and controls a %s tab in Light and
   );
 
   await expect.poll(() => document.querySelector("[data-remote-browser-address-input]"), { timeout: 5000 }).not.toBeNull();
-  previewCbs[previewCbs.length - 1]?.({ type: "unavailable", reason: "windowGone" });
+  await expect.poll(() => previews.has("tab-closed")).toBe(true);
+  previews.get("tab-closed")!.emit({ type: "unavailable", reason: "windowGone" });
   await expect.poll(() => document.querySelector("[data-remote-browser-state='closed']")).not.toBeNull();
   await expect.poll(() => document.querySelector("[data-remote-browser-empty-open-form]")).not.toBeNull();
 
@@ -199,10 +199,11 @@ it.each(["local", "remote"])("opens, decodes, and controls a %s tab in Light and
   await expect.poll(() => navigated.length).toBe(1);
   expect(navigated[0]).toMatchObject({ threadId: THREAD_ID, ...(machine ? { machine } : {}), url: "https://app.example.com/dashboard" });
 
-  await expect.poll(() => previewCbs.length).toBeGreaterThanOrEqual(2);
-  expect(subscriptions.at(-1)?.frameCap?.maxFps).toBe(local ? 45 : undefined);
+  await expect.poll(() => [...previews.keys()]).toEqual(["tab-live-1"]);
+  const live = previews.get("tab-live-1")!;
+  expect(live.input.frameCap?.maxFps).toBe(local ? 45 : undefined);
   const show = async (seq: number, mime: "image/jpeg" | "image/webp") => {
-    previewCbs.at(-1)?.({
+    live.emit({
       type: "frame", seq, width: 960, height: 540, viewportWidth: 1440, viewportHeight: 810,
       mime, data: browserPicture(mime),
     });
