@@ -2132,9 +2132,22 @@ async fn long_cell_output_keeps_both_ends_and_a_full_access_agent_gets_the_file(
     assert_eq!(whole.lines().count(), 300);
     assert!(value.get("consoleAll").is_none());
 
-    // The engine heard the shortened values of the two finished cells, not of the cut-off one.
+    // Antigravity takes 8 KiB per answer: the same text is cut to fit it, both ends included.
+    let (_, host, thread, _) = &full;
+    let changed = goat2_contracts::ThreadChanged {
+        provider_instance_id: Some("antigravity".into()),
+        ..Default::default()
+    };
+    host.append(thread, vec![LogEvent::ThreadChanged(Box::new(changed))])
+        .unwrap();
+    let value = run(&full, &long).await;
+    assert!(value.to_string().len() < 7 * 1024, "{value}");
+    let log = value["value"]["log"].as_str().unwrap();
+    assert!(log.starts_with("first\n") && log.ends_with("\nlast"));
+
+    // The engine heard the shortened values of the finished cells, not of the cut-off one.
     let heard = app.0.lock().unwrap_or_else(|e| e.into_inner());
-    assert_eq!(heard.len(), 2);
+    assert_eq!(heard.len(), 3);
     assert!(heard[0]["log"].as_str().unwrap().contains("lines left out"));
 }
 

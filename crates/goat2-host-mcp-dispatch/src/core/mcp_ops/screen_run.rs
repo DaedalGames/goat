@@ -298,6 +298,7 @@ impl McpSurface {
         let shortened = long_output::fit_screen_frame(
             &mut frame,
             take_long_reads(),
+            self.inline_text_bytes(&caller.thread_id),
             &|text| McpHost::redact_text(self, text),
             &|text| McpHost::save_long_output(self, &caller.thread_id, text),
         );
