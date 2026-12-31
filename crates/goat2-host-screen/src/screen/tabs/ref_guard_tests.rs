@@ -112,8 +112,8 @@ fn page_of(rows: &str) -> Value {
     shown
 }
 
-/// Each line is a case, what replaces what between the observation and the click of element 9, and the page. The ref
-/// holds in those with a plus.
+/// Each line is a case, what replaces what between the observation and the click of element 9, and the page. A case
+/// alone is a field of the page that changes. The ref holds in those with a plus.
 const CASES: &str = "
 +a clock; :01 -> :02; 1 text Time 12:00:01 | 9 button Save
 +a clock shown twice; :01 -> :02; 1 banner 12:00:01 | 2 text 12:00:01 | 9 button Save
@@ -134,15 +134,13 @@ another selected row; expanded Ann | 2 option:expanded,selected -> expanded,sele
 a ticked row used again; Bob -> Dan; 9 button Drop | 1 checkbox:checked | 2 text Bob | 3 button Drop
 a dropdown; staging -> production; 1 combobox Environment=staging | 9 button Deploy
 a shared menu; 20 -> 120; 1@0 text Ann | 2@100 text Bob | 3@20 listitem Open | 9@20 listitem Drop
-withheld words; :01 -> :02; 1 text 12:00:01 | 2 text [REDACTED] | 9 button Save
-a picture without a name; :01 -> :02; 1 text 12:00:01 | 2 img | 9 button Save
-truncated; :01 -> :02; 1 text 12:00:01 | 9 button Save
-interactiveOnly; :01 -> :02; 1 text 12:00:01 | 9 button Save
-query; :01 -> :02; 1 text 12:00:01 | 9 button Save
-scope; :01 -> :02; 1 text 12:00:01 | 9 button Save
-dialog; :01 -> :02; 1 text 12:00:01 | 9 button Save
-url; :01 -> :02; 1 text 12:00:01 | 9 button Save
-surfaceGeneration; :01 -> :02; 1 text 12:00:01 | 9 button Save";
+too fast for a clock, later; :01 -> :02; 1 text 12:00:01 | 9 button Save
++a clock half a minute later; :01 -> :31; 1 text 12:00:01 | 9 button Save
+domGeneration
+frameGenerations
+dialog
+url
+surfaceGeneration";
 
 #[tokio::test]
 async fn a_ref_holds_while_nothing_but_a_clock_changed() {
@@ -152,17 +150,14 @@ async fn a_ref_holds_while_nothing_but_a_clock_changed() {
             false => (json!("stale_ref"), 0),
         };
         let mut parts = line.splitn(3, "; ");
-        let [case, change, rows] = std::array::from_fn(|_| parts.next().unwrap());
-        let (from, to) = change.split_once(" -> ").unwrap();
+        let case = parts.next().unwrap();
+        let (change, rows) = (parts.next(), parts.next().unwrap_or("9 button Save"));
+        let (from, to) = change.unwrap_or(" -> ").split_once(" -> ").unwrap();
         let mut pages = [page_of(rows), page_of(&rows.replace(from, to))];
-        assert_ne!(pages[0], pages[1], "{case}");
-        if ["dialog", "url", "surfaceGeneration"].contains(&case) {
+        if change.is_none() {
             pages[1][case] = json!("another");
         }
-        for (generation, page) in pages.iter_mut().enumerate() {
-            page["domGeneration"] = json!(generation);
-            page["truncated"] = json!(case == "truncated");
-        }
+        assert_ne!(pages[0], pages[1], "{case}");
         let reads = std::sync::atomic::AtomicUsize::new(0);
         let tab = OpenTab::on(move |r| match r {
             ScreenTabRequest::Observe { .. } => {
@@ -172,13 +167,12 @@ async fn a_ref_holds_while_nothing_but_a_clock_changed() {
             _ => desktop(r),
         })
         .await;
-        let read = match case {
-            "interactiveOnly" => json!({"interactiveOnly": true}),
-            "query" => json!({"query": {"text": "Save"}}),
-            "scope" => json!({"scope": "#row"}),
-            _ => json!({}),
-        };
-        let seen = tab.call(TabMethod::Observe, read).await;
+        let seen = tab.call(TabMethod::Observe, json!({})).await;
+        if case.ends_with("later") {
+            tokio::time::pause();
+            tokio::time::advance(std::time::Duration::from_secs(30)).await;
+            tokio::time::resume();
+        }
         let mut rows = seen["result"]["v"]["elements"].as_array().unwrap().iter();
         let nine = rows.find(|row| row["ref"]["backendNodeId"] == 9).unwrap();
         let clicked = tab

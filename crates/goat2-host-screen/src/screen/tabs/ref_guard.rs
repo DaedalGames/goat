@@ -81,17 +81,13 @@ type Node = (Option<String>, u64);
 
 /// How far an element may drift, in CSS pixels: the digits of a clock differ in width.
 const MAX_DRIFT: f64 = 4.0;
-/// An unnamed picture of at least this width and height may be what a button next to it is about.
-const TELLING_PICTURE: f64 = 40.0;
 /// How far a clock may be from the time that passed, in seconds.
 const MAX_CLOCK_ERROR: f64 = 2.0;
 
 #[derive(Clone)]
 pub(super) struct RefGuard {
     request: Arc<ScreenTabRequest>,
-    signature: u64,
-    /// None when the read left something out, so that only the signature can tell whether the page changed.
-    page: Option<Arc<WholePage>>,
+    seen: Arc<SeenPage>,
     read_at: Instant,
     // A delta reuses the previous handle for each unchanged row, updating its observation id.
     issued: HashMap<Node, u64>,
@@ -110,8 +106,8 @@ static CLOCK: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
     regex::Regex::new(r"\b(\d{1,2}):([0-5]\d):([0-5]\d)\b").expect("a valid pattern")
 });
 
-/// Everything a complete read says, with the times in its words set apart.
-struct WholePage {
+/// What an observation says, with the times in its words set apart.
+struct SeenPage {
     /// All but the times and the places.
     said: u64,
     rows: Vec<Row>,
@@ -127,50 +123,56 @@ struct Row {
     bounds: [f64; 4],
 }
 
-impl WholePage {
-    fn read(page: &Value, request: &ScreenTabRequest, is_cut: bool) -> Option<Self> {
-        let ScreenTabRequest::Observe {
-            interactive_only: None | Some(false),
-            query: None,
-            scope: None,
-            full_page: None | Some(true),
-            ..
-        } = request
-        else {
-            return None;
-        };
-        let elements = page["elements"].as_array()?;
-        if is_cut || elements.iter().any(hides_something) {
-            return None;
-        }
+impl SeenPage {
+    /// Ignores delivery counters and request metadata. Use the same filters and limits on both reads.
+    fn read(page: &Value) -> Self {
         let mut said = DefaultHasher::new();
-        for key in ["surfaceGeneration", "url", "frames", "dialog"] {
-            page[key].hash(&mut said);
+        // The page script counts every change of the document but the ticks of a clock. That covers what no row says.
+        for key in [
+            "surfaceGeneration",
+            "domGeneration",
+            "frameGenerations",
+            "url",
+            "frames",
+            "dialog",
+        ] {
+            page.get(key).hash(&mut said);
         }
         let mut times_of: HashMap<String, Vec<Vec<i64>>> = HashMap::new();
         let mut rows = Vec::new();
-        for element in elements {
-            let mut rest = element.as_object()?.clone();
-            let bounds = rest.remove("bounds").unwrap_or_default();
-            let words = ["name", "text"].map(|key| {
-                let words = rest.remove(key).unwrap_or_default();
-                words.as_str().unwrap_or_default().to_owned()
-            });
-            let times: Vec<i64> = words.iter().flat_map(|words| times_in(words)).collect();
-            let calm = words.map(|words| CLOCK.replace_all(&words, "0:00:00").into_owned());
+        for element in page["elements"].as_array().into_iter().flatten() {
+            let mut calm = String::new();
+            let mut times = Vec::new();
+            for (name, value) in element.as_object().into_iter().flatten() {
+                match (name.as_str(), value.as_str()) {
+                    ("name" | "text", Some(words)) => {
+                        times.extend(times_in(words));
+                        calm.push_str(&CLOCK.replace_all(words, "0:00:00"));
+                        name.hash(&mut said);
+                    }
+                    ("bounds" | "states", _) => {}
+                    _ => (name, value).hash(&mut said),
+                }
+            }
             calm.hash(&mut said);
-            hash_element(&rest, &mut said);
-            let calm = calm.concat();
+            // A credential fill first clicks the observed field. Focus alone does
+            // not change its identity, and can add an otherwise absent states array.
+            for flag in element["states"].as_array().into_iter().flatten() {
+                if flag != "focused" {
+                    flag.hash(&mut said);
+                }
+            }
             times_of
                 .entry(calm.clone())
                 .or_default()
                 .push(times.clone());
-            let sides = ["x", "y", "width", "height"];
+            let bounds = ["x", "y", "width", "height"]
+                .map(|side| element["bounds"][side].as_f64().unwrap_or_default());
             let row = Row {
                 node: key(element),
                 times,
                 is_clock: false,
-                bounds: sides.map(|side| bounds[side].as_f64().unwrap_or_default()),
+                bounds,
             };
             rows.push((calm, row));
         }
@@ -178,14 +180,14 @@ impl WholePage {
             is_clock: times_of[&calm].iter().all(|times| *times == row.times),
             ..row
         });
-        Some(Self {
+        Self {
             rows: rows.collect(),
             said: said.finish(),
-        })
+        }
     }
 
     /// Whether nothing but clocks changed some seconds later, and none of them is a target.
-    fn only_ticked(&self, live: &Self, passed: f64, targets: &[Node]) -> bool {
+    fn holds(&self, live: &Self, passed: f64, targets: &[Node]) -> bool {
         let is_near = |was: f64, is: f64| (was - is).abs() <= MAX_DRIFT;
         self.said == live.said
             && self.rows.len() == live.rows.len()
@@ -197,10 +199,12 @@ impl WholePage {
                 }
                 let is_target = was.node.as_ref().is_some_and(|node| targets.contains(node));
                 let mut times = was.times.iter().zip(&is.times);
+                // The digits of a clock differ in width, so its box may change sideways.
                 top && height
                     && was.is_clock
                     && is.is_clock
                     && !is_target
+                    && was.times.len() == is.times.len()
                     && times.all(|(was, is)| was == is || has_ticked(*was, *is, passed))
             })
     }
@@ -219,63 +223,6 @@ fn has_ticked(was: i64, is: i64, passed: f64) -> bool {
     [ahead, ahead + 43_200, ahead + 86_400, -ahead]
         .into_iter()
         .any(|moved| moved > 0 && (moved as f64 - passed).abs() <= MAX_CLOCK_ERROR)
-}
-
-/// Whether an element has more to say than its row does: withheld or shortened words, or a picture without a name.
-fn hides_something(element: &Value) -> bool {
-    let is_partial = |words: &str| {
-        ["[redacted]", "[REDACTED]", "••••"]
-            .iter()
-            .any(|mark| words.contains(mark))
-            || words.ends_with(OBSERVATION_TRUNCATION_MARKER)
-    };
-    let said = ["name", "text"].map(|key| element[key].as_str().unwrap_or_default());
-    let is_picture = matches!(element["role"].as_str(), Some("img" | "image"));
-    let is_large = |side: &str| {
-        let px = element["bounds"][side].as_f64();
-        px.is_some_and(|px| px >= TELLING_PICTURE)
-    };
-    let omitted = element["omitted"].as_str();
-    omitted.is_some_and(|reason| reason != "sensitive")
-        || said.into_iter().any(is_partial)
-        || is_picture && said[0].is_empty() && is_large("width") && is_large("height")
-}
-
-// A credential fill first clicks the observed field. Focus alone does
-// not change its identity, and can add an otherwise absent states array.
-fn hash_element(fields: &serde_json::Map<String, Value>, state: &mut DefaultHasher) {
-    for (name, value) in fields {
-        if name != "states" {
-            (name, value).hash(state);
-        }
-    }
-    let states = fields.get("states").and_then(Value::as_array);
-    for flag in states.into_iter().flatten() {
-        if flag != "focused" {
-            flag.hash(state);
-        }
-    }
-}
-
-// Ignore delivery counters and request metadata. Use the same filters and limits on both reads.
-fn signature(page: &Value) -> u64 {
-    let mut state = DefaultHasher::new();
-    for key in [
-        "surfaceGeneration",
-        "domGeneration",
-        "frameGenerations",
-        "url",
-        "frames",
-        "dialog",
-    ] {
-        page.get(key).hash(&mut state);
-    }
-    for element in page["elements"].as_array().into_iter().flatten() {
-        if let Some(fields) = element.as_object() {
-            hash_element(fields, &mut state);
-        }
-    }
-    state.finish()
 }
 
 impl RefGuard {
@@ -304,9 +251,8 @@ impl RefGuard {
             }
         }
         Self {
-            page: WholePage::read(page, &request, snapshot.cut).map(Arc::new),
             request: Arc::new(request),
-            signature: signature(page),
+            seen: Arc::new(SeenPage::read(page)),
             read_at: Instant::now(),
             issued,
         }
@@ -375,20 +321,18 @@ pub(super) async fn verify(
             }
             targets.push(node);
         }
-        let seen = (guard.signature, guard.page.clone(), guard.read_at);
+        let seen = (guard.seen.clone(), guard.read_at);
         (guard.request.clone(), seen, targets)
     };
     let live = send_and_unwrap(port, thread, (*request).clone(), deadline, false)
         .await
         .map_err(|(error, _)| error)?;
-    let (signature_then, page_then, read_at) = seen;
-    let is_same = signature(&live.value) == signature_then
-        || page_then.is_some_and(|then| {
-            let is_cut = live.truncated || live.value["truncated"] == true;
-            WholePage::read(&live.value, &request, is_cut).is_some_and(|now| {
-                then.only_ticked(&now, read_at.elapsed().as_secs_f64(), &targets)
-            })
-        });
+    let (seen, read_at) = seen;
+    let is_same = seen.holds(
+        &SeenPage::read(&live.value),
+        read_at.elapsed().as_secs_f64(),
+        &targets,
+    );
     let mut table = tabs.lock().unwrap();
     let snapshot = table
         .tabs

@@ -32,16 +32,39 @@
     return el;
   }
 
+  // Whether only the times in a short text changed, each by one or two seconds: a clock went on or a countdown back.
+  function isTick(was, is) {
+    if (was.length > 200 || is.length > 200) return false;
+    var TIME = /\b(\d{1,2}):([0-5]\d):([0-5]\d)\b/g;
+    var from = Array.from(was.matchAll(TIME));
+    var to = Array.from(is.matchAll(TIME));
+    return was.replace(TIME, "") === is.replace(TIME, "") && from.length === to.length && from.every(function (time, i) {
+      var ahead = (to[i][1] - time[1]) * 3600 + (to[i][2] - time[2]) * 60 + (to[i][3] - time[3]);
+      // Past noon or midnight a clock starts again.
+      return [ahead, -ahead, ahead + 43200, ahead + 86400].some(function (moved) {
+        return moved === 1 || moved === 2 || ahead === 0;
+      });
+    });
+  }
+  function isClock(change) {
+    if (change.type === "characterData") return isTick(change.oldValue, change.target.data);
+    var gone = change.removedNodes;
+    var come = change.addedNodes;
+    return gone.length === 1 && come.length === 1 && gone[0].nodeType === 3 && come[0].nodeType === 3 &&
+      isTick(gone[0].data, come[0].data);
+  }
   // The isolated registry lives for one document. Count even a change that
   // is undone between reads, without keeping detached documents alive.
   if (!reg.mutations) {
     reg.generation = 0;
-    reg.mutations = new MutationObserver(function () { reg.generation += 1; });
+    reg.mutations = new MutationObserver(function (changes) {
+      if (!changes.every(isClock)) reg.generation += 1;
+    });
     reg.watched = new WeakSet();
   }
   function watch(root) {
     if (reg.watched.has(root)) return;
-    reg.mutations.observe(root, { subtree: true, childList: true, attributes: true, characterData: true });
+    reg.mutations.observe(root, { subtree: true, childList: true, attributes: true, characterDataOldValue: true });
     reg.watched.add(root);
   }
   function trackDocument(doc) {
