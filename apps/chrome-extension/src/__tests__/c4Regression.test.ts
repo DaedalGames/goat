@@ -46,6 +46,7 @@ function makeDebuggerHarness(options: {
   const tabs = options.tabs ?? new Map<number, chrome.tabs.Tab>([[10, makeTab(10, "https://app.example.com/")]]);
   const sent: Array<{ target: ChromeDebuggee; method: string; params?: Record<string, unknown> }> = [];
   const events: string[] = [];
+  const canceledWhenAttachedChanged: number[][] = [];
   const attachSpy = vi.fn(async () => {
     if (options.attachImpl) await options.attachImpl();
   });
@@ -93,13 +94,14 @@ function makeDebuggerHarness(options: {
       emitCdpDetach: () => {},
       emitHumanYield: () => {},
       emitTabRemoved: () => {},
+      onAttachedTabsChanged: () => canceledWhenAttachedChanged.push(dbg.getUserCanceledTabIds()),
       ...(options.onCdpNetworkInspect ? { onCdpNetworkInspect: options.onCdpNetworkInspect } : {}),
     },
     clock,
     options.vaultGate,
   );
 
-  return { dbg, clock, tabs, sent, events, attachSpy, detachSpy, restoreSpy, humanYield, urlGuard };
+  return { dbg, clock, tabs, sent, events, canceledWhenAttachedChanged, attachSpy, detachSpy, restoreSpy, humanYield, urlGuard };
 }
 
 describe("C4 Round-1 Regressions: P0 #1 (Target.*, sessionId, history navigation)", () => {
@@ -218,12 +220,15 @@ describe("Input and pictures of the page the agent looked at", () => {
     const clipboard = [
       key({ key: "c", modifiers: 4 }), key({ key: "V", modifiers: 10 }), key({ type: "rawKeyDown", code: "KeyX", modifiers: 2 }), key({ key: "ㅊ", windowsVirtualKeyCode: 67, modifiers: 2 }),
       key({ key: "Insert", modifiers: 8 }), key({ key: "Insert", modifiers: 2 }), key({ key: "Delete", modifiers: 8 }), key({ key: "a", commands: ["PasteAndMatchStyle"] }), mouse({ button: "middle" }), mouse({ buttons: 5 }),
+      key({ key: "V", modifiers: 13 }), key({ key: "ㅊ", code: "KeyC", modifiers: 2 }), key({ key: "a", windowsVirtualKeyCode: 86, modifiers: 2 }),
     ];
     for (const [method, params] of clipboard) {
       await expect(h.dbg.sendCommand(10, method, params, undefined, undefined, { actor: "agent" }), JSON.stringify(params)).rejects.toMatchObject({ code: "clipboard_blocked", nothingSent: true });
       for (const terms of [{ actor: "person" as const }, {}]) await expect(h.dbg.sendCommand(10, method, params, undefined, undefined, terms)).resolves.toEqual({});
     }
-    for (const [method, params] of [key({ key: "c" }), key({ key: "a", modifiers: 4, commands: ["selectAll"] }), key({ key: "Delete" }), key({ type: "keyUp", key: "c", modifiers: 4 }), mouse({})]) {
+    // AltGr is Control with Alt, and on another layout the key in the place of C is a different one.
+    const typing = [key({ key: "ć", code: "KeyC", windowsVirtualKeyCode: 67, modifiers: 3 }), key({ key: "j", code: "KeyC", modifiers: 2 }), key({ key: "ㅓ", code: "KeyC", windowsVirtualKeyCode: 74, modifiers: 2 })];
+    for (const [method, params] of [...typing, key({ key: "c" }), key({ key: "a", modifiers: 4, commands: ["selectAll"] }), key({ key: "Delete" }), key({ type: "keyUp", key: "c", modifiers: 4 }), mouse({})]) {
       await expect(h.dbg.sendCommand(10, method, params, undefined, undefined, { actor: "agent" }), JSON.stringify(params)).resolves.toEqual({});
     }
   });
@@ -258,27 +263,103 @@ describe("Input and pictures of the page the agent looked at", () => {
 });
 
 describe("A tab that is lost again while it is being taken back, or found after a restart", () => {
-  it("leaves the tab alone when a third loss overtakes a reattach, and does not say the person took it", async () => {
+  /** A tab whose next attachment stops at Page.enable until it is released. */
+  const makeHeld = () => {
     let hold: Promise<void> | undefined;
-    let release = (): void => {};
     const h = makeDebuggerHarness({
+      drivenTabs: new Set([10]),
       sendCommandImpl: async (_target, method) => {
         if (method === "Page.enable") await hold;
         return method === "Page.createIsolatedWorld" ? { executionContextId: 1 } : { frameTree: { frame: { id: "main" } } };
       },
     });
+    const holdNext = (): (() => void) => {
+      let release = (): void => {};
+      hold = new Promise((resolve) => { release = () => { hold = undefined; resolve(); }; });
+      return release;
+    };
+    const settle = async (): Promise<void> => { for (let step = 0; step < 20; step += 1) await h.clock.advanceAsync(100); };
+    return { ...h, holdNext, settle, lose: (reason: "target_closed" | "replaced_with_devtools" | "canceled_by_user" = "target_closed") => h.dbg.handleDebuggerDetach({ tabId: 10 }, reason) };
+  };
+
+  it("leaves the tab alone when a third loss overtakes a reattach, and does not say the person took it", async () => {
+    const h = makeHeld();
     await h.dbg.attachTab(10);
-    const first = h.dbg.handleDebuggerDetach({ tabId: 10 }, "target_closed");
+    const first = h.lose();
     await h.clock.advanceAsync(1_000);
     await first;
-    hold = new Promise((resolve) => { release = resolve; });
-    const second = h.dbg.handleDebuggerDetach({ tabId: 10 }, "target_closed");
+    const release = h.holdNext();
+    const second = h.lose();
     await h.clock.advanceAsync(60);
-    await h.dbg.handleDebuggerDetach({ tabId: 10 }, "target_closed");
+    await h.lose();
     release();
-    for (let step = 0; step < 20; step += 1) await h.clock.advanceAsync(100);
+    await h.settle();
     await second;
     expect([h.dbg.isAttached(10), h.dbg.getTabState(10)]).toEqual([false, "detached_idle"]);
+  });
+
+  it("lets a command that waited take the tab back after a third loss, and keeps that attachment", async () => {
+    const h = makeHeld();
+    await h.dbg.attachTab(10);
+    void h.lose();
+    await h.settle();
+    const release = h.holdNext();
+    void h.lose();
+    await h.clock.advanceAsync(60);
+    const waiting = h.dbg.sendCommand(10, "Page.getLayoutMetrics");
+    await h.clock.advanceAsync(1);
+    await h.lose();
+    const detached = h.detachSpy.mock.calls.length;
+    release();
+    await h.settle();
+    await expect(waiting).resolves.toBeDefined();
+    expect([h.dbg.isAttached(10), h.detachSpy.mock.calls.length]).toEqual([true, detached]);
+  });
+
+  it("attaches once when a command or an attach request arrives right after a loss", async () => {
+    const h = makeHeld();
+    await h.dbg.attachTab(10);
+    for (const ask of [() => h.dbg.sendCommand(10, "Page.getLayoutMetrics"), () => h.dbg.attachTab(10)]) {
+      h.attachSpy.mockClear();
+      const lost = h.lose();
+      const asked = ask();
+      await h.settle();
+      await Promise.all([lost, asked]);
+      expect([h.attachSpy.mock.calls.length, h.dbg.getTabState(10)]).toEqual([1, "attached"]);
+    }
+  });
+
+  it("stops taking a tab back once DevTools opens or a protected page shows, and records a cancel before it is told", async () => {
+    const h = makeHeld();
+    await h.dbg.attachTab(10);
+    const release = h.holdNext();
+    void h.lose();
+    await h.clock.advanceAsync(60);
+    const waiting = expect(h.dbg.sendCommand(10, "Page.getLayoutMetrics")).rejects.toMatchObject({ code: "devtools_open", nothingSent: true });
+    await h.lose("replaced_with_devtools");
+    h.attachSpy.mockClear();
+    release();
+    await h.settle();
+    await waiting;
+    expect([h.attachSpy.mock.calls.length, h.dbg.getTabState(10)]).toEqual([0, "devtools_open"]);
+
+    for (const isAttaching of [false, true]) {
+      const pdf = makeHeld();
+      await pdf.dbg.attachTab(10);
+      pdf.attachSpy.mockClear();
+      const show = () => pdf.dbg.handleTabUrlChanged(10, makeTab(10, "https://app.example.com/a"), "application/pdf");
+      if (isAttaching) pdf.attachSpy.mockImplementationOnce(show);
+      void pdf.lose();
+      await pdf.clock.advanceAsync(10);
+      if (!isAttaching) await show();
+      await pdf.settle();
+      expect([pdf.attachSpy.mock.calls.length, pdf.detachSpy.mock.calls.length, pdf.dbg.isAttached(10), pdf.dbg.getTabState(10)]).toEqual([Number(isAttaching), Number(isAttaching), false, "withheld"]);
+    }
+
+    const canceled = makeHeld();
+    await canceled.dbg.attachTab(10);
+    await canceled.lose("canceled_by_user");
+    expect(canceled.canceledWhenAttachedChanged).toEqual([[], [10]]);
   });
 
   it("holds the live frames of a page the network guard blocked, and of a payment page found after a restart", async () => {
@@ -296,6 +377,16 @@ describe("A tab that is lost again while it is being taken back, or found after 
     blocks = false;
     guarded.dbg.handleDebuggerEvent({ tabId: 10 }, "Page.navigatedWithinDocument", { frameId: "main", url: "https://app.example.com/b" });
     expect(frame(guarded)).toBe(0);
+    // A blocked frame inside the page is in the picture too, until the page itself is replaced.
+    const go = (parentId?: string) => guarded.dbg.handleDebuggerEvent({ tabId: 10 }, "Page.frameNavigated", { frame: { id: parentId ? "sub" : "main", ...(parentId ? { parentId } : {}), url: "https://app.example.com/" } });
+    const seen: number[] = [];
+    for (const [isBlocked, parentId] of [[false], [true, "main"], [false, "main"], [false]] as const) {
+      blocks = isBlocked;
+      go(parentId);
+      blocks = false;
+      seen.push(frame(guarded));
+    }
+    expect(seen).toEqual([1, 0, 0, 1]);
 
     const target = { id: "t", type: "page", attached: true, tabId: 10, title: "", url: "" };
     const found = makeDebuggerHarness({ targets: [target], tabs: new Map([[10, { ...makeTab(10, "https://app.example.com/checkout"), pendingUrl: "https://app.example.com/cart" }]]) });

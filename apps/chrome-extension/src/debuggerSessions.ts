@@ -297,10 +297,11 @@ export async function handleDebuggerDetachHelper(
   if (tabId === undefined) return;
 
   ctx.purgePerTabMaps(tabId);
+  // Before the news that no tab is attached, which may apply an update: a cancelled tab puts that off.
+  if (reason === "canceled_by_user") ctx.recordUserCancel(tabId);
   ctx.notifyAttachedChanged();
 
   if (reason === "canceled_by_user") {
-    ctx.recordUserCancel(tabId);
     ctx.setTabState(tabId, "user_in_control");
     await ctx.humanYield.triggerYield(tabId, "canceled_by_user", { alreadyDetached: true });
     ctx.callbacks.emitCdpDetach({ v: PROTOCOL_VERSION, t: "cdp.detach", tabId, reason });
@@ -314,57 +315,55 @@ export async function handleDebuggerDetachHelper(
     return;
   }
 
-  const aliveTab = await ctx.api.getTab(tabId).catch(() => null);
-  if (!aliveTab) {
-    ctx.revokeVaultForTab?.(tabId);
-    ctx.setTabState(tabId, "closed");
-    ctx.callbacks.emitCdpDetach({ v: PROTOCOL_VERSION, t: "cdp.detach", tabId, reason: "target_closed" });
-    ctx.callbacks.emitTabRemoved({ v: PROTOCOL_VERSION, t: "tab.removed", tabId });
-    return;
-  }
-
-  // If a driven tab navigated onto an embedded PDF viewer or browser internal page,
-  // retain ownership fail-closed in `withheld` state without attempting reattach.
-  const aliveUrl = aliveTab.pendingUrl ?? aliveTab.url;
-  if (
-    ctx.api.isDrivenTab?.(tabId) === true &&
-    (classifyWithheldTabUrl(aliveTab.pendingUrl).withheld ||
-      classifyWithheldTabUrl(aliveTab.url).withheld)
-  ) {
-    ctx.markTabWithheld(tabId, aliveUrl);
-    ctx.revokeVaultForTab?.(tabId);
-    ctx.callbacks.emitCdpDetach({ v: PROTOCOL_VERSION, t: "cdp.detach", tabId, reason: "target_closed" });
-    return;
-  }
-
-  const reattachStart = ctx.clock.monoNow();
-  const losses = (ctx.recentLosses.get(tabId) ?? []).filter((at) => reattachStart - at < REATTACH_MS);
-  ctx.recentLosses.set(tabId, [...losses, reattachStart]);
-  if (losses.length >= MAX_REATTACH_LOSSES) {
-    // Nothing tells the host: it would wait for a reattach. An older attempt that still runs ends without its waiter.
-    ctx.reattachWaiters.delete(tabId);
-    ctx.setTabState(tabId, "detached_idle");
-    ctx.bumpSurfaceGeneration(tabId);
-    return;
-  }
-  ctx.setTabState(tabId, "reattaching");
+  // Registered before anything is awaited, so that no command takes the tab beside this attempt.
   let resolveWaiter: (ok: boolean) => void = () => {};
   const waiterPromise = new Promise<boolean>((resolve) => {
     resolveWaiter = resolve;
   });
   const waiter = { promise: waiterPromise, resolve: resolveWaiter };
+  const overtaken = ctx.reattachWaiters.get(tabId);
+  if (overtaken) void waiterPromise.then(overtaken.resolve);
   ctx.reattachWaiters.set(tabId, waiter);
   const isOvertaken = (): boolean => ctx.reattachWaiters.get(tabId) !== waiter;
+  /** A newer loss, DevTools or a protected page decides about the tab now. */
+  const isSettled = (): boolean => isOvertaken() || ["devtools_open", "withheld"].includes(ctx.getTabState(tabId));
 
   let reattached = false;
   let tabStillAlive = true;
   try {
+    /** Ends the attempt when the tab is gone, or shows a PDF or a browser page, where it stays GOAT's but unattached. */
+    const endedWith = (tab: chrome.tabs.Tab | null): boolean => {
+      const isWithheld =
+        tab !== null &&
+        ctx.api.isDrivenTab?.(tabId) === true &&
+        (classifyWithheldTabUrl(tab.pendingUrl).withheld || classifyWithheldTabUrl(tab.url).withheld);
+      if (tab !== null && !isWithheld) return false;
+      if (tab === null) ctx.setTabState(tabId, "closed");
+      else ctx.markTabWithheld(tabId, tab.pendingUrl ?? tab.url);
+      ctx.revokeVaultForTab?.(tabId);
+      ctx.callbacks.emitCdpDetach({ v: PROTOCOL_VERSION, t: "cdp.detach", tabId, reason: "target_closed" });
+      if (tab === null) ctx.callbacks.emitTabRemoved({ v: PROTOCOL_VERSION, t: "tab.removed", tabId });
+      return true;
+    };
+    if (endedWith(await ctx.api.getTab(tabId).catch(() => null))) return;
+
+    const reattachStart = ctx.clock.monoNow();
+    const losses = (ctx.recentLosses.get(tabId) ?? []).filter((at) => reattachStart - at < REATTACH_MS);
+    ctx.recentLosses.set(tabId, [...losses, reattachStart]);
+    if (losses.length >= MAX_REATTACH_LOSSES) {
+      // Nothing tells the host: it would wait for a reattach. A command that waits here takes the tab back itself.
+      ctx.setTabState(tabId, "detached_idle");
+      ctx.bumpSurfaceGeneration(tabId);
+      reattached = true;
+      return;
+    }
+    ctx.setTabState(tabId, "reattaching");
     for (const delayMs of REATTACH_BACKOFF_MS) {
       if (ctx.clock.monoNow() - reattachStart + delayMs > REATTACH_DEADLINE_MS) {
         break;
       }
       await ctx.sleepMs(delayMs);
-      if (isOvertaken()) return;
+      if (isSettled()) return;
       if (ctx.isUserCanceled(tabId) || ctx.humanYield.isPaused(tabId)) {
         ctx.setTabState(tabId, "user_in_control");
         return;
@@ -382,6 +381,7 @@ export async function handleDebuggerDetachHelper(
       if (!urlDecision.allowed) {
         break;
       }
+      if (isSettled()) return;
       try {
         await ctx.attachAndRearmDomains(tabId);
         if (ctx.isUserCanceled(tabId) || ctx.humanYield.isPaused(tabId)) {
@@ -392,7 +392,7 @@ export async function handleDebuggerDetachHelper(
         reattached = true;
         return;
       } catch (err) {
-        if (isOvertaken()) return;
+        if (isSettled()) return;
         if (ctx.isUserCanceled(tabId) || ctx.humanYield.isPaused(tabId)) {
           ctx.setTabState(tabId, "user_in_control");
           return;
@@ -409,27 +409,16 @@ export async function handleDebuggerDetachHelper(
     }
 
     const finalTab = tabStillAlive ? await ctx.api.getTab(tabId).catch(() => null) : null;
-    if (isOvertaken()) return;
-    if (!finalTab) {
-      ctx.revokeVaultForTab?.(tabId);
-      ctx.setTabState(tabId, "closed");
-      ctx.callbacks.emitCdpDetach({ v: PROTOCOL_VERSION, t: "cdp.detach", tabId, reason: "target_closed" });
-      ctx.callbacks.emitTabRemoved({ v: PROTOCOL_VERSION, t: "tab.removed", tabId });
-    } else if (
-      ctx.api.isDrivenTab?.(tabId) === true &&
-      (classifyWithheldTabUrl(finalTab.pendingUrl).withheld ||
-        classifyWithheldTabUrl(finalTab.url).withheld)
-    ) {
-      ctx.markTabWithheld(tabId, finalTab.pendingUrl ?? finalTab.url);
-      ctx.revokeVaultForTab?.(tabId);
-      ctx.callbacks.emitCdpDetach({ v: PROTOCOL_VERSION, t: "cdp.detach", tabId, reason: "target_closed" });
-    } else {
+    if (!isSettled() && !endedWith(finalTab)) {
       ctx.setTabState(tabId, "detached_idle");
       ctx.callbacks.emitCdpDetach({ v: PROTOCOL_VERSION, t: "cdp.detach", tabId, reason: "target_closed" });
     }
   } finally {
-    if (!isOvertaken()) ctx.reattachWaiters.delete(tabId);
-    resolveWaiter(reattached);
+    // Commands that wait for an overtaken attempt get the answer of the newer one.
+    if (!isOvertaken()) {
+      ctx.reattachWaiters.delete(tabId);
+      resolveWaiter(reattached);
+    }
   }
 }
 

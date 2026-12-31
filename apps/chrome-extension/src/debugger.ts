@@ -337,11 +337,12 @@ export class DebuggerManager {
       throw new BridgeOperationError({ code: "attach_failed", message: msg, nothingSent: true });
     }
 
-    if (this.userCanceledTabs.has(tabId) || this.humanYield.isPaused(tabId)) {
+    const isTaken = (): boolean => this.userCanceledTabs.has(tabId) || this.humanYield.isPaused(tabId);
+    if (isTaken() || this.withheldTabs.has(tabId)) {
       await this.api.detach({ tabId }).catch(() => {});
       throw new BridgeOperationError({
-        code: "user_in_control",
-        message: "User cancelled debugging while attach was in flight.",
+        code: isTaken() ? "user_in_control" : "tab_withheld",
+        message: "The tab was taken or went to a protected page while attach was in flight.",
         nothingSent: true,
       });
     }
@@ -355,20 +356,17 @@ export class DebuggerManager {
     await rearmAttachedDomainsAndOverlayHelper(this.sessionContext(), tabId);
 
     // Close cancel/detach race occurring during domain/overlay setup.
-    if (
-      this.userCanceledTabs.has(tabId) ||
-      this.humanYield.isPaused(tabId) ||
-      this.tabEpoch(tabId) !== epoch ||
-      this.attachedTabs.get(tabId) !== runtime
-    ) {
-      if (this.attachedTabs.get(tabId) === runtime) {
+    const isOurs = this.attachedTabs.get(tabId) === runtime;
+    if (isTaken() || this.tabEpoch(tabId) !== epoch || !isOurs) {
+      // Whoever ended this attachment also detached it. A newer one is not ours to end.
+      if (isOurs) {
         this.purgePerTabMaps(tabId);
+        await this.api.detach({ tabId }).catch(() => {});
+        this.notifyAttachedChanged();
       }
-      await this.api.detach({ tabId }).catch(() => {});
-      this.notifyAttachedChanged();
       throw new BridgeOperationError({
-        code: "user_in_control",
-        message: "Tab debugging was cancelled or interrupted during domain setup.",
+        code: isTaken() ? "user_in_control" : "attach_failed",
+        message: "The tab was taken or lost during domain setup.",
         nothingSent: true,
       });
     }

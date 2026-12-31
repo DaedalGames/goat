@@ -70,6 +70,7 @@ export async function attachTabLockedHelper(
   ctx: CommandExecContext,
   tabId: number,
 ): Promise<{ readonly externalTabId: number; readonly surfaceGeneration: number }> {
+  await waitForReattach(ctx, tabId);
   const state = ctx.getTabState(tabId);
   if (state === "user_in_control") {
     throw new BridgeOperationError({
@@ -210,6 +211,7 @@ async function waitForReattach(ctx: CommandExecContext, tabId: number): Promise<
     const recovered = await waiter.promise;
     if (!recovered) {
       const postState = ctx.getTabState(tabId);
+      if (postState === "devtools_open") return;
       throw new BridgeOperationError({
         code:
           postState === "user_in_control"

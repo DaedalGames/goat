@@ -9,23 +9,32 @@ behind when a connection or the debugger is lost. Builds on [the method list](./
   starts an input when its own id differs (`stale_generation`, nothing sent). A release, a key coming up and a cancelled
   drag pass on any page. This covers the time a command is on its way. The ids belong to one connection, and an unknown id
   on either side never refuses.
+- A command that finds the debugger attached anew since it started is refused as well, whatever it is. That includes a
+  read and the release of a key or a button, because the new attachment knows nothing of the press.
 - A screenshot that a navigation overtook is refused, and does not end the wait for a new look.
 - `Page.getNavigationHistory` answers ids and addresses, without titles and typed addresses.
 - `Page.bringToFront` changes nothing. The tab a person looks at stays in front. The activation code is deleted.
 - A command may say who acts. For the agent, the extension refuses copy, cut and paste keys and middle clicks. The host
-  does not say so yet, so nothing changes until it does. Otherwise a person using live view would lose these keys.
-- A host that goes away, also one that stops while the port stays open, closes the tab it was just opening. A tab the
-  person went to stays.
+  does not say so yet, so nothing changes until it does. Otherwise a person using live view would lose these keys. The key
+  code decides, as it does in Chrome, so AltGr and other keyboard layouts keep typing.
+- A host that goes away, also one that stops or restarts while the port stays open, closes the tab it was just opening. A
+  tab the person went to stays.
 - An update waits for running commands, attached tabs, tabs being opened and tabs a person has. The wait survives a restart
   of the worker.
 - Grouping and closing a tab is tried once more after 300 ms while a person drags it.
-- After two losses of the debugger within ten seconds a third one is not undone. The next command takes the tab back. The
-  host is not told, because it would wait for a reattach that does not come. An attempt overtaken by a newer loss ends
-  quietly. Before, it could record that the person had taken the tab.
+- After two losses of the debugger within ten seconds a third one is not undone. The next command takes the tab back, also
+  one that was waiting. The host is not told, because it would wait for a reattach that does not come. An attempt overtaken
+  by a newer loss ends quietly. Before, it could record that the person had taken the tab.
+- Taking a tab back and a command never attach side by side: both wait for the same attempt. DevTools, a PDF or a browser
+  page ends the attempt.
+- A blocked frame inside a page holds live frames back until the page itself is replaced.
 
 ## Verification
-Each repair was switched off once, and a test failed each time (20 of 20). Chrome for Testing 159 through the real broker:
-9 of 9 suites. Exact commands are in the pull request.
+Built on `469ce335028d`. Each repair was switched off once, and a test failed each time (20 of 20 at `e67fadddc7`, and 15 of
+15 for the repairs after its review). Chrome for Testing 159 through the real broker: 9 of 9 suites. Exact commands are in
+the pull request.
+- NOT RUN: a tab dragged by hand, and an update delivered by the Chrome Web Store. Both are covered with a faked Chrome only.
+- NOT RUN: Windows and Linux, and a Chrome signed in to a person's profile.
 
 ## Open gaps
 1. The host turns both refusals into "unknown" for input and "unavailable" for a screenshot. A mapping to a plain refusal and

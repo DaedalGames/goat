@@ -486,7 +486,9 @@ export class NativePortManager {
     if (typeof t !== "string") return;
 
     if (t === "host_status") {
-      if (msg["running"] === false) {
+      const isRunning = msg["running"] === true;
+      // A host that runs again after a quick restart is a new one, and nothing said that the old one had gone.
+      if (msg["running"] === false || (isRunning && this.authenticated)) {
         this.stopHeartbeat();
         this.clearHandshakeTimer();
         // The port stays open, but nobody waits for an answer any more.
@@ -495,7 +497,8 @@ export class NativePortManager {
         if (!this.helloSent) this.handshake = null;
         this.reassembler.clear();
         this.setStatus("connecting");
-      } else if (msg["running"] === true && !this.authenticated && this.port !== null) {
+      }
+      if (isRunning && this.port !== null) {
         this.clearHandshakeTimer();
         this.handshakeTimer = this.clock.setTimeout(() => this.disconnectInternal("handshake_timeout", true), CHALLENGE_TTL_MS);
         if (!this.helloSent) await this.beginHelloHandshake(this.port);

@@ -92,13 +92,13 @@ class MockPort implements chrome.runtime.Port {
   };
 }
 
-async function performMockHandshake(
-  port: MockPort,
-  clock: FakeClock,
-  authenticatedPromise: Promise<void>,
-  /** Frames the host sends right behind auth.ok. */
-  behindOk: readonly unknown[] = [],
-): Promise<void> {
+async function performMockHandshake(port: MockPort, clock: FakeClock, authenticatedPromise: Promise<void>, behindOk: readonly unknown[] = []): Promise<void> {
+  await answerMockHandshake(port, clock, behindOk);
+  await authenticatedPromise;
+}
+
+/** The host's side up to auth.ok, with the frames it sends right behind that. */
+async function answerMockHandshake(port: MockPort, clock: FakeClock, behindOk: readonly unknown[] = []): Promise<void> {
   await port.waitForSentCount(1);
   const hello = port.sent[0];
   expect(isRecord(hello)).toBe(true);
@@ -147,7 +147,6 @@ async function performMockHandshake(
   };
   port.emitMessage(okFrame);
   for (const frame of behindOk) port.emitMessage(frame);
-  await authenticatedPromise;
 }
 
 describe("nativePort: heartbeat, sleep-wake grace, LRU dedupe, budget margin, and handshake", () => {
@@ -555,49 +554,10 @@ describe("nativePort: heartbeat, sleep-wake grace, LRU dedupe, budget margin, an
     const p3 = ports[ports.length - 1];
     expect(p3).toBeDefined();
     if (!p3) return;
-    await p3.waitForSentCount(1);
-    const hello3 = p3.sent[0];
-    if (!isRecord(hello3)) return;
-    const epoch3 = "33333333333333333333333333333333";
-    const srvNonce3 = "srv_nonce_3333333333333333333333";
-    p3.emitMessage({
-      v: PROTOCOL_VERSION,
-      t: "auth.challenge",
-      hostVersion: "0.2.0",
-      epoch: epoch3,
-      serverNonce: srvNonce3,
-      issuedAtMs: clock.wallNow(),
-      expiresInMs: 10_000,
-      negotiatedCapabilities: [],
-      bootstrapPairKey: PAIR_KEY_B64,
-    });
-    await p3.waitForSentCount(2);
-    const res3 = p3.sent[1];
-    const sid3 = isRecord(res3) ? String(res3["sessionId"]) : "";
-    const srvProof3 = await deriveHmacTag(
-      PAIR_KEY_BYTES,
-      {
-        extensionId: VALID_EXT_ID,
-        instanceId: String(hello3["instanceId"]),
-        clientNonce: String(hello3["clientNonce"]),
-        serverNonce: srvNonce3,
-        epoch: epoch3,
-      },
-      "server",
-    );
-    p3.emitMessage({
-      v: PROTOCOL_VERSION,
-      t: "auth.ok",
-      epoch: epoch3,
-      sessionId: sid3,
-      profileKey: "chrome:33333333",
-      serverProof: srvProof3,
-      maxHostFrameBytes: 900_000,
-      chunkThresholdBytes: 786_432,
-    });
+    await answerMockHandshake(p3, clock);
     // Disconnect immediately while verifyAuthOk() is awaiting crypto.subtle
     mgr.disconnect("abort_mid_handshake");
-    await clock.advanceAsync(50);
+    await new Promise((resolve) => setTimeout(resolve, 20));
     expect(mgr.isAuthenticated()).toBe(false);
     expect(mgr.getStatus()).toBe("off");
 
@@ -642,5 +602,13 @@ describe("nativePort: heartbeat, sleep-wake grace, LRU dedupe, budget margin, an
     p4.emitMessage({ v: 1, t: "host_status", running: true });
     await p4.waitForSentCount(sentBeforeHostDrop + 1);
     expect(p4.sent[sentBeforeHostDrop]).toMatchObject({ t: "hello" });
+
+    // A host that restarted quickly never reports itself stopped: running again means the old one is gone.
+    p4.sent.splice(0, sentBeforeHostDrop);
+    await performMockHandshake(p4, clock, new Promise((resolve) => { resolveAuthenticated = resolve; }));
+    disconnects.length = 0;
+    p4.emitMessage({ v: 1, t: "host_status", running: true });
+    await p4.waitForSentCount(3);
+    expect([disconnects, mgr.isAuthenticated(), p4.sent[2]]).toMatchObject([["host_stopped"], false, { t: "hello" }]);
   });
 });

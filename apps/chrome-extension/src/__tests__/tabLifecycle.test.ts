@@ -142,23 +142,20 @@ describe("tabLifecycle: Saved-Group safe grouping, pinned skip, claim in-place, 
   });
 
   it("closes the tab it was opening when the host goes away, unless the person went to it", async () => {
-    for (const isWatched of [false, true]) {
+    for (const [lostDuring, watchedDuring] of [["groupTabs"], ["getWindow"], ["groupTabs", "groupTabs"], ["groupTabs", "ungroupTab"]] as const) {
       const h = createLifecycleHarness();
-      const group = h.api.groupTabs;
       let gone: Promise<void> | undefined;
-      Object.assign(h.api, {
-        groupTabs: async (options: chrome.tabs.GroupOptions) => {
-          gone = h.manager.handleHostGone();
-          const tab = h.tabs.get(100);
-          if (tab && isWatched) h.tabs.set(100, { ...tab, active: true });
-          return group(options);
-        },
-      });
+      const before = (name: "groupTabs" | "getWindow" | "ungroupTab", happens: () => void): void => {
+        const original = h.api[name] as (value: unknown) => Promise<unknown>;
+        Object.assign(h.api, { [name]: async (value: unknown) => { happens(); return original(value); } });
+      };
+      before(lostDuring, () => { gone = h.manager.handleHostGone(); });
+      if (watchedDuring) before(watchedDuring, () => { const tab = h.tabs.get(100); if (tab) h.tabs.set(100, { ...tab, active: true }); });
       const opening = h.manager.openTab("thread-a", "https://example.com/1");
       expect(h.manager.isMakingTab()).toBe(true);
       await expect(opening).rejects.toMatchObject({ code: "disconnected", nothingSent: false });
       await gone;
-      expect([h.manager.isMakingTab(), h.tabs.has(100)]).toEqual([false, isWatched]);
+      expect([h.manager.isMakingTab(), h.tabs.has(100)], `${lostDuring} ${watchedDuring}`).toEqual([false, watchedDuring !== undefined]);
     }
   });
 

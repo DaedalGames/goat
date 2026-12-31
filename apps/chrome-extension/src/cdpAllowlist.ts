@@ -25,7 +25,10 @@ function dragCarriesFilesOrLinks(params?: Record<string, unknown>): boolean {
 
 const CLIPBOARD_KEYS: ReadonlyMap<number, string> = new Map([[67, "c"], [86, "v"], [88, "x"], [45, "insert"], [46, "delete"]]);
 
-/** Whether an input copies, cuts or pastes. A middle click pastes on Linux and opens links in new tabs elsewhere. */
+/**
+ * Whether an input copies, cuts or pastes. A middle click pastes on Linux and opens links in new tabs elsewhere. Chrome
+ * edits by the key code, which follows the layout. The physical key counts only where nothing else names the key.
+ */
 export function touchesClipboard(method: string, params: Record<string, unknown> = {}): boolean {
   const type = params["type"];
   if (method === "Input.dispatchMouseEvent") {
@@ -35,12 +38,16 @@ export function touchesClipboard(method: string, params: Record<string, unknown>
   const commands = Array.isArray(params["commands"]) ? params["commands"] : [];
   if (commands.some((command) => /^(?:copy|cut|paste)/iu.test(String(command)))) return true;
   const modifiers = Number(params["modifiers"]) || 0;
-  const [isCommand, isControl, isShift] = [(modifiers & 6) !== 0, (modifiers & 2) !== 0, (modifiers & 8) !== 0];
-  const names = [params["key"], String(params["code"] ?? "").replace(/^Key/u, ""), CLIPBOARD_KEYS.get(Number(params["windowsVirtualKeyCode"]))];
+  // Control with Alt is AltGr, which types a character.
+  const [isAlt, isControl, isShift] = [(modifiers & 1) !== 0, (modifiers & 3) === 2, (modifiers & 8) !== 0];
+  const isCommand = isControl || (modifiers & 4) !== 0;
+  const [key, keyCode] = [String(params["key"] ?? ""), Number(params["windowsVirtualKeyCode"]) || 0];
+  const isNamed = keyCode !== 0 || (key !== "Unidentified" && /^[!-~]+$/u.test(key));
+  const names = [key, CLIPBOARD_KEYS.get(keyCode), isNamed ? "" : String(params["code"] ?? "").replace(/^Key/u, "")];
   return names.some((name) => {
-    const key = String(name ?? "").toLowerCase();
-    if (key === "insert") return isShift || isControl;
-    return key === "delete" ? isShift : isCommand && (key === "c" || key === "v" || key === "x");
+    const pressed = name?.toLowerCase();
+    if (pressed === "insert") return !isAlt && (isShift || isControl);
+    return pressed === "delete" ? isShift && !isAlt : isCommand && (pressed === "c" || pressed === "v" || pressed === "x");
   });
 }
 
@@ -74,6 +81,8 @@ export function isAllowedCdpMethod(method: string, params?: Record<string, unkno
 
 /** Follows the main frame: its document, and whether live frames of it are held back. */
 export function trackMainFrame(runtime: AttachedTabRuntime, sessionId: string | undefined, method: string, params: Record<string, unknown>, isBlocked: boolean): void {
+  // A picture shows every frame, so a blocked one inside the page counts until the page itself is replaced.
+  if (isBlocked && method === "Page.frameNavigated") runtime.isPageBlocked = true;
   if (sessionId !== undefined) return;
   const frame = method === "Page.frameNavigated" && isRecord(params["frame"]) && params["frame"]["parentId"] === undefined ? params["frame"] : null;
   if (frame) {

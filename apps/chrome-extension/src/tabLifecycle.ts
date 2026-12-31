@@ -235,12 +235,13 @@ export class TabLifecycleManager {
 
     this.notifyStateChanged();
     const refreshed = (await this.api.getTab(tabId)) ?? created;
+    const summary = await this.buildSummary(refreshed, check.normalizedOrigin, assignedGroupId);
     if (connection !== this.connection) {
-      // A tab the person went to is theirs to keep, and one another thread took over belongs to that thread.
-      if (!refreshed.active && this.threadByTabId.get(tabId) === threadKey) await this.closeTab(tabId);
+      // One that another thread took over belongs to that thread.
+      if (this.threadByTabId.get(tabId) === threadKey) await this.closeTab(tabId, { unlessWatched: true });
       this.assertStillWanted(connection, false);
     }
-    return this.buildSummary(refreshed, check.normalizedOrigin, assignedGroupId);
+    return summary;
   }
 
   /**
@@ -399,7 +400,7 @@ export class TabLifecycleManager {
    */
   async closeTab(
     externalTabId: number,
-    options: { readonly allowUserOwned?: boolean; readonly unusedByPerson?: boolean } = {},
+    options: { readonly allowUserOwned?: boolean; readonly unusedByPerson?: boolean; readonly unlessWatched?: boolean } = {},
   ): Promise<void> {
     this.assertCanCloseTab(externalTabId, options);
 
@@ -419,7 +420,13 @@ export class TabLifecycleManager {
     // Unloading skips "leave this page?". A page a person may have used keeps asking, without holding up other tabs.
     const skipsQuestion = this.isAgentOwned(externalTabId) && options.unusedByPerson === true;
     const unloaded = skipsQuestion ? await this.api.discardTab?.(externalTabId).catch(() => undefined) : undefined;
-    await onceDropped(() => this.api.removeTab(unloaded?.id ?? externalTabId));
+    let isKept = false;
+    await onceDropped(async () => {
+      // Asked right before, also after a drag: a tab the person went to is theirs to keep.
+      isKept = options.unlessWatched === true && (await this.api.getTab(externalTabId))?.active === true;
+      if (!isKept) await this.api.removeTab(unloaded?.id ?? externalTabId);
+    });
+    if (isKept) return;
 
     this.cleanupTrackedTab(externalTabId);
   }
