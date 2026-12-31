@@ -22,15 +22,15 @@ export interface WorkspaceRefusalNoticeProps {
   readonly threadId: string;
   readonly refusal: WorkspaceRefusal;
   readonly engine: Pick<EngineConfig, "modelSelection" | "runtimeMode">;
-  readonly selectedModel?: Pick<EngineConfig["modelSelection"], "instanceId" | "model"> | null | undefined;
-  readonly modePending?: boolean;
+  readonly selectedModel: Pick<EngineConfig["modelSelection"], "instanceId" | "model"> | null | undefined;
+  readonly modePending: boolean;
   readonly onOpenThread: (id: string) => void;
   readonly onChooseAi?: () => void;
   readonly held: boolean;
   readonly onAllowed: (() => void) | null;
 }
 
-function useEmptyChat({ threadId, engine, modePending, selectedModel = engine.modelSelection, onOpenThread }: WorkspaceRefusalNoticeProps) {
+function useEmptyChat({ threadId, engine, modePending, selectedModel, onOpenThread }: WorkspaceRefusalNoticeProps) {
   const client = useClient();
   const t = useWebT();
   const [error, setError] = useState<string | null>(null);

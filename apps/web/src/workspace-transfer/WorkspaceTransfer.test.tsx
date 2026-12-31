@@ -85,7 +85,7 @@ async function show(node: ReactElement) {
 }
 const held = (context: string) => [{ requestId: "resend:r1", runId: "r1", itemId: null, kind: "resend", summary: "The engine could not start. Retry or drop?", context }] as unknown as RequestOpened[];
 const engine = { modelSelection: { instanceId: "grok", model: "grok-4.7", options: [{ id: "persistenceMode", value: true }] }, runtimeMode: "approval-required" };
-const notice = (openRequests: RequestOpened[] = []) => <WorkspaceRefusal threadId="t1" machine={null} engine={engine} onOpenThread={openThread} openRequests={openRequests} />;
+const notice = (openRequests: RequestOpened[] = []) => <WorkspaceRefusal threadId="t1" machine={null} engine={engine} modePending={false} selectedModel={engine.modelSelection} onOpenThread={openThread} openRequests={openRequests} />;
 
 it("leaves full access unchecked until a person turns the check on", async () => {
   const { sent } = await show(<WorkspaceTransferSection />);
@@ -145,7 +145,7 @@ it("settles the held send on the current account before a rejected model change"
   setRefusedSwitch("t1", { refusal: { kind: "blocked", connectors: ["gmail"], receiver: "Grok", instanceId: "grok" }, again });
   const current = { ...engine, modelSelection: { instanceId: "codex", model: "gpt-6.3-astra" } };
   const requests = held("This chat holds Google Workspace data (Gmail), and Codex needs your permission to receive it. Allow it, then try again.");
-  await show(<WorkspaceRefusal threadId="t1" machine={null} engine={current} onOpenThread={openThread} openRequests={requests} />);
+  await show(<WorkspaceRefusal threadId="t1" machine={null} engine={current} modePending={false} selectedModel={current.modelSelection} onOpenThread={openThread} openRequests={requests} />);
   await press("[data-workspace-allow]");
   await press("[data-app-primary]");
   expect(calls).toEqual([{ path: CONSENT, body: { connectorId: "gmail", fingerprint: "print-1", consented: true } }]);
@@ -220,8 +220,8 @@ it("starts once and does not navigate after the refusal is gone", async () => {
 it("does not default an unknown access mode to full access or open a local recovery for remote data", async () => {
   const context = held("This AI account cannot receive Google Workspace data. Choose another provider for this chat.");
   await show(<>
-    <WorkspaceRefusal threadId="t1" machine={null} engine={{ ...engine, runtimeMode: "future" }} onOpenThread={openThread} openRequests={context} />
-    <WorkspaceRefusal threadId="t2" machine={{ nodeId: "remote", name: "Other" }} engine={engine} onOpenThread={openThread} openRequests={context} />
+    <WorkspaceRefusal threadId="t1" machine={null} engine={{ ...engine, runtimeMode: "future" }} modePending={false} selectedModel={engine.modelSelection} onOpenThread={openThread} openRequests={context} />
+    <WorkspaceRefusal threadId="t2" machine={{ nodeId: "remote", name: "Other" }} engine={engine} modePending={false} selectedModel={engine.modelSelection} onOpenThread={openThread} openRequests={context} />
   </>);
   expect(document.querySelectorAll("[data-workspace-new-chat]")).toHaveLength(1);
   expect(q("[data-workspace-new-chat]")).toHaveProperty("disabled", true);
