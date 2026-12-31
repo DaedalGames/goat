@@ -205,6 +205,11 @@ async function sendEffectStep(
   return failStep(state, answer.receipt.reason);
 }
 
+const typeInto = (lease: CdpLease, steps: StepState, id: string, text: string, inputKind: string) => dispatchRichTextSteps({
+  text, primaryId: id, stepId: (s) => stepRequestId(id, s),
+  translateEnter: inputKind === "rich_editor" || inputKind === "native_textarea", translateTab: inputKind === "rich_editor",
+  sendStep: (m, p, reqId) => sendEffectStep(lease, m, p, reqId, steps), receiptToOutcome });
+
 async function withLease(
   port: AutomationPort,
   tabRef: AgentTabRef,
@@ -332,11 +337,6 @@ export async function serveExtendedTabOp(input: {
 }): Promise<ScreenTabOutcome> {
   const { port, op, id, tabRef, request, deadline, now, maxReplyBytes } = input;
   const newSteps = (): StepState => ({ effectStarted: false, deadline, now });
-  const snapshotOf = (node: FieldNode, before?: Parameters<typeof afterWitness>[0]) => ({ ...verifyTargetOpts(node, deadline, now), ...(before ? afterWitness(before) : {}) });
-  const typeInto = (lease: CdpLease, steps: StepState, text: string, inputKind: string) => dispatchRichTextSteps({
-    text, primaryId: id, stepId: (s) => stepRequestId(id, s),
-    translateEnter: inputKind === "rich_editor" || inputKind === "native_textarea", translateTab: inputKind === "rich_editor",
-    sendStep: (m, p, reqId) => sendEffectStep(lease, m, p, reqId, steps), receiptToOutcome });
   switch (op) {
     case "click": {
       const target = parseTarget(request["target"]);
@@ -455,7 +455,7 @@ export async function serveExtendedTabOp(input: {
       const text = request["text"];
       const replace = request["replace"] ?? false;
       if (typeof text !== "string" || typeof replace !== "boolean") return refused("params_not_allowed");
-      if (replace) return serveReplaceOp({ port, id, tabRef, request, deadline, snapshotOf }, text, (work) => withLease(port, tabRef, (lease) => {
+      if (replace) return serveReplaceOp({ port, id, tabRef, request }, text, (work) => withLease(port, tabRef, (lease) => {
         const steps = newSteps();
         return work({ click: (to, node) => focusTarget(port, lease, tabRef, to, id, steps, node), send: (m, p, reqId) => sendEffectStep(lease, m, p, reqId, steps) });
       }));
@@ -478,7 +478,7 @@ export async function serveExtendedTabOp(input: {
           const clicked = await focusTarget(port, lease, tabRef, target, id, steps, verifyTarget);
           if (clicked.kind !== "ok") return clicked;
         }
-        return typeInto(lease, steps, text, inputKind);
+        return typeInto(lease, steps, id, text, inputKind);
       });
       return noteFieldWrite(port, tabRef, editTarget, null, await finalizeDialogGuardedInputOutcome({ port, tabRef, op: "type_text", outcome, hadDialogBefore, before, verifyOpts: verifyTargetOpts(verifyTarget, deadline, now) }));
     }
@@ -669,7 +669,7 @@ export async function serveExtendedTabOp(input: {
         const cleared = await tapEditingKey(sendKey, { key: "Backspace", command: "deleteBackward", id: text.length === 0 ? id : stepRequestId(id, "db"), releaseId: stepRequestId(id, "dbu") });
         if ("kind" in cleared) return cleared;
         if (text.length === 0) return receiptToOutcome(cleared.receipt);
-        return typeInto(lease, steps, text, inputKind);
+        return typeInto(lease, steps, id, text, inputKind);
       });
       return noteFieldWrite(port, tabRef, verifyTarget, text, await finalizeDialogGuardedInputOutcome({ port, tabRef, op: "set_value", outcome, hadDialogBefore, before, verifyOpts: verifyTargetOpts(verifyTarget, deadline, now) }));
     }
@@ -772,7 +772,7 @@ export async function serveExtendedTabOp(input: {
       );
     }
     case "select":
-      return serveSelectOp({ port, id, tabRef, request, deadline, snapshotOf });
+      return serveSelectOp({ port, id, tabRef, request, deadline, snapshotOf: (node, before) => ({ ...verifyTargetOpts(node, deadline, now), ...(before ? afterWitness(before) : {}) }) });
     case "upload": {
       const target = parseTarget(request["target"]);
       const files = request["files"];

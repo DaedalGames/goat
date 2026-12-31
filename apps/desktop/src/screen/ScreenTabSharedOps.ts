@@ -67,7 +67,7 @@ interface LeasedInput {
 
 /** Replaces the text of a field with one insert. Text goes out only while the clicked field has the focus and is no secret. */
 export async function serveReplaceOp(
-  { port, id, tabRef, request }: FieldWriteInput,
+  { port, id, tabRef, request }: Omit<FieldWriteInput, "deadline" | "snapshotOf">,
   raw: string,
   withInput: (work: (input: LeasedInput) => Promise<ScreenTabOutcome>) => Promise<ScreenTabOutcome>,
 ): Promise<ScreenTabOutcome> {
