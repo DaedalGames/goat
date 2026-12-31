@@ -29,7 +29,7 @@ function runs<T>(items: ReadonlyArray<T>, belongs: (before: T, next: T) => boole
 
 /** The texts of one line in a row, each link around its own words. */
 function inlineText(line: ReadonlyArray<ObservedElement>, markdown: boolean): string {
-  let out = "";
+  const out: string[] = [];
   let last = "";
   for (const run of runs(line, (a, b) => share(a, b, "link"))) {
     const words = run.map((el) => (el.flow?.gap || el.text === undefined ? " " : "") + (el.text ?? wordsOf(el) + " ")).join("");
@@ -37,12 +37,12 @@ function inlineText(line: ReadonlyArray<ObservedElement>, markdown: boolean): st
     const href = run[0]?.href;
     const link = href === undefined ? "" : href + "\n" + label;
     // A card links its picture and its title to the same page.
-    if (link !== "" && link === last) out += " ";
-    else if (href !== undefined && markdown && label !== "") out += (/^\s/.test(words) ? " " : "") + "[" + label + "](" + href + ")" + (/\s$/.test(words) ? " " : "");
-    else out += words;
+    if (link !== "" && link === last) out.push(" ");
+    else if (href !== undefined && markdown && label !== "") out.push(/^\s/.test(words) ? " " : "", "[" + label + "](" + href + ")", /\s$/.test(words) ? " " : "");
+    else out.push(words);
     last = link;
   }
-  return oneSpaced(out);
+  return oneSpaced(out.join(""));
 }
 
 function codeBlock(code: ReadonlyArray<ObservedElement>, markdown: boolean): string {

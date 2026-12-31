@@ -324,8 +324,7 @@ export function finalizeObservation(
       labels.forEach((_, index) => slots.push({ get: () => labels[index] as string, set: (value) => (labels[index] = value), max: limits.maxNameChars }));
     }
     const hint: { -readonly [K in keyof FieldState]: FieldState[K] } | undefined = element.field?.placeholder !== undefined ? { ...element.field } : undefined;
-    if (hint) element.field = hint;
-    if (hint) slots.push({ get: () => hint.placeholder as string, set: (value) => (hint.placeholder = value), max: limits.maxNameChars });
+    if (hint) { element.field = hint; slots.push({ get: () => hint.placeholder as string, set: (value) => (hint.placeholder = value), max: limits.maxNameChars }); }
   }
   if (maskAndCapSlots(slots, masking, limits.maxTextChars).cut) truncated = true;
 

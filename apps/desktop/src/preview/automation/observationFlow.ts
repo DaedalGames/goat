@@ -59,16 +59,10 @@ interface Place extends Omit<ReadFlow, "block" | "gap"> {
   readonly sectioned?: boolean;
 }
 
-/** The rows of a document that say something, in reading order and with their place. A row that is left out for its
- * content comes along without one. */
-export function rowsInReadingOrder(doc: ReadDocument): Row[] {
-  const rows: Row[] = [];
-  let block = 1, ids = 0, said = 0;
-  let gap: 1 | 2 | undefined;
-  let broke = false;
+/** The children of each node that have a box, last to first in the list of nodes. */
+function boxedChildren(doc: ReadDocument): ReadonlyArray<ReadonlyArray<number>> {
   const hasBox = new Uint8Array(doc.count);
   const children: number[][] = Array.from({ length: doc.count }, () => []);
-  const childrenOf = (node: number): ReadonlyArray<number> => children[node] ?? [];
   for (let node = doc.count - 1; node >= 0; node--) {
     if (doc.styleOf(node, "display") !== "" || doc.textOf(node) !== "") hasBox[node] = 1;
     const parent = doc.parentOf(node);
@@ -77,112 +71,165 @@ export function rowsInReadingOrder(doc: ReadDocument): Row[] {
     hasBox[parent] = 1;
     children[parent]?.push(node);
   }
-  const isDataTable = (table: number): boolean => {
+  return children;
+}
+
+function regionOf(now: Place, tag: string, role: string): ReadFlow["region"] {
+  if (tag === "MAIN" || role === "main") return "main";
+  if (now.region === "main" || now.region === "live") return now.region;
+  if (tag === "DIALOG" || LIVE.test(role)) return "live";
+  return tag === "NAV" || role === "navigation" || role === "contentinfo" || (tag === "FOOTER" && !now.sectioned) ? "side" : now.region;
+}
+
+type OpenPlace = { -readonly [K in keyof Place]: Place[K] };
+type Step = { readonly node: number; readonly at: Place; readonly leave?: () => void };
+
+class PageReading {
+  private readonly rows: Row[] = [];
+  private readonly doc: ReadDocument;
+  private readonly children: ReadonlyArray<ReadonlyArray<number>>;
+  private block = 1;
+  private ids = 0;
+  private said = 0;
+  private gap: 1 | 2 | undefined;
+  private broke = false;
+
+  constructor(doc: ReadDocument) {
+    this.doc = doc;
+    this.children = boxedChildren(doc);
+  }
+
+  private childrenOf(node: number): ReadonlyArray<number> {
+    return this.children[node] ?? [];
+  }
+
+  private isDataTable(table: number): boolean {
+    const { doc } = this;
     let widest = 0, lines = 0;
-    const open: number[] = [...childrenOf(table)];
+    const open: number[] = [...this.childrenOf(table)];
     for (let node = open.pop(); node !== undefined; node = open.pop()) {
       const tag = doc.typeOf(node) === 1 ? doc.tagOf(node) : "";
       if (tag === "TABLE") return false;
       if (tag === "TH" || tag === "CAPTION") widest = lines = 2;
       if (tag === "TR") {
         lines += 1;
-        widest = Math.max(widest, childrenOf(node).filter((cell) => doc.typeOf(cell) === 1).length);
+        widest = Math.max(widest, this.childrenOf(node).filter((cell) => doc.typeOf(cell) === 1).length);
       }
-      open.push(...childrenOf(node));
+      open.push(...this.childrenOf(node));
     }
     return lines > 1 && widest > 1;
-  };
-  const enter = (node: number, now: Place, tag: string, role: string): Place => {
+  }
+
+  private enterList(next: OpenPlace, now: Place, tag: string, role: string, attrs: Readonly<Record<string, string>>): void {
+    if (role === "list") next.count = tag === "OL" ? { n: Number.parseInt(attrs["start"] ?? "1", 10) - 1 || 0 } : undefined;
+    if (role !== "listitem") return;
+    next.item = this.ids += 1;
+    next.depth = (now.depth ?? 0) + 1;
+    delete next.ordinal;
+    if (!now.count) return;
+    now.count.n = Number.parseInt(attrs["value"] ?? "", 10) || now.count.n + 1;
+    if (now.count.n >= 0 && now.count.n <= MAX_ORDINAL) next.ordinal = now.count.n;
+  }
+
+  private enterTable(next: OpenPlace, now: Place, node: number, tag: string, role: string, colspan: string | undefined): void {
+    if (tag === "TABLE" && role === "table" ? this.isDataTable(node) : /^(?:table|grid|treegrid)$/.test(role)) next.table = this.ids += 1;
+    if (next.table === undefined) return;
+    if (role === "row") {
+      next.row = this.ids += 1;
+      next.cells = { n: 0 };
+    } else if (now.cells && CELLS.test(role)) {
+      next.col = now.cells.n;
+      now.cells.n += Math.min(Number.parseInt(colspan ?? "1", 10) || 1, 64);
+    }
+  }
+
+  private enter(node: number, now: Place, tag: string, role: string): Place {
+    const { doc } = this;
     const attrs = doc.attrsOf(node);
-    const next: { -readonly [K in keyof Place]: Place[K] } = { ...now };
+    const next: OpenPlace = { ...now };
     if (doc.styleOf(node, "opacity") === "0") next.clear = true;
     if (SECTIONS.test(tag)) next.sectioned = true;
-    if (tag === "MAIN" || role === "main") next.region = "main";
-    else if (now.region !== "main" && now.region !== "live") {
-      if (tag === "DIALOG" || LIVE.test(role)) next.region = "live";
-      else if (tag === "NAV" || role === "navigation" || role === "contentinfo" || (tag === "FOOTER" && !now.sectioned)) next.region ??= "side";
-    }
-    if (tag === "PRE") next.pre = ids += 1;
+    const region = regionOf(now, tag, role);
+    if (region) next.region = region;
+    if (tag === "PRE") next.pre = this.ids += 1;
     if (tag === "A" && attrs["href"]) {
       next.href = URL.canParse(attrs["href"], doc.url) ? new URL(attrs["href"], doc.url).href : attrs["href"];
-      next.link = ids += 1;
+      next.link = this.ids += 1;
     }
     if (role === "heading") next.level = Number(/^H[1-6]$/.test(tag) ? tag.slice(1) : attrs["aria-level"]) || 2;
-    if (role === "list") next.count = tag === "OL" ? { n: Number.parseInt(attrs["start"] ?? "1", 10) - 1 || 0 } : undefined;
-    if (role === "listitem") {
-      next.item = ids += 1;
-      next.depth = (now.depth ?? 0) + 1;
-      delete next.ordinal;
-      if (now.count) {
-        now.count.n = Number.parseInt(attrs["value"] ?? "", 10) || now.count.n + 1;
-        if (now.count.n >= 0 && now.count.n <= MAX_ORDINAL) next.ordinal = now.count.n;
-      }
-    }
-    if (tag === "TABLE" && role === "table" ? isDataTable(node) : /^(?:table|grid|treegrid)$/.test(role)) next.table = ids += 1;
-    if (next.table !== undefined && role === "row") {
-      next.row = ids += 1;
-      next.cells = { n: 0 };
-    } else if (next.table !== undefined && now.cells && CELLS.test(role)) {
-      next.col = now.cells.n;
-      now.cells.n += Math.min(Number.parseInt(attrs["colspan"] ?? "1", 10) || 1, 64);
-    }
+    this.enterList(next, now, tag, role, attrs);
+    this.enterTable(next, now, node, tag, role, attrs["colspan"]);
     return next;
-  };
-  const place = (row: Row, { level, href, count: _count, cells: _cells, flex: _flex, clear: _clear, sectioned: _sectioned, ...at }: Place, words: Partial<Row>): void => {
+  }
+
+  private place(row: Row, { level, href, count: _count, cells: _cells, flex: _flex, clear: _clear, sectioned: _sectioned, ...at }: Place, words: Partial<Row>): void {
     const { name: _name, text: _text, href: _href, level: _level, ...rest } = row;
-    rows.push({ ...rest, ...words, ...(level !== undefined ? { level } : {}), ...(href !== undefined ? { href } : {}), flow: { ...at, block, ...(gap ? { gap } : {}) } });
-    said += 1;
-  };
-  type Step = { readonly node: number; readonly at: Place; readonly leave?: () => void };
-  const open: Step[] = [{ node: 0, at: {} }];
-  for (let step = open.pop(); step; step = open.pop()) {
-    if (step.leave) {
-      step.leave();
-      continue;
+    const { block, gap } = this;
+    this.rows.push({ ...rest, ...words, ...(level !== undefined ? { level } : {}), ...(href !== undefined ? { href } : {}), flow: { ...at, block, ...(gap ? { gap } : {}) } });
+    this.said += 1;
+  }
+
+  private readText(node: number, at: Place): void {
+    const { doc } = this;
+    const text = doc.textOf(node);
+    if (at.clear || text === "" || doc.styleOf(node, "visibility") === "hidden") return;
+    if (at.pre === undefined && isBlank(text)) {
+      if (!this.broke) this.gap ??= 1;
+      return;
     }
-    const { node, at } = step;
     const own = doc.rowOf(node);
-    if (doc.typeOf(node) === 3) {
-      const text = doc.textOf(node);
-      if (at.clear || text === "" || doc.styleOf(node, "visibility") === "hidden") continue;
-      if (at.pre === undefined && isBlank(text)) {
-        if (!broke) gap ??= 1;
-        continue;
-      }
-      if (own) place(own, at, { text: own.text ?? "" });
-      if (own) [gap, broke] = [undefined, false];
-      continue;
-    }
+    if (!own) return;
+    this.place(own, at, { text: own.text ?? "" });
+    [this.gap, this.broke] = [undefined, false];
+  }
+
+  private edge(breaks: boolean, display: string): void {
+    if (breaks) this.block += 1;
+    this.broke ||= breaks;
+    if (display.startsWith("inline-")) this.gap ??= 2;
+  }
+
+  private readNode(node: number, at: Place, open: Step[]): void {
+    const { doc } = this;
+    const own = doc.rowOf(node);
     const isElement = doc.typeOf(node) === 1;
     const tag = isElement ? doc.tagOf(node) : "";
     const role = isElement ? ((doc.attrsOf(node)["role"] ?? "").trim().toLowerCase().split(/\s+/)[0] || ROLES[tag] || "") : "";
     const display = isElement ? doc.styleOf(node, "display") : "";
     const inline = display === "" || /^(?:inline|contents|ruby)/.test(display);
     const breaks = tag === "BR" || tag === "IFRAME" || role === "heading" || role === "listitem" || !inline;
-    const edge = (): void => {
-      if (breaks) block += 1;
-      broke ||= breaks;
-      if (display.startsWith("inline-")) gap ??= 2;
-    };
-    edge();
-    const entered = isElement ? enter(node, at, tag, role) : at;
+    this.edge(breaks, display);
+    const entered = isElement ? this.enter(node, at, tag, role) : at;
     const flex = display === "" ? at.flex : /flex|grid/.test(display);
-    const inside: Place = { ...entered, ...(!inline && !at.flex ? { box: (ids += 1) } : {}), ...(flex === undefined ? {} : { flex }) };
-    const before = said;
-    if (own && (own.omitted !== undefined || own.sensitive)) rows.push(own);
+    const inside: Place = { ...entered, ...(!inline && !at.flex ? { box: (this.ids += 1) } : {}), ...(flex === undefined ? {} : { flex }) };
+    const before = this.said;
+    if (own && (own.omitted !== undefined || own.sensitive)) this.rows.push(own);
     else if (own?.field && own.name) {
-      place(own, inside, { name: own.name });
-      [gap, broke] = [undefined, false];
+      this.place(own, inside, { name: own.name });
+      [this.gap, this.broke] = [undefined, false];
     }
     const { region } = inside;
-    for (const row of doc.insideOf(node)) rows.push(row.flow && region ? { ...row, flow: { region, ...row.flow } } : row);
+    for (const row of doc.insideOf(node)) this.rows.push(row.flow && region ? { ...row, flow: { region, ...row.flow } } : row);
     const leave = (): void => {
       // A picture, an icon button or a box with a label reads as its name.
-      if (said === before && !inside.clear && own?.name && own.omitted === undefined && !own.sensitive) place(own, inside, { name: own.name });
-      edge();
+      if (this.said === before && !inside.clear && own?.name && own.omitted === undefined && !own.sensitive) this.place(own, inside, { name: own.name });
+      this.edge(breaks, display);
     };
     open.push({ node, at, leave });
-    for (const child of childrenOf(node)) open.push({ node: child, at: inside });
+    for (const child of this.childrenOf(node)) open.push({ node: child, at: inside });
   }
-  return rows;
+
+  read(): Row[] {
+    const open: Step[] = [{ node: 0, at: {} }];
+    for (let step = open.pop(); step; step = open.pop()) {
+      if (step.leave) step.leave();
+      else if (this.doc.typeOf(step.node) === 3) this.readText(step.node, step.at);
+      else this.readNode(step.node, step.at, open);
+    }
+    return this.rows;
+  }
 }
+
+/** The rows of a document that say something, in reading order and with their place. A row that is left out for its
+ * content comes along without one. */
+export const rowsInReadingOrder = (doc: ReadDocument): Row[] => new PageReading(doc).read();

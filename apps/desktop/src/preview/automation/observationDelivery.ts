@@ -58,60 +58,93 @@ type Between = "" | " " | ((next: number) => string);
 const countsUp = (texts: ReadonlyArray<string>): boolean =>
   texts.length > 1 && texts.every((text, at) => /^\s*\d{1,9}\s*$/.test(text) && (at === 0 || Number(text) === Number(texts[at - 1]) + 1 || (Number(texts[at - 1]) >= 28 && Number(text) === 1)));
 
-/** A read puts the pieces of a line next to each other again, which a page may have split a secret into. So the raw texts
- * are searched as they will be shown and with other space between them, from each line on, and from and to each place
- * where a text goes on in the middle of a word: rules find a secret only where a word starts, and some only where it
- * ends. Every text that holds a part of what is found goes. */
-function hideSplitSecrets<T extends ObservedElement>(elements: ReadonlyArray<T>, masking: ObservationMasking): { readonly elements: ReadonlyArray<T>; readonly spent: boolean } {
-  const texts = elements.filter((el) => el.flow !== undefined && (el.text ?? el.name) !== undefined && el.omitted === undefined);
-  const values = texts.map((el) => (el.text ?? el.name ?? "").slice(0, MAX_SEARCHED));
-  const mask = (text: string) => masking.redactText(masking.maskDynamic(text));
-  const isEdge = (next: number): boolean => texts[next - 1]?.frameId !== texts[next]?.frameId || texts[next - 1]?.flow?.block !== texts[next]?.flow?.block;
-  const inLine = (next: number): string => (texts[next]?.flow?.gap !== undefined || texts[next - 1]?.text === undefined || texts[next]?.text === undefined ? " " : "");
+/** The raw texts of a read, searched for secrets that a page has split over them. */
+class SplitSearch {
+  readonly hidden = new Set<number>();
+  // Bounds the work a page can ask for: what is not searched any more is hidden.
+  private left = 12_000_000;
+  private readonly alone = new Map<number, boolean>();
+  private readonly texts: ReadonlyArray<ObservedElement>;
+  private readonly values: ReadonlyArray<string>;
+  private readonly masking: ObservationMasking;
+
+  constructor(texts: ReadonlyArray<ObservedElement>, masking: ObservationMasking) {
+    this.texts = texts;
+    this.values = texts.map((el) => (el.text ?? el.name ?? "").slice(0, MAX_SEARCHED));
+    this.masking = masking;
+  }
+
+  get spent(): boolean {
+    return this.left <= 0;
+  }
+
+  private readonly mask = (text: string): string => this.masking.redactText(this.masking.maskDynamic(text));
+
+  private isEdge(next: number): boolean {
+    const [a, b] = [this.texts[next - 1], this.texts[next]];
+    return a?.frameId !== b?.frameId || a?.flow?.block !== b?.flow?.block;
+  }
+
+  private inLine(next: number): string {
+    return this.texts[next]?.flow?.gap !== undefined || this.texts[next - 1]?.text === undefined || this.texts[next]?.text === undefined ? " " : "";
+  }
+
   /** An edge of a line or box, which can stand for a space in a secret or for nothing. */
-  const isOpen = (next: number): boolean => isEdge(next) || texts[next]?.flow?.gap === 2;
-  const tight = (next: number): string => (isOpen(next) ? "" : inLine(next));
-  const shown = (edge: string) => (next: number) => (isEdge(next) ? edge : inLine(next));
+  private isOpen(next: number): boolean {
+    return this.isEdge(next) || this.texts[next]?.flow?.gap === 2;
+  }
+
+  private readonly tight = (next: number): string => (this.isOpen(next) ? "" : this.inLine(next));
+
+  private shown(edge: string): (next: number) => string {
+    return (next) => (this.isEdge(next) ? edge : this.inLine(next));
+  }
+
   /** Whether a secret can go on from one text to another: in the same line, box, table cell or code block. */
-  const goesOn = (from: number, to: number): boolean => {
-    const [a, b] = [texts[from], texts[to]];
+  private goesOn(from: number, to: number): boolean {
+    const [a, b] = [this.texts[from], this.texts[to]];
     const shares = (part: "block" | "pre" | "box" | "row") => a?.flow?.[part] !== undefined && a.flow[part] === b?.flow?.[part];
     return a?.frameId === b?.frameId && (shares("block") || shares("pre") || shares("box") || (shares("row") && a?.flow?.col === b?.flow?.col));
-  };
-  const hidden = new Set<number>();
-  const alone = new Map<number, boolean>();
-  const isFoundAlone = (at: number): boolean => {
-    const known = alone.get(at) ?? mask(values[at] ?? "") !== values[at];
-    alone.set(at, known);
+  }
+
+  private isFoundAlone(at: number): boolean {
+    const known = this.alone.get(at) ?? this.mask(this.values[at] ?? "") !== this.values[at];
+    this.alone.set(at, known);
     return known;
-  };
-  // Bounds the work a page can ask for: what is not searched any more is hidden.
-  let left = 12_000_000;
+  }
+
+  /** The texts as one way of reading them puts them. */
+  private partOf(from: number, to: number, between: Between): string[] {
+    // Space at the start or end of a line shows nowhere, and without space between the texts none may be left.
+    return this.values.slice(from, to).map((value, at) => {
+      const start = typeof between === "string" || this.isEdge(from + at), end = typeof between === "string" || this.isEdge(from + at + 1);
+      return start && end ? value.trim() : start ? value.trimStart() : end ? value.trimEnd() : value;
+    });
+  }
+
   /** Hides what the texts hold together. Returns whether the last of them holds a part of it. */
-  const search = (from: number, to: number, ways: ReadonlyArray<Between>): boolean => {
+  private search(from: number, to: number, ways: ReadonlyArray<Between>): boolean {
     if (to - from < 2) return false;
     let atEnd = false;
     const searched = new Set<string>();
     for (const between of ways) {
-      // Space at the start or end of a line shows nowhere, and without space between the texts none may be left.
-      const part = values.slice(from, to).map((value, at) => {
-        const start = typeof between === "string" || isEdge(from + at), end = typeof between === "string" || isEdge(from + at + 1);
-        return start && end ? value.trim() : start ? value.trimStart() : end ? value.trimEnd() : value;
-      });
+      const part = this.partOf(from, to, between);
       const joined = part.map((value, at) => (at === 0 ? "" : typeof between === "string" ? between : between(from + at)) + value).join("");
       if (searched.has(joined)) continue;
       searched.add(joined);
-      left -= joined.length + 20;
-      if (left <= 0) return false;
-      const hits = joinedHits(part, typeof between === "string" ? between : (next) => between(from + next), mask, masking.replacement);
+      this.left -= joined.length + 20;
+      if (this.spent) return false;
+      const hits = joinedHits(part, typeof between === "string" ? between : (next) => between(from + next), this.mask, this.masking.replacement);
       atEnd ||= hits.includes(part.length - 1);
       // What one text holds whole is masked in place, and its other words stay.
-      if ((hits.length === 1 && isFoundAlone(from + (hits[0] as number))) || countsUp(hits.map((hit) => part[hit] ?? ""))) continue;
-      for (const hit of hits) hidden.add(from + hit);
+      if ((hits.length === 1 && this.isFoundAlone(from + (hits[0] as number))) || countsUp(hits.map((hit) => part[hit] ?? ""))) continue;
+      for (const hit of hits) this.hidden.add(from + hit);
     }
     return atEnd;
-  };
-  const searchFrom = (at: number, isFirst: boolean): void => {
+  }
+
+  private searchFrom(at: number, isFirst: boolean): void {
+    const { texts, values } = this;
     const isCode = texts[at]?.flow?.pre !== undefined;
     let reach = isFirst ? MAX_SEARCHED : FIRST_REACH;
     let to = at + 1, size = values[at]?.length ?? 0;
@@ -119,36 +152,50 @@ function hideSplitSecrets<T extends ObservedElement>(elements: ReadonlyArray<T>,
     for (;;) {
       const before = to;
       let more = NEEDS_MORE.test(values[at] ?? "");
-      for (; to < texts.length && goesOn(at, to) && (to === before || size < reach || (more && size < MAX_SEARCHED)); to++) {
-        if (isOpen(to)) places.push(to);
+      for (; to < texts.length && this.goesOn(at, to) && (to === before || size < reach || (more && size < MAX_SEARCHED)); to++) {
+        if (this.isOpen(to)) places.push(to);
         // The lines of a code block are one text.
-        if (!isCode && isEdge(to) && places.length > MAX_PLACES) break;
+        if (!isCode && this.isEdge(to) && places.length > MAX_PLACES) break;
         size += values[to]?.length ?? 0;
         more ||= NEEDS_MORE.test(values[to] ?? "");
       }
       const single = places.slice(0, MAX_PLACES)
         // The names of plans and tabs in a row are no credentials: "Basic", "Standard", "Premium".
         .filter((place) => !/\bbasic\s*$/i.test(values[place - 1] ?? ""))
-        .map((place) => (next: number) => (next === place ? " " : tight(next)));
-      const atEnd = search(at, to, ["", " ", shown(""), shown(" "), shown("\n"), tight, ...single]);
-      if (!atEnd || to === before || to >= texts.length || left <= 0) return;
+        .map((place) => (next: number) => (next === place ? " " : this.tight(next)));
+      const atEnd = this.search(at, to, ["", " ", this.shown(""), this.shown(" "), this.shown("\n"), this.tight, ...single]);
+      if (!atEnd || to === before || to >= texts.length || this.spent) return;
       reach = size + Math.max(reach, FIRST_REACH);
     }
-  };
-  for (let at = 0; at < texts.length && left > 0; at++) {
-    const isFirst = at === 0 || !goesOn(at - 1, at);
-    const inWord = !isFirst && ENDS_IN_WORD.test((values[at - 1] ?? "").slice(-20).trimEnd()) && STARTS_IN_WORD.test((values[at] ?? "").trimStart());
-    if (isFirst || isOpen(at) || inWord || HEADER.test(values[at] ?? "")) searchFrom(at, isFirst);
-    if (!inWord) continue;
-    for (let from = at - 1, size = 0, digits = false; from >= 0 && size < MAX_CLOSED_SECRET && goesOn(from, at); from--) {
-      size += values[from]?.length ?? 0;
-      digits ||= /\d/.test(values[from] ?? "");
-      if (digits && size >= MIN_CLOSED_SECRET) search(from, at, ["", shown(""), tight]);
-    }
   }
-  const gone = new Set(texts.filter((_, at) => left <= 0 || hidden.has(at)));
+
+  run(): this {
+    const { texts, values } = this;
+    for (let at = 0; at < texts.length && !this.spent; at++) {
+      const isFirst = at === 0 || !this.goesOn(at - 1, at);
+      const inWord = !isFirst && ENDS_IN_WORD.test((values[at - 1] ?? "").slice(-20).trimEnd()) && STARTS_IN_WORD.test((values[at] ?? "").trimStart());
+      if (isFirst || this.isOpen(at) || inWord || HEADER.test(values[at] ?? "")) this.searchFrom(at, isFirst);
+      if (!inWord) continue;
+      for (let from = at - 1, size = 0, digits = false; from >= 0 && size < MAX_CLOSED_SECRET && this.goesOn(from, at); from--) {
+        size += values[from]?.length ?? 0;
+        digits ||= /\d/.test(values[from] ?? "");
+        if (digits && size >= MIN_CLOSED_SECRET) this.search(from, at, ["", this.shown(""), this.tight]);
+      }
+    }
+    return this;
+  }
+}
+
+/** A read puts the pieces of a line next to each other again, which a page may have split a secret into. So the raw texts
+ * are searched as they will be shown and with other space between them, from each line on, and from and to each place
+ * where a text goes on in the middle of a word: rules find a secret only where a word starts, and some only where it
+ * ends. Every text that holds a part of what is found goes. */
+function hideSplitSecrets<T extends ObservedElement>(elements: ReadonlyArray<T>, masking: ObservationMasking): { readonly elements: ReadonlyArray<T>; readonly spent: boolean } {
+  const texts = elements.filter((el) => el.flow !== undefined && (el.text ?? el.name) !== undefined && el.omitted === undefined);
+  const { spent, hidden } = new SplitSearch(texts, masking).run();
+  const gone = new Set(texts.filter((_, at) => spent || hidden.has(at)));
   const mark = (el: T): T => ({ ...el, ...(el.text === undefined ? { name: masking.replacement } : { text: masking.replacement }) });
-  return { elements: elements.map((el) => (gone.has(el) ? mark(el) : el)), spent: left <= 0 };
+  return { elements: elements.map((el) => (gone.has(el) ? mark(el) : el)), spent };
 }
 
 /** The main part of a page that has one with words, and otherwise everything but its navigation and footer. */
