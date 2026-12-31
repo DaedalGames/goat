@@ -31,3 +31,9 @@ The report and ordinary cross-thread paths share a two-column header in `ThreadI
 - NOT RUN: signed release build, full Android suite and train checks. This change targets a Compose view and its focused tests.
 
 At `b8c0d0f29a6bd0ea3449d0d13b29ecc99f379c2e`, the test file retained its physical line count but exceeded the existing effective-line ceiling by six. Consolidated the lookup and assertion code without dropping the two navigation or expansion cases.
+
+## Independent review and repair
+
+Review of `104134d455447e3db93685d5a886016e5c7bf7f8` found a P1. The outcome of a failed child disappeared on expansion. Reproduced with `crates/goat2-client-core/tests/fixtures/client-rules.json:235` through the Rust classifier, `ThreadDeliveryRow` and the Compose card. The closed row showed the workspace preparation failure. The expanded row showed only the missing-branch detail. The extended Rust-backed navigation test failed at its expanded-summary assertion, one failure in four runs including the measurement.
+
+The expanded cross-thread body now retains an independent summary above the Markdown. A summary that already starts the body appears only once. Non-cross-thread notices keep the previous logic. The existing test checks closed, open and reclosed failure states and a normal message with its own first-line preview.

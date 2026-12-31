@@ -402,8 +402,9 @@ internal fun ThreadInternalDeliveryCard(
             .padding(vertical = 4.dp),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            // Some notices carry the outcome only in their summary. Expanding cannot recover truncated text.
-            val separateSummary = !isCrossThread || isChildResult || !presentation.body.startsWith(presentation.summary)
+            // A child wake can put the outcome in its summary and only the diagnostic in its body.
+            val independentSummary = isCrossThread && !presentation.body.startsWith(presentation.summary)
+            val separateSummary = !isCrossThread || isChildResult || independentSummary
             if (noticeIcon == null) {
                 DeliveryHeader(
                     tag = "delivery",
@@ -527,6 +528,13 @@ internal fun ThreadInternalDeliveryCard(
                         .padding(start = 14.dp, end = 14.dp, bottom = 12.dp, top = 2.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    if (independentSummary && presentation.summary.isNotBlank()) {
+                        Text(
+                            text = presentation.summary,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.foregroundMuted,
+                        )
+                    }
                     if (presentation.body.isNotBlank()) {
                         MarkdownMessageBody(
                             markdown = presentation.body,

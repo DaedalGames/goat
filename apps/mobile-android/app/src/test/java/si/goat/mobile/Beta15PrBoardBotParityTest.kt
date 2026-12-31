@@ -753,42 +753,19 @@ class Beta15PrBoardBotParityTest {
     @Test
     fun addendum_remoteReportAndCrossThreadResolveRealTitlesAcrossMachinesAndNavigateOnTap() {
         val remoteEncodedId = "goat2-remote:macbookpro2:thr_80aa11223344bf3c"
+        fun thread(env: String, id: String, name: String, title: String) = ThreadSummary(
+            id = "$env::$id", title = title, projectName = "goat", environmentName = name,
+            updatedRelativeLabel = "1m", environmentId = env,
+        )
+        fun host(env: String, name: String) = HostConnectionSummary(
+            id = env, name = name, routeKind = ConnectionRouteKind.PEN_RELAY,
+            endpointSummary = "pen://$name", isActive = env == "env-hub", isOnline = true,
+        )
         val threads = listOf(
-            ThreadSummary(
-                id = "env-hub::$remoteEncodedId",
-                title = "iOS Build 16 Release Audit",
-                projectName = "goat",
-                environmentName = "macbookpro2",
-                updatedRelativeLabel = "1m",
-                environmentId = "env-hub",
-            ),
-            ThreadSummary(
-                id = "env-mbp::thr_shuffle_99",
-                title = "셔플 코디네이터",
-                projectName = "goat",
-                environmentName = "mbp-hub",
-                updatedRelativeLabel = "2m",
-                environmentId = "env-mbp",
-            ),
+            thread("env-hub", remoteEncodedId, "macbookpro2", "iOS Build 16 Release Audit"),
+            thread("env-mbp", "thr_shuffle_99", "mbp-hub", "셔플 코디네이터"),
         )
-        val hosts = listOf(
-            HostConnectionSummary(
-                id = "env-hub",
-                name = "mac-studio",
-                routeKind = ConnectionRouteKind.PEN_RELAY,
-                endpointSummary = "pen://mac-studio",
-                isActive = true,
-                isOnline = true,
-            ),
-            HostConnectionSummary(
-                id = "env-mbp",
-                name = "mbp-hub",
-                routeKind = ConnectionRouteKind.PEN_RELAY,
-                endpointSummary = "pen://mbp-hub",
-                isActive = false,
-                isOnline = true,
-            ),
-        )
+        val hosts = listOf(host("env-hub", "mac-studio"), host("env-mbp", "mbp-hub"))
 
         fun resolve(id: String?, machine: String?) =
             ThreadDeliverySourceResolver.resolve(id, machine, threads, hosts, "env-hub")
@@ -812,6 +789,9 @@ class Beta15PrBoardBotParityTest {
         val crossPresentation = ThreadInternalDeliveryClassifier.classify(
             rawText = """[GOAT: the agent in GOAT thread "thr_shuffle_99" on linked environment "mbp-hub (3c8c75d1-921f-40c9-9642-4a7c436875bf)" sent this message, not the user.]""" + "\n\nPlease inspect remote report navigation.",
             isSystemRole = true,
+        )!!
+        val failure = ThreadInternalDeliveryClassifier.classify(
+            "[child thread thr_a \"Docs\" workspace preparation failed]\nNo such branch.", isSystemRole = true,
         )!!
         val prWake = ThreadPrWatchParser.parse(
             "Pull request #6999 (https://github.com/goat-si/goat/pull/6999) was merged, so GOAT stopped watching it.",
@@ -844,6 +824,7 @@ class Beta15PrBoardBotParityTest {
                             onOpenThreadLink = { openedThreads.add(it) },
                             resolveSource = ::resolve,
                         )
+                        ThreadInternalDeliveryCard("failed", failure, "21:12", emptyList(), {}, null)
                         ThreadPrWatchEventRow(
                             id = "pr-nav",
                             wake = prWake,
@@ -894,6 +875,18 @@ class Beta15PrBoardBotParityTest {
             }
             checkActions("remote-report", parsedReports.reports.single().id)
             checkActions("delivery", "ct-1")
+            fun visible() = extractTexts(collectAllSemanticsNodes(activity))
+            assertTrue(failure.summary.contains("workspace preparation failed"))
+            assertTrue(failure.summary in visible())
+            assertFalse(failure.body in visible())
+            click("delivery-toggle-failed")
+            assertTrue(failure.summary in visible())
+            assertTrue(visible().any { failure.body in it })
+            click("delivery-toggle-failed")
+            assertTrue(failure.summary in visible())
+            click("delivery-toggle-ct-1")
+            assertEquals(1, visible().count { crossPresentation.summary in it })
+            click("delivery-toggle-ct-1")
             click("thread-pr-watch-open-pr-nav")
             click("thread-board-wake-open-bw-nav")
 
