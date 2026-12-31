@@ -42,6 +42,7 @@ export interface WsCarrierDeps {
   readonly getExtensionId: () => string;
   /** Drops the current port and asks for a new one at once. */
   readonly reconnect: () => Promise<void>;
+  readonly isIdle: () => boolean;
   readonly createSocket?: WsPortOptions["createSocket"];
 }
 
@@ -94,7 +95,8 @@ export class WsCarrier {
     const trust = attempt?.code ?? (saved?.hostKey === undefined ? null : base64UrlDecode(saved.hostKey));
     if (saved === null || trust === null) return null;
     const privateKey = base64UrlDecode(saved.browserKey);
-    const { createSocket } = this.#deps;
+    const { createSocket, isIdle } = this.#deps;
+    let opened = false;
     return connectWsPort({
       ...LOCAL_HOST,
       extensionId: this.#deps.getExtensionId(),
@@ -105,10 +107,13 @@ export class WsCarrier {
       onRoute: (route) => {
         const now = this.#saved;
         // Not once this pairing was forgotten.
-        if (now?.hostKey === undefined || JSON.stringify(now.route) === JSON.stringify(route)) return;
-        void this.#save({ ...now, route }).catch(() => {});
+        if (now?.hostKey === undefined || JSON.stringify(now.route ?? null) === JSON.stringify(route)) return;
+        const { browserKey, hostKey } = now;
+        void this.#save({ browserKey, hostKey, ...(route === null ? {} : { route }) }).catch(() => {});
       },
+      isIdle,
       onOpen: (hostKey) => {
+        opened = true;
         this.failure = null;
         // One that was stopped meanwhile stores nothing.
         if (attempt === null || this.#running !== attempt) return;
@@ -118,9 +123,10 @@ export class WsCarrier {
           .finally(attempt.end);
       },
       onClosed: (code) => {
-        const why = FAILURES[code ?? 0];
+        // A connection that worked and just ended says nothing about how to reach GOAT.
+        const why = opened && code === 1006 ? LOST : FAILURES[code ?? 0];
         if (attempt !== null && this.#running === attempt) this.#stop(PAIRING_FAILURES[code ?? 0] ?? why ?? FAILED);
-        else this.failure = saved.route !== undefined && code === 1006 ? AWAY : (why ?? LOST);
+        else this.failure = !opened && saved.route !== undefined && code === 1006 ? AWAY : (why ?? LOST);
       },
       ...(createSocket === undefined ? {} : { createSocket }),
     });

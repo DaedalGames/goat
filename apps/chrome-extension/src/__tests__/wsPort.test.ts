@@ -1,11 +1,14 @@
 // discipline-allow: test-no-duplicate-sibling-file auth.test.ts covers the handshake inside this connection
 // discipline-allow: test-bloat-ratio the check pairs tests with code in one folder, and this code is in src/
+import { createServer, type AddressInfo } from "node:net";
 import { CipherState } from "@goat2/pen-protocol/client/noise";
 import { generateX25519 } from "@goat2/pen-protocol/client/crypto";
+import { startLoopbackNode } from "@goat2/pen-protocol/testing/loopback-node";
 import { afterEach, expect, it, vi } from "vitest";
 import { startCpace } from "../cpace.ts";
 import { Line } from "../line.ts";
-import { LOCAL_HEAD_START_MS, nearest, readRoute } from "../near.ts";
+import { SYSTEM_CLOCK } from "../nativePort.ts";
+import { dialPen, LOCAL_HEAD_START_MS, nearest, readRoute, type Route } from "../near.ts";
 import { MAX_HOST_FRAME_BYTES } from "../protocol.ts";
 import { STORAGE_KEY_WS, WsCarrier } from "../wsCarrier.ts";
 import { connectWsPort, LOCAL_HOST } from "../wsPort.ts";
@@ -57,21 +60,25 @@ class RecordedHost extends EventTarget {
   }
 }
 
-function dial(answers: Uint8Array[], trust: Uint8Array | string, seed: number) {
+function dial(answers: Uint8Array[], trust: Uint8Array | string, seed: number, route: Route | null = null) {
   const socket = new RecordedHost(answers);
   const clock = new FakeClock();
-  const seen = { messages: [] as unknown[], opened: [] as Uint8Array[], closed: [] as (number | null)[], routes: [] as unknown[], disconnected: 0 };
+  const seen = { messages: [] as unknown[], opened: [] as Uint8Array[], closed: [] as (number | null)[], routes: [] as unknown[], dialed: [] as string[], disconnected: 0 };
   const port = connectWsPort({
     ...LOCAL_HOST,
     extensionId: EXTENSION_ID,
     browserKey: generateX25519(fixedRandom(0x40)),
     random: fixedRandom(seed),
     trust,
-    route: null,
+    route,
+    isIdle: () => true,
     onRoute: (route) => seen.routes.push(route),
     onOpen: (key) => seen.opened.push(key),
     onClosed: (code) => seen.closed.push(code),
-    createSocket: () => socket as unknown as WebSocket,
+    createSocket: (url) => {
+      seen.dialed.push(url);
+      return socket as unknown as WebSocket;
+    },
     clock,
   });
   port.onMessage.addListener((message) => seen.messages.push(message));
@@ -186,6 +193,7 @@ async function recordedCarrier(pairing = host.pairing) {
     storage,
     getExtensionId: () => EXTENSION_ID,
     reconnect: async () => connect(),
+    isIdle: () => true,
     createSocket: () => {
       sockets.push(new RecordedHost(answers.shift() ?? []));
       return sockets.at(-1) as unknown as WebSocket;
@@ -267,4 +275,44 @@ it("takes a Pen address only in the form a host sends", () => {
   const text = new TextEncoder().encode(JSON.stringify(ROUTE));
   expect(line.open(new CipherState(key).seal(Uint8Array.of(2, ...text)))).toBeNull();
   expect(line.onRoute).toHaveBeenCalledWith(ROUTE);
+});
+
+it("dials no relay after the port was closed", async () => {
+  const { port, clock, socket, seen } = dial([], bytes(host.hostKey), 1, ROUTE);
+  await vi.waitFor(() => expect(socket.sent).toBe(1));
+  port.disconnect();
+  await vi.waitFor(() => expect(socket.close).toHaveBeenCalledTimes(1));
+  clock.advance(LOCAL_HEAD_START_MS);
+  await new Promise(setImmediate);
+  expect(seen).toMatchObject({ dialed: [LOCAL_HOST.url], closed: [], disconnected: 0 });
+});
+
+it("carries messages over a Pen stream and reads why the host ended it", async () => {
+  // Answers with what it got, in pieces that fit no message, and then with the end the Rust host writes.
+  const service = createServer((stream) => {
+    let got = Buffer.alloc(0);
+    stream.on("data", (data) => {
+      got = Buffer.concat([got, data]);
+      if (got.length < 4 + 65_535 + 4 + 1) return;
+      for (let at = 0; at < got.length; at += 50_001) stream.write(got.subarray(at, at + 50_001));
+      stream.write(Buffer.from([0, 0, 0, 0, 4410 >> 8, 4410 & 0xff]));
+    });
+  });
+  await new Promise<void>((resolve) => service.listen(0, "127.0.0.1", resolve));
+  const random = (length: number) => crypto.getRandomValues(new Uint8Array(length));
+  const key = generateX25519(random);
+  const target = { host: "127.0.0.1", port: (service.address() as AddressInfo).port };
+  const node = startLoopbackNode({ nodeId: ROUTE.nodeId, key, target, random });
+  const route = { ...ROUTE, noisePub: Buffer.from(key.publicKey).toString("base64url") };
+  const options = { browserKey: generateX25519(random), proto: "pen", random };
+  const pen = await dialPen(route, options, SYSTEM_CLOCK, () => node.factory("") as unknown as WebSocket);
+  const large = new Uint8Array(65_535).map((_, i) => i % 251);
+  pen.send(large);
+  pen.send(Uint8Array.of(7));
+  expect([await pen.next(), await pen.next(), pen.code()]).toEqual([large, Uint8Array.of(7), null]);
+  await expect(pen.next()).rejects.toThrow();
+  expect(pen.code()).toBe(4410);
+  pen.close();
+  node.close();
+  service.close();
 });

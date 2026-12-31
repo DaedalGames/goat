@@ -5,16 +5,14 @@ import { rejectDuplicateJsonObjectKeys } from "./framing.ts";
 import { LINE_PROTOCOL, openLine, pairLine, type Line, type LineOptions } from "./line.ts";
 import { SYSTEM_CLOCK, type ClockAdapter } from "./nativePort.ts";
 import { dialPen, LOCAL_HEAD_START_MS, nearest, readRoute, type Connection, type Route } from "./near.ts";
-import { isRecord } from "./protocol.ts";
 
 /** The release GOAT's listener (crates/goat2-host-ws/src/chrome_bridge_ws.rs), the GOAT Native Messaging reaches too. */
 export const LOCAL_HOST = { url: "ws://127.0.0.1:17831/chrome-bridge", proto: GOAT2_NOISE_PROTO };
 
 /** The host allows as long from accepting the connection to the first frame. */
 const OPEN_TIMEOUT_MS = 10_000;
-/** While on Pen: how often the local port is tried, and how long nothing may have run before it is taken. */
+/** While on Pen: how often the local port is tried. */
 const LOCAL_PROBE_MS = 5 * 60_000;
-const QUIET_MS = 60_000;
 
 export interface WsPortOptions extends LineOptions {
   readonly url: string;
@@ -24,8 +22,10 @@ export interface WsPortOptions extends LineOptions {
   readonly route: Route | null;
   /** The host is proved and accepts this browser. After a pairing, from now on `trust` is `hostKey`. */
   readonly onOpen: (hostKey: Uint8Array) => void;
-  /** The proved host told its address on Pen. */
-  readonly onRoute: (route: Route) => void;
+  /** The proved host told its address on Pen, or null once a person turned remote use off. */
+  readonly onRoute: (route: Route | null) => void;
+  /** Whether ending the connection now would interrupt nothing. */
+  readonly isIdle: () => boolean;
   /**
    * An end this side did not ask for, with the close code if one came. Anything that holds the port can send one, so it
    * never removes a pairing.
@@ -106,7 +106,8 @@ export function connectWsPort(options: WsPortOptions): chrome.runtime.Port {
   let waiting: Uint8Array[] = [];
   let left = false;
   let decided = false;
-  let lastWork = clock.wallNow();
+  let goingHome = false;
+  const penSockets: WebSocket[] = [];
   let probe: ReturnType<typeof setInterval> | undefined;
   let stop: () => void = () => {};
   const stopped = new Promise<never>((_, reject) => (stop = () => reject(new Error("The connection was closed."))));
@@ -120,6 +121,7 @@ export function connectWsPort(options: WsPortOptions): chrome.runtime.Port {
   const closeAll = (except?: Connection) => {
     decided = true;
     for (const connection of connections) if (connection !== except) connection.close();
+    if (except === undefined || except === local) for (const socket of penSockets) socket.close();
   };
   const local = keep(readSocket(createSocket(options.url, LINE_PROTOCOL)));
   const timer = clock.setTimeout(stop, OPEN_TIMEOUT_MS + (route === null ? 0 : LOCAL_HEAD_START_MS));
@@ -128,27 +130,31 @@ export function connectWsPort(options: WsPortOptions): chrome.runtime.Port {
     if (current === null) waiting.push(frame);
     else current.line.seal(frame).forEach(current.connection.send);
   };
-  const note = (message: unknown) => {
-    if (isRecord(message) && message["t"] !== "ping" && message["t"] !== "pong") lastWork = clock.wallNow();
-  };
-
   const openLocal = async (connection: ReturnType<typeof readSocket>, hostKey: Uint8Array): Promise<Open> => {
     await connection.opened;
     return { line: await openLine(connection, options, hostKey), connection };
   };
   const openPen = async (to: Route, hostKey: Uint8Array): Promise<Open> => {
-    const connection = keep(await dialPen(to, options, clock, (url) => createSocket(url)));
+    const dial = (url: string) => {
+      if (decided) throw new Error("The connection was closed.");
+      const socket = createSocket(url);
+      penSockets.push(socket);
+      return socket;
+    };
+    if (decided) throw new Error("The connection was closed.");
+    const connection = keep(await dialPen(to, options, clock, dial));
     return { line: await openLine(connection, options, hostKey), connection };
   };
-  /** Ends a quiet connection over Pen when the host proves to be here again. The next one is then local. */
+  /** Ends an idle connection over Pen when the host proves to be here again. The next one is then local. */
   const probeLocal = async (hostKey: Uint8Array) => {
-    if (clock.wallNow() - lastWork < QUIET_MS) return;
+    if (!options.isIdle()) return;
     const connection = readSocket(createSocket(options.url, LINE_PROTOCOL));
     connections.add(connection);
     const giveUp = clock.setTimeout(connection.close, LOCAL_HEAD_START_MS);
     try {
       await openLocal(connection, hostKey);
-      if (clock.wallNow() - lastWork >= QUIET_MS) stop();
+      goingHome = options.isIdle();
+      if (goingHome) stop();
     } catch {
       // Not here.
     } finally {
@@ -175,10 +181,11 @@ export function connectWsPort(options: WsPortOptions): chrome.runtime.Port {
   const run = async () => {
     let hostKey: Uint8Array | null = await open();
     const { line, connection } = current!;
-    let address: Route | null = null;
+    let address: Route | null | undefined;
     line.onRoute = (told) => {
-      address = readRoute(told);
-      if (hostKey === null && address !== null) options.onRoute(address);
+      // Null means not now, and keeps the address. False means that a person turned it off.
+      address = told === false ? null : (readRoute(told) ?? undefined);
+      if (hostKey === null && address !== undefined) options.onRoute(address);
     };
     waiting.forEach(post);
     waiting = [];
@@ -190,14 +197,12 @@ export function connectWsPort(options: WsPortOptions): chrome.runtime.Port {
       // The host answers a pairing only after it stored it.
       if (hostKey !== null) {
         options.onOpen(hostKey);
-        if (address !== null) options.onRoute(address);
+        if (address !== undefined) options.onRoute(address);
       }
       hostKey = null;
       const text = new TextDecoder("utf-8", { fatal: true }).decode(frame);
       rejectDuplicateJsonObjectKeys(text);
-      const message: unknown = JSON.parse(text);
-      note(message);
-      onMessage.emit(message);
+      onMessage.emit(JSON.parse(text));
     }
   };
   void Promise.race([run(), stopped])
@@ -205,17 +210,17 @@ export function connectWsPort(options: WsPortOptions): chrome.runtime.Port {
     .finally(() => {
       clock.clearTimeout(timer);
       clock.clearInterval(probe!);
-      const code = (current?.connection ?? local).code();
+      const pen = [...connections].find((connection) => connection !== local);
+      const code = current === null ? (pen?.code() ?? local.code()) : current.connection.code();
       closeAll();
       if (left) return;
-      options.onClosed(code);
+      if (!goingHome) options.onClosed(code);
       onDisconnect.emit();
     });
 
   return {
     name: LINE_PROTOCOL,
     postMessage(message) {
-      note(message);
       post(new TextEncoder().encode(JSON.stringify(message)));
     },
     disconnect() {

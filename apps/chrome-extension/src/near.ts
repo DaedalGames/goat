@@ -1,6 +1,6 @@
 // The ways to a paired host: the local port, and the person's own Pen relay when nothing here proves to be that host.
 import { concatBytes } from "@goat2/pen-protocol/client/bytes";
-import { GOAT2_NOISE_PROTO, Kind, MAX_CIPHERTEXT } from "@goat2/pen-protocol/client/noise";
+import { Kind, MAX_CIPHERTEXT } from "@goat2/pen-protocol/client/noise";
 import { openSession } from "@goat2/pen-protocol/client/race";
 import type { RelaySocketLike } from "@goat2/pen-protocol/client/relay-client";
 import { openStream } from "@goat2/pen-protocol/client/stream";
@@ -8,15 +8,17 @@ import { relayOrigin } from "@goat2/pen-protocol/wire";
 import { base64UrlDecode } from "./auth.ts";
 import type { LineOptions, Messages } from "./line.ts";
 import type { ClockAdapter } from "./nativePort.ts";
-import { isRecord } from "./protocol.ts";
+import { isRecord, MAX_CLIENT_FRAME_BYTES } from "./protocol.ts";
 
 /** How long the local port has before Pen is dialed too. */
 export const LOCAL_HEAD_START_MS = 1_500;
 /** Pen gives a browser key two sessions at once, and each relay raced takes one. */
 const MAX_RELAYS = 2;
+/** Two of the largest frames. More than that is waiting only when the other side stopped reading. */
+const MAX_QUEUED_BYTES = 2 * MAX_CLIENT_FRAME_BYTES;
 
 export interface Connection extends Messages {
-  /** Why it ended: the other side's close code, or null. */
+  /** Why the host ended it: its close code, or null. Over Pen never the relay's own code. */
   readonly code: () => number | null;
   close(): void;
 }
@@ -39,7 +41,7 @@ export function readRoute(value: unknown): Route | null {
     const origin = typeof relay === "string" && URL.canParse(relay) ? relayOrigin(relay) : "";
     return /^wss:\/\/[a-z0-9.-]+$/.test(origin) ? [origin] : [];
   });
-  return known.length === 0 ? null : { nodeId, noisePub, relays: known.slice(0, MAX_RELAYS) };
+  return known.length === 0 ? null : { nodeId, noisePub, relays: [...new Set(known)].slice(0, MAX_RELAYS) };
 }
 
 /**
@@ -48,7 +50,7 @@ export function readRoute(value: unknown): Route | null {
  */
 export async function dialPen(
   route: Route,
-  options: Pick<LineOptions, "browserKey" | "random">,
+  options: Pick<LineOptions, "browserKey" | "proto" | "random">,
   clock: ClockAdapter,
   createSocket: (url: string) => WebSocket,
 ): Promise<Connection> {
@@ -58,7 +60,7 @@ export async function dialPen(
     serverNoisePub: base64UrlDecode(route.noisePub),
     kind: Kind.Session,
     payload: { v: 1, stream: "service", name: "goat2-chrome" },
-    proto: GOAT2_NOISE_PROTO,
+    proto: options.proto,
     localStatic: options.browserKey,
     random: options.random,
     clock: {
@@ -74,6 +76,7 @@ export async function dialPen(
   let code: number | null = null;
   let held = new Uint8Array(0);
   let written = Promise.resolve();
+  let queued = 0;
   const take = async (length: number) => {
     while (held.length < length) {
       const more = await stream.read();
@@ -84,7 +87,6 @@ export async function dialPen(
     held = held.slice(length);
     return taken;
   };
-  void stream.closed.then((closed) => (code ??= closed));
   const close = () => stream.close(1000);
   return {
     code: () => code,
@@ -92,7 +94,11 @@ export async function dialPen(
     send(message) {
       const length = new Uint8Array(4);
       new DataView(length.buffer).setUint32(0, message.length);
-      written = written.then(() => stream.write(concatBytes(length, message))).catch(close);
+      queued += message.length;
+      if (queued > MAX_QUEUED_BYTES) return close();
+      written = written
+        .then(() => stream.write(concatBytes(length, message)))
+        .then(() => void (queued -= message.length), close);
     },
     async next() {
       const length = new DataView((await take(4)).buffer).getUint32(0);

@@ -208,6 +208,7 @@ export class BridgeController {
       storage: resolvedApi.storage.local,
       getExtensionId: () => resolvedApi.runtime.id,
       reconnect: () => this.nativePort.reconnectNow(),
+      isIdle: () => this.isIdle(),
     });
     this.nativePort = new NativePortManager(
       {
@@ -398,19 +399,21 @@ export class BridgeController {
     });
   }
 
+  /** No tab is in use and no command runs, so a new worker or connection interrupts nothing. */
+  private isIdle(): boolean {
+    return (
+      this.knowsAttachedTabs &&
+      !this.debuggerManager.isReattaching() &&
+      this.nativePort.getInFlightRpcCount() === 0 &&
+      this.debuggerManager.getAttachedTabIds().length === 0 &&
+      this.debuggerManager.getUserCanceledTabIds().length === 0 &&
+      !this.humanYield.hasAnyPausedTab() &&
+      !this.tabLifecycle.isMakingTab()
+    );
+  }
+
   private maybeApplyDeferredUpdateReload(): boolean {
-    if (!this.updatePending) return false;
-    if (
-      !this.knowsAttachedTabs ||
-      this.debuggerManager.isReattaching() ||
-      this.nativePort.getInFlightRpcCount() > 0 ||
-      this.debuggerManager.getAttachedTabIds().length > 0 ||
-      this.debuggerManager.getUserCanceledTabIds().length > 0 ||
-      this.humanYield.hasAnyPausedTab() ||
-      this.tabLifecycle.isMakingTab()
-    ) {
-      return false;
-    }
+    if (!this.updatePending || !this.isIdle()) return false;
     this.updatePending = false;
     void this.api.alarms.clear(DEFERRED_RELOAD_ALARM_NAME).catch(() => {});
     this.api.runtime.reload();
