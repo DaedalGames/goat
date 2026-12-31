@@ -86,7 +86,9 @@ describe("remote thread view recovery", () => {
   });
 
   it("reads the whole thread again from its machine when a secret was taken out of it", () => {
-    const { sent, emit, subscribes, view, first, line } = setup();
+    const { sent, emit, subscribes, view, first, line, flushCards } = setup();
+    emit({ type: "card_removed", subId: "cards-1", threadId: "t1", machine: MACHINE, cardSeq: 2 });
+    flushCards();
     emit({ type: "thread_event", subId: first.subId, threadId: "t1", machine: MACHINE, line: { ...line(3), type: "secret.scrubbed", replacements: 1 } });
     const again = subscribes().at(-1)!;
     expect(sent.slice(-2)).toEqual([{ type: "unsubscribe", subId: first.subId }, again]);

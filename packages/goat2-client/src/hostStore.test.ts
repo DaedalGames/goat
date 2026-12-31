@@ -111,22 +111,20 @@ describe("hostStore apply", () => {
     const batch = (subId: string, ...lines: LogLine[]) => ({ type: "thread_event_batch", subId, threadId: "t", lines }) as HostFrame;
     const live: HostState = { ...run(withSub(), ev(said(1, "key SECRET")), caughtUp("s1", 1)), toolOutput: { t: { cmd: { base: 0, text: "SECRET" } as never } } };
     const reopened = (s: HostState): HostState => ({ ...s, threads: { t: planThreadSubscribe({ ...s.threads.t!, subId: "s1" }, s.cards).view } });
-    // A cached copy without its card, and a first replay that was cut off, both hold lines but no cursor.
-    const restored = reopened(hydrateCachedState({ cards: {}, bots: {}, lines: { t: [said(1, "key SECRET")] } }, 8).state);
-    const cutOff = reopened(run(withSub(), ev(said(1, "key SECRET"))));
-    const filling: HostState = { ...live, threads: { t: { ...live.threads.t!, backfillReqId: "b" } } };
+    const cached = (cards: Record<string, ThreadCard>) => reopened(hydrateCachedState({ cards, bots: {}, lines: { t: [said(1, "key SECRET")] } }, 8).state);
+    // Lines without a cursor, from a cache without the card or a first replay that was cut off, cannot be checked.
+    for (const state of [cached({}), reopened(run(withSub(), ev(said(1, "key SECRET"))))]) expect(state.threads.t?.lines).toEqual([]);
     const older = (type: "history_backfill" | "page") => ({ type, reqId: "b", threadId: "t", lines: [scrub], hasMore: false }) as unknown as HostFrame;
-    for (const [state, frame] of [[live, ev(scrub)], [live, batch("s1", said(2, "more"), scrub)], [restored, ev(scrub)], [cutOff, ev(scrub)], [filling, older("history_backfill")], [filling, older("page")]] as const) {
+    const restored = cached({ t: { ...card("t", 1), epoch: "e" } as ThreadCard });
+    for (const [state, frame] of [[live, ev(scrub)], [live, batch("s1", said(2, "more"), scrub)], [restored, ev(scrub)], [live, older("history_backfill")], [live, older("page")]] as const) {
       const { state: dropped, outgoing } = apply(state, frame);
       expect(JSON.stringify([dropped.threads, dropped.toolOutput])).not.toContain("SECRET");
       expect(outgoing).toMatchObject([{ type: "unsubscribe", subId: "s1" }, { type: "subscribe_thread", threadId: "t", after: null }]);
       const subId = dropped.threads.t!.subId!;
       // A frame of the old subscription that was still on its way brings nothing back.
       expect(run(dropped, ev(said(1, "key SECRET"))).threads.t?.lines).toEqual([]);
-      const replay = apply(dropped, batch(subId, said(1, "key [removed]"), scrub));
-      const settled = apply(run(replay.state, caughtUp(subId, 3)), batch(subId, scrub, said(4, "next")));
-      expect([...replay.outgoing, ...settled.outgoing]).toEqual([]);
-      expect(settled.state.threads.t?.lines.map((l) => l.seq)).toEqual([1, 3, 4]);
+      const settled = run(dropped, batch(subId, said(1, "key [removed]"), scrub), caughtUp(subId, 3), batch(subId, scrub, said(4, "next")));
+      expect(settled.threads.t).toMatchObject({ subId, lines: [{ seq: 1 }, { seq: 3 }, { seq: 4 }] });
     }
   });
 });

@@ -10,9 +10,12 @@ export function resetThreadView(view: ThreadView): ThreadView {
   return { ...emptyThread(view.threadId, view.subId), resetCount: view.resetCount + 1, ...(botResultSeed !== undefined ? { botResultSeed } : {}) };
 }
 
-/** How far the host's log went when the oldest held copy was read. A resumed view keeps its first answer. */
-export function readThroughSeq(view: ThreadView, caughtUpSeq: number): number {
-  return view.readThroughSeq ?? Math.max(caughtUpSeq, view.lines.at(-1)?.seq ?? 0);
+/**
+ * How far the host's log went when the oldest held copy was read. A resumed view keeps its first answer, and one from the
+ * cache starts at its cursor. Undefined during a first replay, whose lines are all current.
+ */
+export function readThroughSeq(view: ThreadView, caughtUpSeq?: number): number | undefined {
+  return view.readThroughSeq ?? view.cursor?.seq ?? (caughtUpSeq === undefined ? undefined : Math.max(caughtUpSeq, view.lines.at(-1)?.seq ?? 0));
 }
 
 function threadLines(frame: HostFrame) {
@@ -29,7 +32,7 @@ export function rereadScrubbedThread(state: HostState, frame: HostFrame): ApplyR
   const scrubbed = threadLines(frame).findLast((line) => line.type === "secret.scrubbed");
   if (!scrubbed || !("threadId" in frame) || typeof frame.threadId !== "string") return null;
   const view = state.threads[frame.threadId];
-  if (!view?.subId || view.readThroughSeq === undefined || scrubbed.seq <= view.readThroughSeq) return null;
+  if (!view?.subId || scrubbed.seq <= (readThroughSeq(view) ?? scrubbed.seq)) return null;
   if ("subId" in frame && frame.subId !== view.subId) return null;
   const emptied = resetThreadView(view);
   // A new id, so that frames still on their way for the old subscription are dropped.

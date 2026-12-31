@@ -11,7 +11,9 @@ The next save of the cache then replaces the copy on disk.
 
 - Each view remembers how far the host's log went when its lines were read (`readThroughSeq`). Only a newer `secret.scrubbed` starts
   a reread, so the same line in the new replay does not start another one.
-- Lines kept from the cache, or from a first replay that was cut off, count as read up to the last of them.
+- A thread from the cache counts as read up to its cursor. Lines without a cursor are dropped when the thread is subscribed again:
+  the host then sends only a recent tail, which may not reach back to the change. An unreachable machine's thread that never
+  finished loading therefore shows no lines until the machine answers.
 - This holds for a live line, a batch, a page, a history backfill and a thread restored from the cache.
 - The whole view is read again, because queued inputs, checkpoints and folded turns can hold the same text as the named lines.
 
@@ -21,6 +23,7 @@ have to be loaded again. An agent cursor that hides during the reread can stay u
 handle the event yet. No host sends the event at the commit above. The host has to finish the rewrite before it appends the event.
 
 **Proof.** The suite of `@goat2/client`. Each of these deliberate breaks made a test fail: no stop condition, the old subscription id,
-no marker on kept lines, an ignored backfill, an ignored page, and tool output that was kept.
+no marker from the cached cursor, lines kept without a cursor, a lost machine, an ignored backfill, an ignored page, and tool output
+that was kept.
 
 NOT RUN: a live host that removes a secret, because none does yet. Rust checks, because no Rust file changed.
