@@ -17,12 +17,23 @@ other sites of an entry. Its value is never part of that form.
 - **No site is shown as "None".** The `*` read as any site, but `secret.fetch` refuses an entry without one.
 - **Close keeps what was typed besides the value, and Cancel forgets it**, as before.
 
+## Activity and sign-in codes
+
+- **A code takes a click each time.** The host writes every call into the activity, so the page never asks for the next code by
+  itself. The code stands in the page only, never in component state, and goes when it ends or the window loses the focus.
+- **Both go through `command`.** On the page of another machine that client refuses them. The named methods of the client would read the
+  Vault of the connected host instead. The page does not offer them there.
+- **An activity line can be a use the site refused**, because the host writes it down before the value leaves. The page says so.
+- **A line shows the name an entry has now.** The host keeps only its id, so a deleted entry has no name.
+
 ## Known limits
 
 - The page does not say whether the Vault is locked, because no client can read that yet.
 - Logins, cards and 2FA codes are shown but cannot be added here. That needs `create_vault_item`.
 - A browser that is not on this computer sees Edit, and the host refuses the change with a clear message.
 - The list of other sites is replaced as a whole, so an older open form can bring back a site that was removed elsewhere.
+- A saved value cannot be shown and an earlier password cannot be brought back, because no host can ask for the confirmation yet.
+- The time left of a code follows the clock of this device. When it differs from the host's, the code goes too early or too late.
 - A rule cannot be taken back to "no rule", because the command has no way to say so.
 
 ## Proof

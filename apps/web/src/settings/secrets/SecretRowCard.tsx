@@ -19,7 +19,6 @@ import {
 import type { SecretsCopy } from "./copy.ts";
 import { ForgetSecretValueOnFailure } from "./forgetOnFailure.ts";
 import { isSingleValue } from "./metadataDraft.ts";
-import { SecretCode } from "./SecretCode.tsx";
 import { SecretDetails, SecretTitle } from "./SecretDetails.tsx";
 import { SecretEditDialog } from "./SecretEditDialog.tsx";
 import {
@@ -269,8 +268,7 @@ export function SecretRowCard({ entry, locale, copy, onRotate, onRevoke, onUpdat
         </button>
       </div>
 
-      <SecretDetails entry={entry} copy={copy} locale={locale} />
-      {entry.hasTotp && onUpdate ? <SecretCode id={entry.id} /> : null}
+      <SecretDetails entry={entry} copy={copy} locale={locale} isHere={onUpdate !== undefined} />
 
       {editing && onUpdate ? <SecretEditDialog entry={entry} copy={copy} onSave={onUpdate} onClose={() => setEditing(false)} /> : null}
 
