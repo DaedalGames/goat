@@ -78,3 +78,5 @@ same origin, patterns and typed text all did what the guide says.
 - The page script of a locator counts as a call that may have landed, also when the locator is then refused. An uncaught
   refusal can so say that nothing was sent while the cell answer lists the call.
 - A role locator on a cut observation uses its one match, although the page may hold more.
+- The direct browser engine does not wait for a frame between scrolling the start of a drag and looking up its end, as before. In 1 of
+  200 tries the page had not redrawn yet. Desktop waits. No test covers this order on the direct engine.
