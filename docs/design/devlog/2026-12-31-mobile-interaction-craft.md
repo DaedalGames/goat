@@ -144,6 +144,12 @@ waits for the owner.
 - PR 2, review P2: a draft for a relayed default computer changes its computer while it loads. The dock counts that as a change, so the words
   stay in the composer and the person sends them.
 - PR 2, review P2: Android loads the saved drafts at app start. If Find were open before that read ends, a loaded draft would close it.
+- PR 2, design audit P1 (iOS): a message from the Bots dock went to another chat when the person picked one while the first still loaded.
+  Its chat is now the first one that opens, and any other choice ends the send. On both platforms the 10 seconds count from Send. A new
+  thread counts from its own screen, because the person may look for the project a while.
+- PR 2, design audit P1 (iOS): the dock emptied when the list of bots was empty or did not load, and nothing kept the words. The dock now
+  keeps them until a chat stores them as its draft. The new thread screen has the same guard. Four tests in `Build31BotDraftTests` cover
+  this, and three of them failed before the fix.
 - For PR 3: the bot chat shows two controls that close Find, one in the header and one in the find bar.
 - Design audit P2, for a later PR: in Android Add project, switching GitHub publishing on while an ordinary add runs can start a second one
   (`NewTaskDestinations.kt`). Lock the switch meanwhile and share one guard between both ways to submit.

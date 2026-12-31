@@ -19,6 +19,8 @@ final class WorkspaceDockDraft {
     private static let defaultsKey = "workspace-dock-drafts"
 
     private(set) var pending: Message?
+    /// When a message stops being sent by itself, counted from the moment the person pressed Send.
+    private(set) var deadline = ContinuousClock.now
     /// The keyboard is up for the field of the dock and not for a field of the tab.
     var isFocused = false
     private var texts: [String: String] {
@@ -36,9 +38,10 @@ final class WorkspaceDockDraft {
         set { texts[tab.rawValue] = newValue.isEmpty ? nil : newValue }
     }
 
-    func hand(_ tab: WorkspaceTab, sends: Bool) {
+    func hand(_ tab: WorkspaceTab, sends: Bool, at pressed: ContinuousClock.Instant = .now) {
         let text = self[tab].trimmingCharacters(in: .whitespacesAndNewlines)
         pending = text.isEmpty ? nil : Message(tab: tab, text: text, sends: sends)
+        deadline = pressed + Self.sendLimit
     }
 
     func take(for tab: WorkspaceTab) -> Message? {
@@ -53,26 +56,30 @@ final class WorkspaceDockDraft {
 
     /// True once [ready] holds. False when the screen went away, it took too long, or the person changed the words or anything else that
     /// goes with them: then they send it themselves.
-    static func waits<Message: Equatable>(until ready: () -> Bool, unchanged message: () -> Message) async -> Bool {
+    static func waits<Message: Equatable>(
+        until ready: () -> Bool, before deadline: ContinuousClock.Instant, unchanged message: () -> Message
+    ) async -> Bool {
         let handed = message()
-        let deadline = ContinuousClock.now + sendLimit
         while !ready() {
             guard message() == handed, ContinuousClock.now < deadline, (try? await Task.sleep(for: .milliseconds(50))) != nil else { return false }
         }
-        return message() == handed
+        return message() == handed && ContinuousClock.now < deadline
     }
 }
 
 extension NewTaskDraftViewModel {
     /// The first message of a thread typed in the dock.
     func takeDockMessage(from dock: WorkspaceDockDraft = .shared) async {
-        guard let message = dock.take(for: .threads) else { return }
+        // Without a stored draft nothing would keep the words.
+        guard record != nil, let message = dock.take(for: .threads) else { return }
         guard text.isEmpty, draftAttachments.isEmpty else {
             text = [text, message.text].filter { !$0.isEmpty }.joined(separator: "\n")
             return
         }
         text = message.text
-        guard message.sends, await WorkspaceDockDraft.waits(until: { canSend }, unchanged: { chosenByPerson }) else { return }
+        // The person may have looked for the project a while, so the limit starts with this screen.
+        let deadline = ContinuousClock.now + WorkspaceDockDraft.sendLimit
+        guard message.sends, await WorkspaceDockDraft.waits(until: { canSend }, before: deadline, unchanged: { chosenByPerson }) else { return }
         await send()
     }
 
@@ -89,19 +96,26 @@ extension NewTaskDraftViewModel {
 
 extension GoatBotFullViewModel {
     /// A message to GOAT typed in the dock. It is only sent by itself when nothing else waits in this chat: words left here before would go
-    /// with it, and with an open approval it could read as the answer.
+    /// with it, and with an open approval it could read as the answer. It is for the chat that opens first. The words stay in the dock while
+    /// no chat can keep them as its draft, and when another chat opens before that one is loaded.
     func takeDockMessage(from dock: WorkspaceDockDraft = .shared) async {
-        while dock.pending?.tab == .bots, !isChatSettled {
+        let picks = chatPicks
+        var destination: String?
+        while dock.pending?.tab == .bots {
+            destination = destination ?? draftKey
+            guard chatPicks == picks, draftKey == nil || draftKey == destination else { return dock.keep() }
+            if isChatSettled, draftKey != nil, draftStore != nil { break }
             guard (try? await Task.sleep(for: .milliseconds(50))) != nil else { return }
         }
+        let deadline = dock.deadline
         guard let message = dock.take(for: .bots) else { return }
         guard !hasDraft, composerQuote == nil, queuedEdit == nil else {
             composerText = [composerText, message.text].filter { !$0.isEmpty }.joined(separator: "\n")
             return
         }
         composerText = message.text
-        guard message.sends, await WorkspaceDockDraft.waits(until: { canSubmit }, unchanged: {
-            [composerText, chatID, addressedBotTarget.map { "\($0)" }, composerQuote.map { "\($0)" }, "\(attachmentSlotsInUse)",
+        guard message.sends, await WorkspaceDockDraft.waits(until: { canSubmit }, before: deadline, unchanged: {
+            [composerText, draftKey, "\(chatPicks)", addressedBotTarget.map { "\($0)" }, composerQuote.map { "\($0)" }, "\(attachmentSlotsInUse)",
              (activeModelState ?? bot?.modelState).map { "\($0.providerID ?? "") \($0.configuration)" }]
         }), approvals.isEmpty else { return }
         sendWithComposerTriggers()

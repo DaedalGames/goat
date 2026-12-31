@@ -72,8 +72,10 @@ import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
 import java.io.ByteArrayInputStream
+import java.time.Duration
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import org.robolectric.shadows.ShadowSystemClock
 
 /** Beta .21 lane B21-E: every test drives the shipped bot chat screen over the real live client. */
 @OptIn(ExperimentalComposeUiApi::class, ExperimentalCoroutinesApi::class)
@@ -453,6 +455,15 @@ class Beta21BotsWiringTest {
         assertEquals(1, bridge.sentRpcs.count { "ship it" in it.paramsJson })
         assertEquals("", viewModel.uiState.value.composerText)
         assertEquals("", dock[WorkspaceTab.BOTS])
+    }
+
+    @Test
+    fun theDocksWordsWaitInTheComposerWhenTheChatOpensTooLate() {
+        handOver("ship it")
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(11))
+        openChat()
+        assertEquals("ship it", viewModel.uiState.value.composerText)
+        assertFalse(bridge.sentRpcs.any { "ship it" in it.paramsJson })
     }
 
     @Test

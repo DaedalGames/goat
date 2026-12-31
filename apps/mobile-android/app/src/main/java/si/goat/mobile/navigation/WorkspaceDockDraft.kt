@@ -1,6 +1,7 @@
 package si.goat.mobile.navigation
 
 import android.content.SharedPreferences
+import android.os.SystemClock
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -27,6 +28,10 @@ internal class WorkspaceDockDraft {
     var pending: DockMessage? by mutableStateOf(null)
         private set
 
+    /** When the person pressed Send. */
+    var handedAt = 0L
+        private set
+
     /** The keyboard is up for the field of the dock and not for a field of the tab. */
     var isFocused by mutableStateOf(false)
 
@@ -44,6 +49,7 @@ internal class WorkspaceDockDraft {
     }
 
     fun hand(tab: WorkspaceTab, sends: Boolean) {
+        handedAt = SystemClock.elapsedRealtime()
         pending = this[tab].trim().takeIf { it.isNotEmpty() }?.let { DockMessage(tab, it, sends) }
     }
 
@@ -90,7 +96,9 @@ internal fun DockMessageEffect(
         val handed = message.text to chosen
         onText(message.text)
         if (!message.sends) return@LaunchedEffect
-        val last = withTimeoutOrNull(DOCK_SEND_LIMIT_MS) {
+        // For a new thread the person may have looked for the project a while, so there the limit starts with the screen.
+        val spent = if (tab == WorkspaceTab.BOTS) SystemClock.elapsedRealtime() - dock.handedAt else 0L
+        val last = withTimeoutOrNull(DOCK_SEND_LIMIT_MS - spent) {
             snapshotFlow { (shown to chosen) to sendable }.dropWhile { it.first.first != message.text }.first { (now, ok) -> ok || now != handed }
         }
         if (last?.first == handed) send()
