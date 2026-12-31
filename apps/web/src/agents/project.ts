@@ -180,10 +180,11 @@ export function projectAgents({ state, parentThreadId, recoveredNative, snapshot
   }
   if (valid && snapshotNative?.epoch === epoch) for (const record of snapshotNative.entries.values()) add(record)
   if (valid && recoveredNative.epoch === epoch) for (const record of recoveredNative.entries.values()) add(record)
+  const calls = view?.endingWork?.length ? [...(view.liveWork?.items ?? []), ...view.endingWork] : view?.liveWork?.items
   const fromItem = (item: TurnItem, seq: number): NativeAgentRecord | null => {
     if (!isKnownTurnItem(item) || item.type !== 'subagent' || item.origin !== 'provider_native' || item.threadId !== parentId) return null
     if (!epoch) return null
-    const driver = nativeItemDriver(item, seq, view?.nativeAgents, view?.liveWork?.items)
+    const driver = nativeItemDriver(item, seq, view?.nativeAgents, calls)
     return { epoch, nativeKey: nativeRecordKey(driver, item.subagentId), itemId: item.id, parentItemId: item.parentItemId, runId: item.runId, ordinal: item.ordinal, driver, subagentId: item.subagentId,
       childThreadId: item.childThreadId, status: item.status, title: item.title, task: item.prompt, provider: item.providerInstanceId, model: item.model ?? null, summary: item.result ?? item.progress ?? null, workflow: item.workflow,
       firstSeq: seq, lastSeq: seq, firstAt: time(item.startedAt) ?? time(item.updatedAt) ?? 0, lastAt: time(item.updatedAt) ?? 0 }

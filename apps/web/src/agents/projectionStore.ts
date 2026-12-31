@@ -48,12 +48,12 @@ export interface NativeHistoryRange {
 
 // A full summary has neither the workflow body nor intermediate item ids. Recover only
 // the span of missing native events, including gaps inside a folded transcript.
-export function nativeHistoryRange(view: ThreadView): NativeHistoryRange | null {
+function nativeRange(view: ThreadView, includeDropped: boolean): NativeHistoryRange | null {
   const end = Math.max(view.cursor?.seq ?? 0, view.lines.at(-1)?.seq ?? 0) + 1
   const start = view.lines[0]?.seq ?? end
   const required = new Map<number, string>()
   const contiguous = end - start === view.lines.length
-  if (view.nativeAgentsFrom !== 1 || view.nativeAgentsTruncated) return { before: contiguous ? start : end, first: 1, required }
+  if (includeDropped && (view.nativeAgentsFrom !== 1 || view.nativeAgentsTruncated)) return { before: contiguous ? start : end, first: 1, required }
   if (!view.nativeAgents?.length || (contiguous && start === 1)) return null
   const positions = contiguous ? null : new Map(view.lines.map((line, i) => [line.seq, i]))
   let first = end, before = 0
@@ -70,13 +70,17 @@ export function nativeHistoryRange(view: ThreadView): NativeHistoryRange | null 
   return before > first ? { first, before, required } : null
 }
 
+export function nativeHistoryRange(view: ThreadView) {
+  return nativeRange(view, true)
+}
+
 function hasNewMissingItems(view: ThreadView, before: ThreadView | undefined, recovered: RecoveredNativeSnapshot | null) {
   if (!view.nativeAgents?.length || (!before && !recovered)) return false
   if (view.nativeAgents === before?.nativeAgents && view.lines[0]?.seq === before?.lines[0]?.seq &&
     view.lines.length >= (before?.lines.length ?? 0) && view.cursor?.seq === before?.cursor?.seq) return false
-  const missing = nativeHistoryRange(view)?.required
+  const missing = nativeRange(view, false)?.required
   if (!missing?.size) return false
-  const previous = before && nativeHistoryRange(before)?.required
+  const previous = before && nativeRange(before, false)?.required
   for (const [seq, key] of missing) {
     if (previous?.get(seq) === key) continue
     const known = recovered?.entries.get(key)
