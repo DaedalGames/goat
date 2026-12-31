@@ -8,6 +8,7 @@ use super::security_fetch_webauthn_tests::{insert_tab, make_test_browser};
 use super::tab::{Context, TabHandle};
 use super::transport::{CdpError, CdpTarget, CdpTransport, TransportEvent};
 use async_trait::async_trait;
+use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Map, Value, json};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -134,6 +135,15 @@ fn refusal(reason: &str) -> Value {
     json!({"kind": "refused", "reason": reason})
 }
 
+fn emit(browser: &Arc<Browser>, method: &str, params: Value) {
+    let event = TransportEvent::Cdp {
+        target: CdpTarget::session("sess-1"),
+        method: method.to_owned(),
+        params,
+    };
+    super::events::handle_transport_event(browser, event);
+}
+
 /// A refusal of the Chrome extension, as the bridge hands it on.
 fn extension_refusal(message: &str) -> CdpError {
     CdpError::Protocol {
@@ -230,11 +240,12 @@ async fn a_page_that_cannot_be_looked_at_gets_no_input() {
 #[tokio::test]
 async fn a_document_that_takes_over_before_the_first_input_gets_none() {
     use super::scripts::{CHALLENGE_PROBE_FN, PAGE_WITNESS_FN};
-    let point = json!({"kind": "point", "point": {"x": 5, "y": 5}});
-    for (read, op) in [
-        (CHALLENGE_PROBE_FN, "press_key"),
-        (PAGE_WITNESS_FN, "press_key"),
-        (PAGE_WITNESS_FN, "click"),
+    let key = json!({"key": "Enter", "modifiers": ["shift"]});
+    let point = json!({"target": {"kind": "point", "point": {"x": 5, "y": 5}}});
+    for (read, op, args) in [
+        (CHALLENGE_PROBE_FN, "press_key", &key),
+        (PAGE_WITNESS_FN, "press_key", &key),
+        (PAGE_WITNESS_FN, "click", &point),
     ] {
         let browser = Arc::new(OnceLock::<Arc<Browser>>::new());
         let page = browser.clone();
@@ -249,12 +260,7 @@ async fn a_document_that_takes_over_before_the_first_input_gets_none() {
         })
         .await;
         assert!(browser.set(fixture.handle.browser.clone()).is_ok());
-        let args = json!({"key": "Enter", "modifiers": ["shift"], "target": point});
-        let mut args = args.as_object().cloned().unwrap();
-        if op != "click" {
-            args.remove("target");
-        }
-        let sent = fixture.op(op, Value::Object(args)).await;
+        let sent = fixture.op(op, args.clone()).await;
         let refused = refusal(super::paint_guard::UNPAINTED_TAB_CODE);
         assert_eq!(sent, refused, "{op}");
         assert_eq!(fixture.transport.inputs(), 0, "{op}");
@@ -288,9 +294,8 @@ async fn screenshot_points_without_a_screenshot_are_stale() {
     assert_eq!(fixture.transport.inputs(), 0);
 
     // With a current screenshot the same pixel is clicked at its CSS position.
-    fixture
-        .handle
-        .with_tab(|t| t.screenshot_scale = Some((0.5, 0.5, 0.0, 0.0)));
+    let handle = &fixture.handle;
+    handle.with_tab(|t| t.screenshot_scale = Some((0.5, 0.5, 0.0, 0.0)));
     let clicked = fixture.op("click", json!({"target": shot})).await;
     assert_eq!(clicked["kind"], "ok", "{clicked}");
     let mut pressed = fixture.transport.sent("Input.dispatchMouseEvent");
@@ -304,9 +309,8 @@ async fn screenshot_points_without_a_screenshot_are_stale() {
 async fn synthesized_keys_go_up_again_and_shortcuts_carry_commands() {
     let fixture = Fixture::new(&[], |_, _| None).await;
     let target = json!({"kind": "point", "point": {"x": 5, "y": 5}});
-    let cleared = fixture
-        .op("set_value", json!({"target": target, "text": ""}))
-        .await;
+    let request = json!({"target": target, "text": ""});
+    let cleared = fixture.op("set_value", request).await;
     assert_eq!(cleared["kind"], "ok", "{cleared}");
     let key_events = |f: &Fixture| f.transport.sent("Input.dispatchKeyEvent").into_iter();
     let keys: Vec<Value> = key_events(&fixture)
@@ -331,9 +335,8 @@ async fn synthesized_keys_go_up_again_and_shortcuts_carry_commands() {
         ("k", json!(["ctrl"]), vec![]),
     ] {
         let fixture = Fixture::new(&[], |_, _| None).await;
-        let pressed = fixture
-            .op("press_key", json!({"key": key, "modifiers": modifiers}))
-            .await;
+        let request = json!({"key": key, "modifiers": modifiers});
+        let pressed = fixture.op("press_key", request).await;
         assert_eq!(pressed["kind"], "ok", "{pressed}");
         let commands: Vec<Value> = key_events(&fixture)
             .filter_map(|p| p.get("commands").cloned())
@@ -386,13 +389,7 @@ async fn uploads_without_file_access_go_in_parts() {
             let browser = page.clone();
             let emit = move |method: &str, params: Value| {
                 let browser = browser.get().and_then(Weak::upgrade).expect("browser");
-                let (target, method) = (CdpTarget::session("sess-1"), method.to_owned());
-                let event = TransportEvent::Cdp {
-                    target,
-                    method,
-                    params,
-                };
-                super::events::handle_transport_event(&browser, event);
+                emit(&browser, method, params);
             };
             let owner = page.clone();
             let take = move || {
@@ -443,14 +440,12 @@ async fn uploads_without_file_access_go_in_parts() {
             })
             .await;
             page.set(Arc::downgrade(&fixture.handle.browser)).unwrap();
-            fixture
-                .handle
-                .with_tab(|t| t.pierced_closed_nodes.insert(7));
+            let handle = &fixture.handle;
+            handle.with_tab(|t| t.pierced_closed_nodes.insert(7));
             let target = json!({"kind": "ref", "elementRef": {"backendNodeId": id}});
             let request = json!({"target": target, "files": [file.to_string_lossy()]});
-            let outcome = fixture
-                .op_with("upload", request, std::slice::from_ref(&root))
-                .await;
+            let roots = std::slice::from_ref(&root);
+            let outcome = fixture.op_with("upload", request, roots).await;
             let answer = outcome.get("reason").unwrap_or(&outcome["kind"]);
             assert_eq!(answer, expected, "{event} {size} {tag} {id}");
             let mut parts = fixture.transport.sent("Runtime.callFunctionOn");
@@ -465,20 +460,12 @@ async fn uploads_without_file_access_go_in_parts() {
             for (seq, call) in parts.iter().enumerate() {
                 let part = &call["arguments"][0]["value"];
                 let first = (seq == 0).then_some(json!(["a.txt", "text/plain"]));
-                assert_eq!(
-                    part.get("fileName")
-                        .map(|name| json!([name, part["mimeType"]])),
-                    first
-                );
-                assert_eq!(
-                    json!([part["seq"], part["uploadId"]]),
-                    json!([seq, parts[0]["arguments"][0]["value"]["uploadId"]])
-                );
+                let named = part.get("fileName");
+                assert_eq!(named.map(|name| json!([name, part["mimeType"]])), first);
+                let upload = &parts[0]["arguments"][0]["value"]["uploadId"];
+                assert_eq!((&part["seq"], &part["uploadId"]), (&json!(seq), upload));
                 let chunk = part["chunkBase64"].as_str().unwrap();
-                received.extend(
-                    base64::Engine::decode(&base64::engine::general_purpose::STANDARD, chunk)
-                        .unwrap(),
-                );
+                received.extend(STANDARD.decode(chunk).unwrap());
             }
             assert!(expected != "ok" || received == bytes, "{size} {tag}");
         }
@@ -541,14 +528,9 @@ async fn answering_a_dialog_that_is_not_open_says_so() {
         (method == ANSWER).then_some(Err(CdpError::Protocol { code, message }))
     })
     .await;
-    super::events::handle_transport_event(
-        &fixture.handle.browser,
-        TransportEvent::Cdp {
-            target: CdpTarget::session("sess-1"),
-            method: "Page.javascriptDialogOpening".to_owned(),
-            params: json!({"type": "confirm", "message": "Sure?", "url": "https://app.example/"}),
-        },
-    );
+    let shown = json!({"type": "confirm", "message": "Sure?", "url": "https://app.example/"});
+    let browser = &fixture.handle.browser;
+    emit(browser, "Page.javascriptDialogOpening", shown);
     let open = || fixture.handle.with_tab(|tab| tab.dialog.is_some()).unwrap();
     assert!(open());
     let answered = fixture.op("dialog", request).await;
@@ -609,10 +591,8 @@ async fn cookies_are_judged_by_name_and_value() {
     .await;
     let request = json!({"expression": "page()"});
     let outcome = fixture.op("evaluate", request).await;
-    assert_eq!(
-        outcome["value"]["result"],
-        "dark theme, yes 1 en-US, session [REDACTED], view [REDACTED]"
-    );
+    let masked = "dark theme, yes 1 en-US, session [REDACTED], view [REDACTED]";
+    assert_eq!(outcome["value"]["result"], masked);
     let known = ops::known_secrets(&fixture.handle).await.unwrap();
     assert_eq!(known.cookies[0], ("theme".to_owned(), "dark".to_owned()));
     assert_eq!(known.cookies.len(), 6);

@@ -945,10 +945,8 @@ async fn captcha_done_rechecks_attached_chrome_after_the_read() {
     let request = port.handoffs.pending(&thread).pop().unwrap().request;
     let done = || port.verify_accept(&thread, &request, true, &relay, &frames);
     let check = |p: &str| port.checked(&thread, &request, Some(p), &relay, &frames);
-    let owes = |look| {
-        fx.handle
-            .with_tab(|t| std::mem::replace(&mut t.needs_fresh_observe, look))
-    };
+    let handle = &fx.handle;
+    let owes = |look| handle.with_tab(|t| std::mem::replace(&mut t.needs_fresh_observe, look));
     owes(true);
     assert!(check(&done().await.unwrap().proof()).is_ok());
     assert_eq!(owes(false), Some(true));
@@ -957,23 +955,15 @@ async fn captcha_done_rechecks_attached_chrome_after_the_read() {
     assert!(check(&pass.proof()).is_err());
     drop(pass);
     let pass = done().await.unwrap();
-    handle_transport_event(
-        &fx.browser,
-        TransportEvent::HumanYield {
-            external_tab_id: 7,
-            reason: "human".into(),
-        },
-    );
+    let on = |event| handle_transport_event(&fx.browser, event);
+    on(TransportEvent::HumanYield {
+        external_tab_id: 7,
+        reason: "human".into(),
+    });
     let takeover = check(&pass.proof()).is_err();
     drop(pass);
-    handle_transport_event(
-        &fx.browser,
-        TransportEvent::HumanResume { external_tab_id: 7 },
-    );
+    on(TransportEvent::HumanResume { external_tab_id: 7 });
     let pass = done().await.unwrap();
-    handle_transport_event(
-        &fx.browser,
-        TransportEvent::TabRemoved { external_tab_id: 7 },
-    );
+    on(TransportEvent::TabRemoved { external_tab_id: 7 });
     assert_eq!((takeover, check(&pass.proof()).is_err()), (true, true));
 }
