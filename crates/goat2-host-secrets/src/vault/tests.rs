@@ -334,10 +334,8 @@ fn a_keyring_that_is_unavailable_or_unset_stores_nothing() {
     keyring.refuses.store(true, Ordering::SeqCst);
     let locked = open();
     assert_eq!(locked.list().unwrap().len(), 1, "metadata needs no key");
-    assert_eq!(
-        locked.read_secret_value_by_name("KEY"),
-        Err(VaultError::Unavailable)
-    );
+    let got = locked.read_secret_value_by_name("KEY");
+    assert_eq!(got, Err(VaultError::Unavailable));
     let rotated = locked.rotate(&created.id, SecretPlaintext::new(CANARY_ROTATED));
     assert_eq!(rotated.unwrap_err(), VaultError::Unavailable);
     no_file_holds(dir.path(), CANARY_ROTATED);
@@ -382,34 +380,23 @@ fn a_secret_resolves_only_for_exactly_its_own_site() {
     let dir = tempfile::tempdir().unwrap();
     let (clock, _) = fixed_clock(1_764_637_200_000);
     let vault = open_env_key(&dir.path().join("secrets"), clock);
+    let (page, port) = ("https://example.com/login", "https://example.com:8443");
     let cases = [
         (Some("example.com"), "https://example.com", true),
         (Some("Example.COM."), "https://example.com", true),
         (Some("https://example.com"), "https://example.com", true),
-        (
-            Some("https://example.com/login"),
-            "https://example.com",
-            true,
-        ),
-        (
-            Some("https://example.com:8443"),
-            "https://example.com:8443",
-            true,
-        ),
+        (Some(page), "https://example.com", true),
+        (Some(port), port, true),
         (Some("http://localhost:3000"), "http://localhost:3000", true),
         (Some("example.com"), "https://www.example.com", false),
         (Some("www.example.com"), "https://example.com", false),
         (Some("example.com"), "https://example.com.evil.test", false),
-        (Some("example.com"), "https://example.com:8443", false),
-        (
-            Some("https://example.com"),
-            "https://example.com:8443",
-            false,
-        ),
+        (Some("example.com"), port, false),
+        (Some("https://example.com"), port, false),
         (Some("example.com"), "http://example.com", false),
         (Some("http://example.com"), "http://example.com", false),
         (Some("localhost"), "http://localhost:3000", false),
-        (Some("example.com:8443"), "https://example.com:8443", false),
+        (Some("example.com:8443"), port, false),
         (Some("example.com@evil.test"), "https://evil.test", false),
         (Some("example.com/x"), "https://example.com", false),
         // Not in the form normalize_secret_origin gives.

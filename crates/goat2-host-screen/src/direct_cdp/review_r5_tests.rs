@@ -23,13 +23,11 @@ async fn evaluate_refuses_when_the_secret_sweep_is_incomplete() {
     }))
     .await;
     let one = open(&port, &server.url("/one")).await;
-    let (_, value) = ok_parts(
-        send(
-            &port,
-            json!({"op": "evaluate", "tabRef": one, "expression": "1 + 1"}),
-        )
-        .await,
-    );
+    let (_, value) = answered(
+        &port,
+        json!({"op": "evaluate", "tabRef": one, "expression": "1 + 1"}),
+    )
+    .await;
     assert_eq!(value.unwrap()["result"], 2);
     let many = open(&port, &server.url("/many")).await;
     let expression = "document.querySelectorAll('input')[256].value";
@@ -49,13 +47,7 @@ async fn evaluate_refuses_when_the_secret_sweep_is_incomplete() {
 #[tokio::test]
 async fn closed_root_nodes_without_layout_do_not_block_screenshots() {
     let Some(port) = port_or_skip() else { return };
-    let server = Server::start(Arc::new(|_| {
-        (
-            "text/html".to_owned(),
-            Vec::new(),
-            r#"<html><body><div id="h"></div><script>const r = document.getElementById('h').attachShadow({mode: 'closed'}); r.innerHTML = '<span style="display:none">hidden</span><b>shown</b>'; document.title = 'built';</script></body></html>"#.to_owned(),
-        )
-    }))
+    let server = Server::start(html(r#"<html><body><div id="h"></div><script>const r = document.getElementById('h').attachShadow({mode: 'closed'}); r.innerHTML = '<span style="display:none">hidden</span><b>shown</b>'; document.title = 'built';</script></body></html>"#))
     .await;
     let tab = open(&port, &server.url("/")).await;
     assert!(

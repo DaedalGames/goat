@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 
 export const SECRET_ACCESS_SYMBOLS = [
   "read_secret_value_by_name",
+  "resolve_for_app",
   "resolve_for_origin",
   "load_sealed_connector_secret",
   "open_record",
@@ -12,6 +13,7 @@ export const SECRET_ACCESS_SYMBOLS = [
   "open_record_held",
   "current_code",
   "open_item",
+  "open_item_held",
   "read_item",
   "read_named",
   "pick_for_origin",
@@ -96,6 +98,7 @@ export const VAULT_PRIVATE_SYMBOLS: ReadonlySet<string> = new Set([
   "open_record_as",
   "open_record_held",
   "open_item",
+  "open_item_held",
   "read_item",
   "read_named",
   "pick_for_origin",

@@ -77,7 +77,8 @@ const __parseSelectorSteps = (selector, scoped = false) => {
   if (typeof selector !== 'string' || selector.trim().length === 0)
     throw __locatorProblem('locator requires a nonempty CSS selector string');
   const parts = __splitSelector(selector);
-  const steps = parts.map((part) => __parseSelectorPart(part, scoped || parts.length > 1));
+  const alone = parts.length === 1 || (parts.length === 2 && parts[1].startsWith('nth='));
+  const steps = parts.map((part) => __parseSelectorPart(part, scoped || !alone));
   if (!scoped && steps[0].kind === 'nth') throw __locatorProblem('nth= narrows a selector before it, such as "li >> nth=0"');
   return steps;
 };
@@ -88,12 +89,16 @@ const __isChainSelector = (target) =>
 const __describeSteps = (steps) => 'locator ' + __safeStringify(steps);
 const __combineCss = (steps) =>
   steps.length === 1 ? steps[0].selector : steps.map((step) => (step.selector.includes(',') ? ':is(' + step.selector + ')' : step.selector)).join(' ');
-// The selector of a chain the host can resolve alone, as it takes the first match. Such a chain never
+// The selector of a chain the host can resolve alone, and the one of all its matches. Such a chain never
 // asks the page: GOAT refuses to fill a secret on a page a script has run on.
 const __directSelector = (steps) => {
   const last = steps[steps.length - 1];
-  const css = steps.length > 1 && last.kind === 'nth' && last.index === 0 ? steps.slice(0, -1) : steps;
-  return css.every((step) => step.kind === 'css') ? __combineCss(css) : undefined;
+  const css = steps.length > 1 && last.kind === 'nth' ? steps.slice(0, -1) : steps;
+  if (!css.every((step) => step.kind === 'css')) return undefined;
+  const all = __combineCss(css);
+  if (css === steps) return { all, one: all };
+  if (all.startsWith('role=') && last.index !== 0) throw __locatorProblem('role= takes .first() only; use getByRole(role, { name }).nth(i)');
+  return { all, one: all + ' >> nth=' + last.index };
 };
 // Optional leading CSS scope steps, one role step, then filter and nth steps: observe() answers these.
 const __rolePlan = (steps) => {
@@ -189,6 +194,26 @@ const __findLocator = async (page, steps, mode, waitMs) => {
     await __sleep(Math.min(left, __LOCATOR_DELAYS_MS[Math.min(turn, __LOCATOR_DELAYS_MS.length - 1)]));
   }
 };
+const __cssPoint = (target) => target !== null && typeof target === 'object' && !Array.isArray(target) &&
+  !__handles.has(target) && Reflect.ownKeys(target).length === 2 && 'x' in target && 'y' in target;
+const __checkText = (tab, what, text, target, options) => {
+  if (typeof text !== 'string' || Object.entries(options).some(([key, value]) => key !== 'waitForSettle' && value !== undefined && typeof value !== 'boolean'))
+    throw __locatorProblem(what + ' needs text and boolean options');
+  if (Array.isArray(target) || __winPt(target) || (tab && __cssPoint(target)))
+    throw new ScreenError('invalid_argument', 'Click the point first, then ' + what + ' without a target.', true);
+  if (tab && options.replace === true && target === undefined)
+    throw __locatorProblem('replace needs the field it replaces: type(text, target, { replace: true })');
+};
+// Hands the page a paste with this text. The clipboard of the person is neither read nor changed.
+const __pasteText = (tab, aim, act, text, target, given) => {
+  if (!tab) throw new ScreenError('unsupported', 'paste is only available on tabs; use app.type for an app.', true);
+  const options = __only('paste options', given, ['html', 'throwOnRefusal']);
+  __checkText(tab, 'paste', text, target, options);
+  return act('paste', 'tab_paste', { text, ...(target === undefined ? {} : aim(target)), ...(options.html === true ? { html: true } : {}) }, false, options.throwOnRefusal === true);
+};
+// A field that cut or formatted what it was given.
+const __fieldText = (value) =>
+  value !== null && typeof value === 'object' && value.matches === false ? { matches: false, fieldNote: 'the field holds other text than given; read it before you go on' } : {};
 const __networkEntries = (answer) =>
   (answer && Array.isArray(answer.entries) ? answer.entries : []).filter((entry) => entry && Number.isSafeInteger(entry.seq));
 const __newestSeq = (answer) => __networkEntries(answer).reduce((newest, entry) => Math.max(newest, entry.seq), 0);
@@ -238,15 +263,16 @@ const __NO_ELEMENT = new Set(['target_missing', 'field_mismatch']);
 const __foundNone = (answer, code) => Boolean(answer) && answer.nothingSent === true && __NO_ELEMENT.has(code);
 // Runs an action on a selector. While the host finds no element and has sent nothing, the action waits
 // for one to appear and runs again, until the time is up.
-const __onSelector = async (page, steps, selector, waitMs, run) => {
+const __onSelector = async (page, steps, { all, one }, waitMs, run) => {
   const end = __locatorNow() + waitMs;
   for (let turn = 0; ; turn += 1) {
     let settle;
     try {
-      const done = await run(selector, Math.max(1, end - __locatorNow()));
+      const done = await run(one, Math.max(1, end - __locatorNow()));
       if (!done || done.verdict !== 'refused' || !__foundNone(done, done.refusalCode)) return done;
       settle = () => done;
     } catch (error) {
+      if (error instanceof ScreenError && error.code === 'target_ambiguous' && error.nothingSent === true) throw __ambiguous(steps, undefined, []);
       if (!(error instanceof ScreenError) || !__foundNone(error, error.code)) throw error;
       settle = () => { throw error; };
     }
@@ -258,7 +284,7 @@ const __onSelector = async (page, steps, selector, waitMs, run) => {
       continue;
     }
     try {
-      const { met } = await page.common.waitFor({ target: selector, state: 'attached' }, { timeoutMs: Math.max(1, left) });
+      const { met } = await page.common.waitFor({ target: all, state: 'attached' }, { timeoutMs: Math.max(1, left) });
       if (!met) throw __missing(steps, waitMs);
     } catch (error) {
       // The host does not wait for some selectors, such as [href*="/cart"]. The action itself then asks again.
@@ -332,9 +358,14 @@ const __makeLocator = (page, steps) => {
     return act(parsed.waitMs, (target, left) => page.common.hover(target, timed(parsed, given, left)));
   });
   loc.type = __locatorMethod(async (text, given = {}) => {
-    const { options, waitMs } = __locatorOptions('type options', given, ['send', 'verify', 'throwOnRefusal']);
+    const { options, waitMs } = __locatorOptions('type options', given, ['send', 'replace', 'verify', 'throwOnRefusal']);
     __requireText('type(text, opts?)', text);
     return act(waitMs, (target) => page.common.type(text, target, options));
+  });
+  loc.paste = __locatorMethod(async (text, given = {}) => {
+    const { options, waitMs } = __locatorOptions('paste options', given, ['html', 'throwOnRefusal']);
+    __requireText('paste(text, opts?)', text);
+    return act(waitMs, (target) => page.own.paste(text, target, options));
   });
   loc.fill = __locatorMethod(async (text, given = {}) => {
     const { options, waitMs } = __locatorOptions('setValue options', given, ['throwOnRefusal']);
@@ -348,7 +379,7 @@ const __makeLocator = (page, steps) => {
   });
   loc.select = __locatorMethod(async (value, given = {}) => {
     const { waitMs } = __locatorOptions('select options', given, []);
-    return act(waitMs, (target) => page.select(target, value));
+    return act(waitMs, (target) => page.own.select(target, value));
   });
   loc.text = __locatorMethod(async (given = {}) => __findLocator(page, steps, 'text', __locatorOptions('text options', given, []).waitMs));
   loc.count = __locatorMethod((...extra) => { __noArguments('count', extra); return __findLocator(page, steps, 'count', 0); });
@@ -360,6 +391,7 @@ const __CHAIN_TARGETS = Object.assign(Object.create(null), {
   click: (loc, [, options]) => loc.click(options),
   hover: (loc, [, options]) => loc.hover(options),
   type: (loc, [text, , options]) => loc.type(text, options),
+  paste: (loc, [text, , options]) => loc.paste(text, options),
   press: (loc, [key, , options]) => loc.press(key, options),
   setValue: (loc, [, value, options]) => loc.fill(value, options),
   select: (loc, [, value]) => loc.select(value),

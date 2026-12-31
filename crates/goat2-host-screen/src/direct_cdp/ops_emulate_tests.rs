@@ -90,10 +90,7 @@ async fn shot_size(port: &crate::direct_cdp::port::DirectCdpTabPort, tab: &Value
 #[tokio::test]
 async fn emulate_applies_and_resets_on_a_real_page() {
     let Some(port) = port_or_skip() else { return };
-    let server = Server::start(Arc::new(|_| {
-        ("text/html".to_owned(), Vec::new(), PAGE.to_owned())
-    }))
-    .await;
+    let server = Server::start(html(PAGE)).await;
     let tab = open(&port, &server.url("/")).await;
     assert!(
         page_text(&port, &tab)
@@ -161,13 +158,11 @@ async fn pdf_prints_plain_pages_and_refuses_pages_with_secrets() {
     }))
     .await;
     let tab = open(&port, &server.url("/")).await;
-    let (_, printed) = ok_parts(
-        send(
-            &port,
-            json!({"op": "pdf", "tabRef": tab, "pdf": {"paper": "a4"}}),
-        )
-        .await,
-    );
+    let (_, printed) = answered(
+        &port,
+        json!({"op": "pdf", "tabRef": tab, "pdf": {"paper": "a4"}}),
+    )
+    .await;
     let printed = printed.unwrap();
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(printed["base64"].as_str().unwrap())

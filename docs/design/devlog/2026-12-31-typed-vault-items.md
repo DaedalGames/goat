@@ -27,6 +27,17 @@ site, the kind and the owner's rule together with the value.
   next try waits 1 second, then twice as long each time, up to a minute. The MCP sign-ins, which share its key, go on. With the
   system keychain nothing could unlock it before the next start, so it cannot be locked there.
 - **An item can have no rule.** Then nobody has chosen one, as for every raw value. A card always gets one that asks.
+- **An older record put back does not loosen a rule.** The sealed generation file repeats the rule of every item, taken from the
+  item that was sealed and not from the folder. Of two rules that differ the stricter one counts, and a raw record of an item is
+  refused. A looser rule is repeated only once the counter outside the folder has advanced.
+- **A page login is compared and saved under one lock.** Two windows can both hear that a login is new. The second save then finds
+  the first one and changes nothing, unless the person agreed to replace the password. The answers name no entry, user name or value.
+- **Checks and saves of page logins share one limit,** ten at once and then one every six seconds, because both tell whether a
+  password is right. Only the window of this computer may send them. A locked Vault answers before the limit counts.
+- **An error does not always mean that nothing changed.** When the first rule of a raw value is sealed and the counter cannot
+  follow, the rule stays, the owner gets an error and the history has the change. Saving it again completes it.
+- **A locked keychain is asked less and less often.** After a locked or busy answer or a cancelled prompt the next try waits
+  1 second, then twice as long each time, up to 30 seconds.
 
 ## Known limits
 
@@ -39,6 +50,14 @@ site, the kind and the owner's rule together with the value.
   can swap two such names.
 - The history can hold a use that a later check refused, such as a saved card with a mistyped security code.
 - Putting back a state file from before the first item is not noticed.
+- An older record of the same item still brings back its older value, name, site and hosts, under the stricter rule.
+- Until the first change with this build no rule is repeated, so an older record put back before that is not noticed.
+- A build from before the repeated rules refuses the whole Vault once there is an item in it, the MCP sign-ins included. Nothing
+  is lost, and the newer build opens it again.
+- After the person unlocks the keychain, a value can stay unavailable for up to 30 seconds.
+- Creating a login says when the site already has one with that user name, and changing a password shows whether there was an earlier
+  one. Neither counts against the limit. Only the owner's window and own phone can send them.
+- User names are compared without regard to case for ASCII letters only.
 
 ## Proof
 

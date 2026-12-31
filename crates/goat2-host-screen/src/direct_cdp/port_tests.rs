@@ -142,10 +142,7 @@ async fn egress_guard_blocks_metadata_private_and_public_to_loopback() {
     let host_page = format!(
         "<html><body><script>addEventListener('message',e=>{{document.body.append(e.data)}})</script><iframe src=\"data:text/html;base64,{encoded}\"></iframe></body></html>"
     );
-    let host = Server::start(Arc::new(move |_| {
-        ("text/html".to_owned(), Vec::new(), host_page.clone())
-    }))
-    .await;
+    let host = Server::start(html(host_page)).await;
     let tab = open(&port, &host.url("/")).await;
     // All three settled (failed) in the page before the server is checked.
     let settled = read_until(&port, &tab, "blocked").await;
@@ -258,13 +255,11 @@ async fn screenshots_mask_password_fields_in_rust() {
     assert_eq!(image.get_pixel(1000, 600).0, [255, 255, 255, 255]);
     // A region starting inside the masked field holds only the mask.
     let region = json!({"x": 145, "y": 35, "width": 10, "height": 10});
-    let (_, cut) = ok_parts(
-        send(
-            &port,
-            json!({"op": "screenshot", "tabRef": tab, "region": region}),
-        )
-        .await,
-    );
+    let (_, cut) = answered(
+        &port,
+        json!({"op": "screenshot", "tabRef": tab, "region": region}),
+    )
+    .await;
     let cut = base64::engine::general_purpose::STANDARD
         .decode(cut.unwrap()["base64"].as_str().unwrap())
         .unwrap();
@@ -279,13 +274,8 @@ async fn policy_changes_close_tabs_and_refuse_blocked_hosts() {
     let Some(port) = port_or_skip() else { return };
     let server = Server::start(html("<html><body>ok</body></html>")).await;
     let tab = open(&port, &server.url("/")).await;
-    port.set_browser_policy(ScreenBrowserPolicy {
-        generation: 1,
-        agent_access: true,
-        blocked_browser_hosts: vec!["127.0.0.1".to_owned()],
-        capture_redaction: None,
-    })
-    .await;
+    port.set_browser_policy(browser_policy(1, &["127.0.0.1"]))
+        .await;
     assert_eq!(
         refusal(send(&port, json!({"op": "status", "tabRef": tab})).await),
         "tab_closed"
@@ -306,13 +296,7 @@ async fn policy_changes_close_tabs_and_refuse_blocked_hosts() {
         "blocked_host"
     );
     // An older generation never replaces a newer policy.
-    port.set_browser_policy(ScreenBrowserPolicy {
-        generation: 1,
-        agent_access: true,
-        blocked_browser_hosts: Vec::new(),
-        capture_redaction: None,
-    })
-    .await;
+    port.set_browser_policy(browser_policy(1, &[])).await;
     assert!(!port.browser_policy().agent_access);
     port.shutdown().await;
 }
@@ -344,13 +328,9 @@ async fn shutdown_leaves_no_browser_processes() {
 #[tokio::test]
 async fn a_close_whose_live_grant_ended_never_starts_and_the_tab_stays_open() {
     let Some(port) = port_or_skip() else { return };
-    let server = Server::start(Arc::new(|_: &str| {
-        (
-            "text/html".to_owned(),
-            Vec::new(),
-            "<html><head><title>One</title></head><body>one</body></html>".to_owned(),
-        )
-    }))
+    let server = Server::start(html(
+        "<html><head><title>One</title></head><body>one</body></html>",
+    ))
     .await;
     let (tab_ref, _) = ok_parts(send(&port, json!({"op": "open", "url": server.url("/")})).await);
     let tab_ref = tab_ref.unwrap();
@@ -396,10 +376,7 @@ async fn a_loopback_page_reaches_its_api_on_another_port() {
         "<html><body><p id=\"o\">-</p><script>fetch('{}').then(r=>r.text()).then(t=>{{document.getElementById('o').textContent=t}})</script></body></html>",
         api.url("/data")
     );
-    let app = Server::start(Arc::new(move |_| {
-        ("text/html".to_owned(), Vec::new(), page.clone())
-    }))
-    .await;
+    let app = Server::start(html(page)).await;
     let tab = open(&port, &app.url("/")).await;
     assert!(read_until(&port, &tab, "from the api").await);
     port.shutdown().await;

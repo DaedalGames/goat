@@ -1,13 +1,14 @@
 //! The host's headless browser is the direct backend: it starts no browser until a tab opens, and the fallback
 //! port routes headless tab calls, live frames and policy pushes through it.
 
-use super::test_support::Server;
+use super::test_support::{Server, html};
+use crate::direct_cdp::test_support::browser_policy;
 use crate::screen::headless_browser::{
     FallbackTabPort, HeadlessBrowser, HeadlessBrowserConfig, HeadlessReadiness,
 };
 use crate::screen::relay::{TabPort, TabRelay, TabSend};
 use goat2_contracts::ThreadId;
-use goat2_contracts::screen_relay::{ScreenBrowserPolicy, ScreenTabOutcome, ScreenTabRequest};
+use goat2_contracts::screen_relay::{ScreenTabOutcome, ScreenTabRequest};
 use serde_json::json;
 use std::sync::Arc;
 use std::time::Duration;
@@ -48,13 +49,9 @@ async fn the_fallback_port_routes_headless_calls_to_the_direct_backend() {
     let port = FallbackTabPort::new(Arc::new(relay), Some(client.clone()));
     assert!(port.enabled());
     assert_eq!(client.readiness(), HeadlessReadiness::Ready);
-    let server = Server::start(Arc::new(|_| {
-        (
-            "text/html".to_owned(),
-            Vec::new(),
-            "<html><head><title>Wired</title></head><body>hi</body></html>".to_owned(),
-        )
-    }))
+    let server = Server::start(html(
+        "<html><head><title>Wired</title></head><body>hi</body></html>",
+    ))
     .await;
     let thread = ThreadId::new("t1");
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -90,12 +87,7 @@ async fn the_fallback_port_routes_headless_calls_to_the_direct_backend() {
     ));
     // Policy pushed through the fallback port reaches the direct backend and closes the blocked tab.
     client
-        .set_browser_policy(ScreenBrowserPolicy {
-            generation: 5,
-            agent_access: true,
-            blocked_browser_hosts: vec!["127.0.0.1".to_owned()],
-            capture_redaction: None,
-        })
+        .set_browser_policy(browser_policy(5, &["127.0.0.1"]))
         .await;
     let status: ScreenTabRequest =
         serde_json::from_value(json!({"op": "status", "tabRef": tab})).unwrap();

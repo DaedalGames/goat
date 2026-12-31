@@ -610,10 +610,8 @@ async fn an_unreadable_provider_answer_leaves_the_request_pending_for_retry() {
         reader: Some(reader(vec![Err(()), Ok("retry-secret")])),
         ..Options::default()
     });
-    assert_eq!(
-        reason(h.answer(reference()).await),
-        Reason::ReferenceUnreadable
-    );
+    let refused = h.refusal(reference()).await;
+    assert_eq!(refused, Some(Reason::ReferenceUnreadable));
     assert!(h.recorded().is_empty());
     h.answer(reference()).await.unwrap();
     let secret_ref = h.saved_ref().unwrap();
@@ -623,10 +621,8 @@ async fn an_unreadable_provider_answer_leaves_the_request_pending_for_retry() {
 #[tokio::test]
 async fn without_a_provider_a_reference_answer_is_unreadable() {
     let h = Harness::new(Options::default());
-    assert_eq!(
-        reason(h.answer(reference()).await),
-        Reason::ReferenceUnreadable
-    );
+    let refused = h.refusal(reference()).await;
+    assert_eq!(refused, Some(Reason::ReferenceUnreadable));
     assert!(h.saved_ref().is_none());
 }
 
@@ -755,10 +751,8 @@ async fn a_plain_sign_in_fill_holds_its_ref_and_puts_it_back_only_when_nothing_w
         .service
         .use_secret(target(&secret_ref, &me, ORIGIN), |value| async move {
             assert_eq!(value.expose(), "test-password");
-            assert_eq!(
-                h_ref.consume_at(held, ORIGIN).await,
-                Err(Reason::RefUnavailable)
-            );
+            let got = h_ref.consume_at(held, ORIGIN).await;
+            assert_eq!(got, Err(Reason::RefUnavailable));
             let on_device = h_ref
                 .service
                 .consume_for_device_if(held, me_ref, device_value)
@@ -859,10 +853,8 @@ async fn a_save_that_loses_to_the_card_closing_deletes_the_value_and_says_so() {
         closed_first: true,
         ..Options::default()
     });
-    assert_eq!(
-        reason(h.answer(save("ghp_secret")).await),
-        Reason::AgentStopped
-    );
+    let refused = h.refusal(save("ghp_secret")).await;
+    assert_eq!(refused, Some(Reason::AgentStopped));
     assert!(!h.store.values().iter().any(|v| v.contains("ghp_secret")));
 }
 
@@ -872,10 +864,8 @@ async fn a_save_whose_record_failed_can_be_saved_again() {
         failed_records: 1,
         ..Options::default()
     });
-    assert_eq!(
-        reason(h.answer(save("ghp_secret")).await),
-        Reason::RecordFailed
-    );
+    let refused = h.refusal(save("ghp_secret")).await;
+    assert_eq!(refused, Some(Reason::RecordFailed));
     assert!(h.store.values().is_empty());
     h.answer(save("ghp_secret")).await.unwrap();
     let secret_ref = h.saved_ref().unwrap();
@@ -1141,10 +1131,8 @@ async fn a_secret_the_card_promised_to_keep_from_the_agent_is_never_written_to_a
 #[tokio::test]
 async fn browser_consumption_requires_an_origin_bound_ref_and_preserves_an_unbound_value() {
     let (h, secret_ref) = Harness::answered(Options::default(), save("pass")).await;
-    assert_eq!(
-        h.consume_at(&secret_ref, ORIGIN).await,
-        Err(Reason::OriginRequired)
-    );
+    let used = h.consume_at(&secret_ref, ORIGIN).await;
+    assert_eq!(used, Err(Reason::OriginRequired));
     assert_eq!(h.consume(&secret_ref), Ok("pass".into()));
 }
 
@@ -1164,81 +1152,29 @@ async fn generic_consumption_and_file_delivery_refuse_a_bound_ref_without_consum
 
 #[tokio::test]
 async fn an_answer_the_request_cannot_take_is_refused_and_neither_stored_nor_recorded() {
+    use Reason::{AnswerMismatch, InvalidCard, OriginRequired, TooShortForSignIn};
     use SecretRequestKind::{Card, Code, Login, Secret, Unknown};
     let site = Some(ORIGIN);
     let with_key = |key| login("user", "password", Some(key));
-    let mismatch = Reason::AnswerMismatch;
     let bad_key = Reason::InvalidAuthenticatorSetupKey;
     let mut cases = vec![
-        (
-            "secret for a login",
-            Login,
-            site,
-            save("test-password"),
-            mismatch.clone(),
-        ),
-        (
-            "card for a login",
-            Login,
-            site,
-            card_answer("003"),
-            mismatch.clone(),
-        ),
-        (
-            "login for a secret",
-            Secret,
-            site,
-            test_login(),
-            mismatch.clone(),
-        ),
-        (
-            "card for a secret",
-            Secret,
-            site,
-            card_answer("003"),
-            mismatch.clone(),
-        ),
-        (
-            "three characters",
-            Secret,
-            site,
-            save("abc"),
-            Reason::TooShortForSignIn,
-        ),
-        (
-            "bad security code",
-            Card,
-            site,
-            card_answer("x"),
-            Reason::InvalidCard,
-        ),
-        (
-            "card without a site",
-            Card,
-            None,
-            card_answer("003"),
-            Reason::OriginRequired,
-        ),
-        ("bad setup key", Login, site, with_key("invalid1"), bad_key),
-        (
-            "setup key without a site",
-            Login,
-            None,
-            with_key(KEY),
-            Reason::OriginRequired,
-        ),
+        (Login, site, save("test-password"), AnswerMismatch),
+        (Login, site, card_answer("003"), AnswerMismatch),
+        (Secret, site, test_login(), AnswerMismatch),
+        (Secret, site, card_answer("003"), AnswerMismatch),
+        (Secret, site, save("abc"), TooShortForSignIn),
+        (Card, site, card_answer("x"), InvalidCard),
+        (Card, None, card_answer("003"), OriginRequired),
+        (Login, site, with_key("invalid1"), bad_key),
+        (Login, None, with_key(KEY), OriginRequired),
     ];
-    for (case, kind) in [
-        ("saved card for a login", Login),
-        ("saved card for a code", Code),
-        ("saved card for a secret", Secret),
-        ("saved card for a newer kind", Unknown("passkey".into())),
-    ] {
+    for kind in [Login, Code, Secret, Unknown("passkey".into())] {
         let (vault_item_id, cvc) = ("sec_1".into(), "003".into());
         let answer = SecretRequestAnswer::UseSavedCard { vault_item_id, cvc };
-        cases.push((case, kind, site, answer, mismatch.clone()));
+        cases.push((kind, site, answer, AnswerMismatch));
     }
-    for (case, kind, site_origin, answer, refusal) in cases {
+    for (at, (kind, site_origin, answer, refusal)) in cases.into_iter().enumerate() {
+        let case = format!("case {at}: {kind:?}, {refusal:?}");
         let h = Harness::new(Options {
             kind: Some(kind),
             site_origin,
@@ -1258,10 +1194,8 @@ async fn a_code_request_takes_a_one_line_value_bound_to_its_origin() {
         kind: Some(SecretRequestKind::Code),
         ..site_options()
     });
-    assert_eq!(
-        reason(h.answer(login("u", "123456", None)).await),
-        Reason::AnswerMismatch
-    );
+    let refused = h.refusal(login("u", "123456", None)).await;
+    assert_eq!(refused, Some(Reason::AnswerMismatch));
     h.answer(save("123456")).await.unwrap();
     let secret_ref = h.saved_ref().unwrap();
     assert_eq!(h.consume_at(&secret_ref, ORIGIN).await, Ok("123456".into()));
@@ -1273,20 +1207,15 @@ async fn a_kind_from_a_newer_build_accepts_only_a_decline() {
         kind: Some(SecretRequestKind::Unknown("passkey".into())),
         ..Options::default()
     });
-    assert_eq!(
-        reason(h.answer(save("value")).await),
-        Reason::AnswerMismatch
-    );
+    assert_eq!(h.refusal(save("value")).await, Some(Reason::AnswerMismatch));
     h.answer(SecretRequestAnswer::Decline).await.unwrap();
 }
 
 #[tokio::test]
 async fn stores_a_login_answer_privately_and_refuses_the_single_secret_consumer() {
     let (h, secret_ref) = Harness::answered(login_options(), test_login()).await;
-    assert_eq!(
-        h.consume_at(&secret_ref, ORIGIN).await,
-        Err(Reason::LoginRef)
-    );
+    let used = h.consume_at(&secret_ref, ORIGIN).await;
+    assert_eq!(used, Err(Reason::LoginRef));
     assert_eq!(h.store.values().len(), 1);
     let recorded = serde_json::to_string(&h.recorded()).unwrap();
     assert!(!recorded.contains("test-user") && !recorded.contains("test-password"));
@@ -1301,7 +1230,7 @@ async fn a_login_item_is_bound_to_its_requesting_thread_and_origin() {
         (
             "other site",
             &me,
-            "https://other.example",
+            "https://b.example",
             Reason::OriginMismatch,
         ),
     ] {
@@ -1326,10 +1255,8 @@ async fn a_login_item_is_bound_to_its_requesting_thread_and_origin() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_login_with_no_delivery_stays_available_and_concurrent_complete_fills_use_it_once() {
     let (h, secret_ref) = Harness::answered(login_options(), test_login()).await;
-    assert_eq!(
-        h.fill(Fill::Login, &secret_ref, LoginDelivery::None).await,
-        Ok(LoginDelivery::None)
-    );
+    let got = h.fill(Fill::Login, &secret_ref, LoginDelivery::None).await;
+    assert_eq!(got, Ok(LoginDelivery::None));
     let services = [h.service.clone(), h.service.clone()];
     assert_eq!(fill_together(services, &secret_ref).await, (1, 1));
 }
@@ -1415,10 +1342,8 @@ async fn a_held_login_fill_does_not_block_an_unrelated_secret_and_reserves_its_o
         )
         .unwrap();
     let first = HeldFill::start(&h, Fill::Login, &secret_ref, LoginDelivery::Complete).await;
-    assert_eq!(
-        h.consume_at(&other_ref, ORIGIN).await,
-        Ok("other-secret".into())
-    );
+    let used = h.consume_at(&other_ref, ORIGIN).await;
+    assert_eq!(used, Ok("other-secret".into()));
     assert_eq!(
         h.fill(Fill::Login, &secret_ref, LoginDelivery::Complete)
             .await,
@@ -1459,33 +1384,14 @@ async fn card_items_are_private_bound_to_thread_and_origin_and_refuse_other_cons
     h.answer(card_answer("003")).await.unwrap();
     let secret_ref = h.saved_ref().unwrap();
     let (me, other): (_, ThreadId) = (thread(), "other".into());
-    assert_eq!(
-        h.consume_at(&secret_ref, ORIGIN).await,
-        Err(Reason::CardRef)
-    );
+    let used = h.consume_at(&secret_ref, ORIGIN).await;
+    assert_eq!(used, Err(Reason::CardRef));
     assert_eq!(h.consume(&secret_ref), Err(Reason::CardRef));
+    let (gone, away) = (Reason::RefUnavailable, "https://other.example");
     for (case, how, thread_id, origin, refusal) in [
-        (
-            "login fill",
-            Fill::Login,
-            &me,
-            ORIGIN,
-            Reason::RefUnavailable,
-        ),
-        (
-            "other thread",
-            Fill::Card,
-            &other,
-            ORIGIN,
-            Reason::RefUnavailable,
-        ),
-        (
-            "other site",
-            Fill::Card,
-            &me,
-            "https://other.example",
-            Reason::OriginMismatch,
-        ),
+        ("login fill", Fill::Login, &me, ORIGIN, gone.clone()),
+        ("other thread", Fill::Card, &other, ORIGIN, gone),
+        ("other site", Fill::Card, &me, away, Reason::OriginMismatch),
     ] {
         let elsewhere = target(&secret_ref, thread_id, origin);
         let refused = h.fill_as(how, elsewhere, LoginDelivery::Complete).await;
@@ -1552,14 +1458,9 @@ async fn code_survives_login_enforces_its_bindings_and_counts_only_delivered_fil
     let (me, other): (_, ThreadId) = (thread(), "other".into());
     let used = h.fill(Fill::Login, &secret_ref, Complete).await;
     assert_eq!(used, Ok(Complete));
+    let gone = || Err(Reason::RefUnavailable);
     for (case, thread_id, origin, delivery, expected) in [
-        (
-            "other thread",
-            &other,
-            ORIGIN,
-            Complete,
-            Err(Reason::RefUnavailable),
-        ),
+        ("other thread", &other, ORIGIN, Complete, gone()),
         (
             "other site",
             &me,
@@ -1571,13 +1472,7 @@ async fn code_survives_login_enforces_its_bindings_and_counts_only_delivered_fil
         ("first code", &me, ORIGIN, Complete, Ok(Complete)),
         ("second code", &me, ORIGIN, Complete, Ok(Complete)),
         ("third code", &me, ORIGIN, Complete, Ok(Complete)),
-        (
-            "fourth code",
-            &me,
-            ORIGIN,
-            Complete,
-            Err(Reason::RefUnavailable),
-        ),
+        ("fourth code", &me, ORIGIN, Complete, gone()),
     ] {
         let used = h
             .service
@@ -1586,11 +1481,8 @@ async fn code_survives_login_enforces_its_bindings_and_counts_only_delivered_fil
                 done(delivery)
             })
             .await;
-        assert_eq!(
-            used.map_err(|error| use_reason(Err::<(), _>(error))),
-            expected,
-            "{case}"
-        );
+        let got = used.map_err(|error| use_reason(Err::<(), _>(error)));
+        assert_eq!(got, expected, "{case}");
     }
 }
 
@@ -1941,11 +1833,8 @@ async fn a_sweep_during_a_held_fill_never_restores_the_used_value() {
     // No delivery: settlement would write the envelope read before the fill back.
     let fill = HeldFill::start(&h, Fill::Login, &secret_ref, LoginDelivery::None).await;
     h.advance(SECRET_REF_TTL_MS + 1);
-    assert_eq!(
-        h.service.sweep().0,
-        1,
-        "the expired in-flight ref was swept"
-    );
+    let got = h.service.sweep().0;
+    assert_eq!(got, 1, "the expired in-flight ref was swept");
     assert_eq!(fill.finish().await, Ok(LoginDelivery::None));
     assert!(h.saved_ref().is_none(), "not brought back");
     assert!(!h.store.values().iter().any(|v| v.contains("test-password")));
@@ -2128,11 +2017,8 @@ async fn a_failed_recording_never_deletes_the_value_a_concurrent_answer_saved() 
     for answer in answers {
         results.push(answer.await.unwrap());
     }
-    assert_eq!(
-        results.iter().filter(|r| r.is_ok()).count(),
-        1,
-        "{results:?}"
-    );
+    let got = results.iter().filter(|r| r.is_ok()).count();
+    assert_eq!(got, 1, "{results:?}");
     assert!(
         results
             .iter()
@@ -2230,10 +2116,8 @@ async fn an_answer_dropped_while_recording_leaves_no_value_and_a_retry_saves_its
     );
     gated.answer(save("retry-value")).await.unwrap();
     let secret_ref = gated.saved_ref().unwrap();
-    assert_eq!(
-        exposed(gated.service.consume(&secret_ref, SCOPE)),
-        Ok("retry-value".into())
-    );
+    let got = exposed(gated.service.consume(&secret_ref, SCOPE));
+    assert_eq!(got, Ok("retry-value".into()));
 }
 
 #[tokio::test]
@@ -2280,10 +2164,8 @@ async fn an_answer_being_recorded_has_no_ref_and_cannot_be_used_or_filed() {
         .find(|name| name != "secret-request-salt" && name.starts_with("secret-request-"));
     let id = name.unwrap().replace("secret-request-", "");
     let secret_ref = SecretRef::new(format!("secret-ref:{id}"));
-    assert_eq!(
-        reason(gated.service.consume(&secret_ref, SCOPE)),
-        Reason::RefUnavailable
-    );
+    let got = reason(gated.service.consume(&secret_ref, SCOPE));
+    assert_eq!(got, Reason::RefUnavailable);
     answering.abort();
     let _ = answering.await;
     assert!(
@@ -2339,8 +2221,9 @@ async fn an_answer_being_recorded_becomes_usable_and_can_be_filed_once_confirmed
     ledger.hold_after_record.store(true, Ordering::SeqCst);
     let answering = gated.start(save("file-value-1"));
     until(|| ledger.status() == SecretRequestStatus::Saved).await;
+    let got = reason(service.save_to_file(&thread(), &request_id()).await);
     assert_eq!(
-        reason(service.save_to_file(&thread(), &request_id()).await),
+        got,
         Reason::RefUnavailable,
         "not filed before it is confirmed"
     );
@@ -2467,10 +2350,8 @@ fn set_waits_for_a_handle_without_delete_sharing_to_close() {
     second.set("value", b"CANARY-new").unwrap();
     assert!(released.load(Ordering::SeqCst));
     releaser.join().unwrap();
-    assert_eq!(
-        first.get("value").unwrap().as_deref(),
-        Some(&b"CANARY-new"[..])
-    );
+    let got = first.get("value").unwrap();
+    assert_eq!(got.as_deref(), Some(&b"CANARY-new"[..]));
     assert_eq!(first.names().unwrap(), ["value"]);
 }
 
@@ -2489,10 +2370,8 @@ fn set_gives_up_on_a_handle_that_stays_open_and_keeps_the_old_value() {
     assert!(started.elapsed() >= std::time::Duration::from_millis(1500));
     assert!(matches!(&error, StoreError::Persist(e) if e.raw_os_error() == Some(5)));
     drop(holder);
-    assert_eq!(
-        store.get("value").unwrap().as_deref(),
-        Some(&b"CANARY-old"[..])
-    );
+    let got = store.get("value").unwrap();
+    assert_eq!(got.as_deref(), Some(&b"CANARY-old"[..]));
     assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
 }
 
@@ -2518,10 +2397,8 @@ fn opening_the_file_store_makes_existing_values_private_on_windows() {
     let store = FileSecretStore::open(&root).unwrap();
     assert!(is_private(&root).unwrap());
     assert!(is_private(&value).unwrap());
-    assert_eq!(
-        store.get("old").unwrap().as_deref(),
-        Some(&b"CANARY-old"[..])
-    );
+    let got = store.get("old").unwrap();
+    assert_eq!(got.as_deref(), Some(&b"CANARY-old"[..]));
 }
 
 /// R-FP-5: `set_mode` (still called by the phone store) sets the owner-only ACL on Windows for an
