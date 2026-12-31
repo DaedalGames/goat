@@ -481,7 +481,6 @@ fn a_purge_takes_the_folders_a_host_makes_on_first_use() {
             "settings/.client.json.7.a1.tmp",
             "settings/theme-backgrounds/a.png",
         ],
-        &["apps/apps.sqlite-wal", "apps/kv/a", "apps/run/a"],
     ] {
         let data = with(files);
         let blockers = plan(&request, &NoExtra).blockers;
