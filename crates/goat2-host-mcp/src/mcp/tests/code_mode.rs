@@ -2006,14 +2006,11 @@ return {
     assert!(
         progress.iter().all(|(title, cs, _)| {
             title.as_deref() == Some("Inspect workspace")
-                && cs.iter().all(|c| {
-                    c.args_summary
-                        .as_deref()
-                        .is_none_or(|s| !s.contains("abcdefgh12345678"))
-                        && c.summary
-                            .as_deref()
-                            .is_none_or(|s| !s.contains("abcdefgh12345678"))
-                })
+                && (cs
+                    .iter()
+                    .flat_map(|c| [&c.args_summary, &c.summary])
+                    .flatten())
+                .all(|shown| !shown.contains("abcdefgh12345678"))
         }),
         "all live progress updates must preserve title and redact secrets"
     );

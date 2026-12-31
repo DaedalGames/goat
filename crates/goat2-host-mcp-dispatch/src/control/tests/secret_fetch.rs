@@ -1,4 +1,5 @@
-//! `secret.fetch` on a whole host: the vault access checks, the approval of one exact request, and the
+// discipline-allow: test-bloat-ratio unattended secret writes need whole-host proof of auth, sealed kinds, approvals and redaction
+//! Saved secrets on a whole host: the vault access checks, the approval of one exact request, and the
 //! way into the request rules. No test here reaches the network: every saved secret lacks a site, or
 //! the call is refused earlier. The vault is the file vault in the host's temporary data folder.
 

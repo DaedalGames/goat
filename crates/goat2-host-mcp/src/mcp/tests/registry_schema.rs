@@ -441,9 +441,8 @@ fn registry_schema_fields_match_structs() {
                 fields::<schedule::ScheduleCreateArgs>(&full);
             }
             "schedule.list" => {
-                let mut full = e.clone();
-                full["examples"][0]["args"] = json!({ "projectId": "p1", "host": "m-b" });
-                fields::<schedule::ScheduleListArgs>(&full);
+                let args = json!({ "projectId": "p1", "host": "m-b" });
+                fields_of::<schedule::ScheduleListArgs>(e, args);
             }
             "schedule.update" => {
                 let mut full = e.clone();
@@ -496,9 +495,8 @@ fn registry_schema_fields_match_structs() {
                 );
             }
             "scheduler.status" => {
-                let mut full = e.clone();
-                full["examples"][0]["args"] = json!({ "local": true, "host": "m-b" });
-                fields::<schedule::SchedulerStatusArgs>(&full);
+                let args = json!({ "local": true, "host": "m-b" });
+                fields_of::<schedule::SchedulerStatusArgs>(e, args);
             }
             "decision.request" => fields::<api::DecisionRequestArgs>(e),
             "task.read" => fields::<api::TaskReadArgs>(e),
