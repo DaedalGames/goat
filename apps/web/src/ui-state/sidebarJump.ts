@@ -1,5 +1,8 @@
 // Keyboard slots for Cmd+1..9 (inner sidebar) and Cmd+Option+1..9 (far-left rail), read from the DOM in visual order.
-// Owner directive 2026-12-12: the rail keeps its layout; only its shortcuts moved off Cmd+1..9.
+import { splitScopedKey } from "@goat2/client/scoped-refs";
+import { cloudThreadKeyParts } from "@goat2/client";
+import { LOCAL_HOST_ENVIRONMENT_ID, threadKey } from "../host/threadIdentity.ts";
+import { JOB_KEY_PREFIX } from "./uiState.ts";
 
 /** Marks a far-left rail destination with its 0-based keyboard slot (Workspace numbers them top to bottom). */
 export const RAIL_SLOT_ATTR = "data-rail-slot";
@@ -67,6 +70,37 @@ export function railSlotEntries(doc: QueryDoc | null | undefined): Array<{ reado
 
 const SIDEBAR_THREAD_ORDER_SYMBOL = Symbol.for("goat2.sidebarThreadOrder");
 
+/** The header reads the same result order as Enter and opens the selected thread through ThreadMode. */
+export const sidebarNavigation = new WeakMap<Document, {
+  search: ((index: number) => boolean) | null;
+  open: (key: string) => void;
+}>();
+
+export function jumpToSidebarSlot(
+  doc: Document | null, slot: number, threadIds: () => readonly string[], open: (key: string) => void,
+): boolean {
+  const spaces = visibleSpaceRows(doc);
+  const space = spaces[slot];
+  if (space) {
+    space.click();
+    return true;
+  }
+  const index = slot - spaces.length;
+  const sidebar = doc ? sidebarNavigation.get(doc) : undefined;
+  if (sidebar?.search) return sidebar.search(index);
+  const key = threadIds()[index];
+  if (!key) return false;
+  (sidebar?.open ?? open)(key);
+  return true;
+}
+
+function threadKeyFromSidebarRow(raw: string): string {
+  if (raw.startsWith(JOB_KEY_PREFIX) || cloudThreadKeyParts(raw) !== null) return raw;
+  const ref = splitScopedKey(raw);
+  if (!ref) return raw;
+  return threadKey(ref.localId, ref.environmentId === LOCAL_HOST_ENVIRONMENT_ID ? null : { nodeId: ref.environmentId });
+}
+
 export function hasMountedSidebarThreadList(
   doc: Pick<Document, "querySelectorAll"> | null | undefined,
 ): boolean {
@@ -85,14 +119,15 @@ export function visibleSidebarThreadIds(doc: Pick<Document, "querySelectorAll"> 
   if (Array.isArray(virtualOrder)) {
     return virtualOrder.filter((id): id is string => typeof id === "string" && id.length > 0);
   }
-  const rows = doc.querySelectorAll<HTMLElement>("[data-goat2-thread-list] [data-sidebar-row]");
-  const ids: string[] = [];
+  const rows = doc.querySelectorAll<HTMLElement>("[data-goat2-thread-list] :is([data-sidebar-row], [data-top-member], [data-archived-open])");
+  const ids = new Set<string>();
   for (const row of rows) {
-    const raw = row.getAttribute("data-sidebar-row");
-    if (!raw || raw.endsWith(":more") || raw.startsWith("shelf:")) continue;
-    const sep = raw.indexOf("::");
-    const threadId = sep >= 0 ? raw.slice(sep + 2) : raw;
-    if (threadId) ids.push(threadId);
+    if (row.closest('[hidden], [inert], [aria-hidden="true"]')) continue;
+    const key = row.dataset.topMember ?? row.dataset.archivedOpen;
+    if (key) ids.add(key);
+    const raw = row.dataset.sidebarRow;
+    if (!raw || raw.endsWith(":more") || raw === "settled:less" || raw.startsWith("shelf:")) continue;
+    ids.add(threadKeyFromSidebarRow(raw));
   }
-  return ids;
+  return [...ids];
 }

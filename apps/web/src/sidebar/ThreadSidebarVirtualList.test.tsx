@@ -15,6 +15,7 @@ import { memoryStorage } from "../host/outbox.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import { setWebLocaleForTest } from "../i18n/index.ts";
 import { resolveAdjacentThreadId, visibleSidebarThreadIds } from "../ui-state/shortcuts.ts";
+import { jumpToSidebarSlot } from "../ui-state/sidebarJump.ts";
 import { dismissContextMenu } from "../contextMenuFallback.ts";
 import { toastManager } from "../components/ui/toast.tsx";
 import { __resetNewThreadDraftForTests, readNewThreadDraft } from "../newThreadDraft.ts";
@@ -162,7 +163,7 @@ describe("S25 ThreadSidebarList LegendList virtualization", () => {
     expect(visibleSidebarThreadIds(document).slice(0, 10)).toEqual(["launcher", "branch", ...leaves(7), "other-0"]);
   });
 
-  it("keeps local and remote children with equal IDs distinct in the virtual shortcut order", () => {
+  it.each([0, SIDEBAR_VIRTUALIZE_THRESHOLD])("keeps same-ID local and remote rows distinct in shortcut order with %i extra rows", (count) => {
     const machine = { nodeId: "remote-node", name: "Remote" };
     const remote = threadKey("same-id", machine);
     const cards: Record<string, Goat2SidebarCard> = {
@@ -170,7 +171,7 @@ describe("S25 ThreadSidebarList LegendList virtualization", () => {
       [threadKey("remote-parent", machine)]: makeCard("remote-parent", "Remote launcher", 1, { machine, status: "running" }),
       [remote]: makeCard("same-id", "Remote child", 2, { machine, organizedParentThreadId: "remote-parent" }),
     };
-    for (let i = 0; i < SIDEBAR_VIRTUALIZE_THRESHOLD; i++) {
+    for (let i = 0; i < count; i++) {
       cards["bulk-" + i] = makeCard("bulk-" + i, "Bulk " + i, i + 3, { status: "running" });
     }
     renderList({ cards, activeThreadId: remote });
@@ -494,16 +495,12 @@ describe("S25 ThreadSidebarList LegendList virtualization", () => {
     installSidebarSearch(() => cards as unknown as Record<string, ThreadCard>, async () => ({ matches: [] }));
 
     const opened: string[] = [];
-    const view = renderList(
-      { cards, foldOpen: false, onOpenThread: (id) => opened.push(id) },
-      { includeHeader: true },
-    );
+    const view = renderList({ cards, foldOpen: false, onOpenThread: (id) => opened.push(id) }, { includeHeader: true });
 
     const input = view.container.querySelector<HTMLInputElement>('input[aria-label="Search threads"]');
     expect(input).not.toBeNull();
     await typeSearch(input!, "deploy");
 
-    // A programmatic query can arrive before focus has preloaded the search view.
     await act(async () => { await vi.dynamicImportSettled(); });
     const searchList = view.container.querySelector("#sidebar-thread-search-results");
     expect(searchList).not.toBeNull();
@@ -512,9 +509,11 @@ describe("S25 ThreadSidebarList LegendList virtualization", () => {
     expect(mountedOptions.length).toBeGreaterThan(0);
     expect(mountedOptions.length).toBeLessThan(80);
 
-    // ArrowDown + Enter selects the second search result cleanly.
     await pressSearchKeys(input!, "ArrowDown", "Enter");
     expect(opened).toEqual(["match-001"]);
+    await typeSearch(input!, "deploy");
+    act(() => { expect(jumpToSidebarSlot(document, 8, () => [], () => {})).toBe(true); });
+    expect(opened).toEqual(["match-001", "match-008"]);
   });
 
   it("mounts SidebarThreadUndoNotice once on the first bottom shelf in non-virtualized mode and executes Undo", async () => {
