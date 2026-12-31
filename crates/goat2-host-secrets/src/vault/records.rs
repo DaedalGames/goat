@@ -442,6 +442,14 @@ impl VaultCore {
         unlocked.open_sealed_record(format, record)
     }
 
+    /// None when there is no Vault yet.
+    pub(crate) fn unlock_to_read(
+        &self,
+        _held: &Held<'_>,
+    ) -> Result<Option<Unlocked<'_>>, VaultError> {
+        self.unlock(false)
+    }
+
     pub(crate) fn open_item_held(
         &self,
         _held: &Held<'_>,

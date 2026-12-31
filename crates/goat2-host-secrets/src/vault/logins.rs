@@ -5,7 +5,8 @@ use goat2_contracts::{SecretScope, VaultLoginSaved, VaultLoginState, VaultPageLo
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use super::items::{LoginPayload, VaultItem, VaultPayload};
+use super::envelope::Format;
+use super::items::{LoginPayload, VaultItem, VaultPayload, listed_kind};
 use super::records::Held;
 use super::*;
 
@@ -35,7 +36,9 @@ fn page_site(login: &VaultPageLogin) -> Result<String, VaultError> {
     if login.username.as_str().len() > MAX_MANAGED_SECRET_VALUE_BYTES {
         return Err(VaultError::ValueTooLarge);
     }
-    normalize_secret_origin(&login.origin).ok_or(VaultError::InvalidDomain)
+    let site = normalize_secret_origin(&login.origin).ok_or(VaultError::InvalidDomain)?;
+    validate_domain(Some(&site))?;
+    Ok(site)
 }
 
 impl ManagedSecretsVault {
@@ -117,12 +120,22 @@ impl ManagedSecretsVault {
         site: &str,
         login: &VaultPageLogin,
     ) -> Result<Option<(String, bool)>, VaultError> {
+        // Opened also when the list is empty, so that a Vault that cannot be used is never one without this login.
+        let Some(unlocked) = self.core.unlock_to_read(held)? else {
+            return Ok(None);
+        };
         for entry in self.read_index()?.entries {
             let record = managed_record(&entry);
-            if !self.core.is_item(&record)? {
-                continue;
-            }
-            let item = match self.core.open_item_held(held, &record) {
+            let opened = match self.core.format_of(&record)? {
+                Some(Format::Value) => continue,
+                Some(Format::Item) => {
+                    let alone = self.core.refuse_plaintext_beside(&record);
+                    alone.and_then(|()| unlocked.open_item(&record))
+                }
+                None if listed_kind(&entry) != VaultItemKind::Login => continue,
+                None => Err(VaultError::Storage),
+            };
+            let item = match opened {
                 Ok(item) => item,
                 Err(error) if saved_site(entry.domain.as_deref()).as_deref() == Some(site) => {
                     return Err(error);
@@ -193,7 +206,9 @@ mod tests {
             let state = vault.check_login(&page(origin, "ann", "two"));
             assert_eq!(state.unwrap(), State::New, "{origin}");
         }
-        // Ten times at once, for checks and saves together.
+        // Checks and saves share the limit. It is used up in the future here, however slow this machine is.
+        let later = Instant::now() + Duration::from_secs(3600);
+        while vault.core.login_checks().take(later).is_ok() {}
         let more = vault.check_login(&page(site, "ann", "two"));
         assert_eq!(more, Err(VaultError::TryLater));
         let more = vault.save_login(page(site, "ann", "guess"), false);
@@ -248,6 +263,8 @@ mod tests {
         *sealed.last_mut().unwrap() ^= 1;
         std::fs::write(&file, sealed).unwrap();
         let state = |origin| open().check_login(&page(origin, "ann", "one"));
+        assert_eq!(state(site), Err(VaultError::Storage));
+        std::fs::write(&file, b"no header").unwrap();
         assert_eq!(state(site), Err(VaultError::Storage));
         assert_eq!(state("https://b.example"), Ok(State::New));
     }
