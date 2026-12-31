@@ -2047,18 +2047,8 @@ return {
         if matches!(call.path.as_str(), "thread.read" | "memory.search") {
             assert_eq!(call.parallel, Some(true), "parallel flag missing: {call:?}");
         }
-        if let Some(args_sum) = call.args_summary.as_deref() {
-            assert!(
-                !args_sum.contains("abcdefgh12345678"),
-                "secret leaked in argsSummary: {args_sum}"
-            );
-        }
-        if let Some(sum) = call.summary.as_deref() {
-            assert!(
-                !sum.contains("abcdefgh12345678"),
-                "secret leaked in summary: {sum}"
-            );
-        }
+        let told = format!("{call:?}");
+        assert!(!told.contains("abcdefgh12345678"), "leaked: {told}");
     }
 }
 
