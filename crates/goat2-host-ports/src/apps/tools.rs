@@ -10,9 +10,10 @@ use goat2_contracts::{ThreadCard, ThreadId};
 use goat2_host_assets::artifact_render::RelayError;
 use goat2_host_kit::auth::{active_outside_client, active_remote_mcp};
 use goat2_host_kit::primitives::truncate_chars;
-use goat2_host_store::apps::AppRecord;
+use goat2_host_store::apps::{AppRecord, Runner};
 use serde_json::{Value, json};
 
+use super::requests::CallTool;
 use super::sidecar::{SidecarError, SidecarSpec};
 use super::{AppsHub, invalid, refusal, store_refusal};
 use crate::api::{Caller, ErrorCode, SurfaceError};
@@ -85,15 +86,42 @@ impl AppsHub {
             Ok((app.ok_or_else(not_available)?, tool.to_owned()))
         };
         let (app, tool) = self.blocking(find).await?;
-        let args = match args["args"].take() {
+        self.call(caller, &app, &tool, args["args"].take()).await
+    }
+
+    /// A tool the person starts in a window, such as the button of an app's rows.
+    pub(super) async fn call_for_person(
+        self: &Arc<Self>,
+        request: CallTool,
+    ) -> Result<Value, Box<SurfaceError>> {
+        let CallTool { app_id, tool, args } = request;
+        let find = move |hub: &Self| hub.store.get(&app_id).map_err(store_refusal);
+        let app = self.blocking(find).await?;
+        if !app.manifest.tools().iter().any(|t| t.name == tool) {
+            return Err(not_available());
+        }
+        let mut answer = self.call(GoatAppCaller::Person, &app, &tool, args).await?;
+        answer["ok"] = json!(true);
+        Ok(answer)
+    }
+
+    /// Runs a tool that `app` declares and that is open to `caller`.
+    async fn call(
+        self: &Arc<Self>,
+        caller: GoatAppCaller,
+        app: &AppRecord,
+        tool: &str,
+        args: Value,
+    ) -> Result<Value, Box<SurfaceError>> {
+        let args = match args {
             Value::Null => json!({}),
             args if args.is_object() => args,
             _ => return Err(invalid("the arguments of an app tool are an object")),
         };
-        let result = if app.manifest.level == 1 {
-            self.call_frame(&app, &tool, args).await?
-        } else {
-            self.call_sidecar(caller, app.app_id(), &tool, args).await?
+        let result = match app.runner() {
+            Runner::Page => self.call_frame(app, tool, args).await?,
+            Runner::Program => (self.call_sidecar(caller, app.app_id(), tool, args)).await?,
+            Runner::Server => return Err(not_connected()),
         };
         Ok(json!({ "app": app.app_id(), "notice": NOTICE, "result": result }))
     }
@@ -156,10 +184,10 @@ impl AppsHub {
             "slug": manifest.slug,
             "name": manifest.name,
             "summary": truncate_chars(&manifest.description, 160),
-            "sourceRepo": app.source.canonical_repo(),
-            "slots": manifest.ui.slots,
+            "sourceRepo": app.source.name(),
+            "slots": manifest.ui.as_ref().map_or(&[][..], |ui| &ui.slots),
             "open": render.is_some_and(|render| render.app_is_open(app.app_id())),
-            "needsOpenWindow": manifest.level == 1,
+            "needsOpenWindow": app.runner() == Runner::Page,
             "tools": tools.iter().take(most).map(|t| tool(t)).collect::<Vec<_>>(),
             "moreTools": tools.len().saturating_sub(most),
         })
@@ -251,6 +279,14 @@ fn not_available() -> Box<SurfaceError> {
         ErrorCode::NotFound,
         "app_not_available",
         "No app tool of this name is open to you. goat_apps.discover lists the ones that are.",
+    )
+}
+
+fn not_connected() -> Box<SurfaceError> {
+    refusal(
+        ErrorCode::FailedPrecondition,
+        "app_not_connected",
+        "The app is not connected to its server. Its owner sets the address with set_bridge.",
     )
 }
 

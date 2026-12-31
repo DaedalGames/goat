@@ -2,9 +2,11 @@
 
 use base64::Engine as _;
 use goat2_contracts::ArtifactRenderShell;
-use goat2_contracts::goat_app::{GoatAppPermissions, GoatAppSource};
-use goat2_host_store::apps::{AppRecord, AppStoreError, Remix};
-use serde::Deserialize;
+use goat2_contracts::goat_app::{
+    GoatAppNetwork, GoatAppRemoteMcp, GoatAppSlot, GoatAppSource, GoatAppWebhookTarget,
+};
+use goat2_host_store::apps::{AppRecord, AppStoreError, PinSlot, Remix};
+use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
 use super::invalid;
@@ -27,6 +29,15 @@ impl GitHubRef {
     pub fn source(&self) -> Result<GoatAppSource, Box<SurfaceError>> {
         GoatAppSource::from_url(&self.repo_url, &self.commit_sha).map_err(invalid)
     }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct FolderRef {
+    pub path: String,
+    /// The bundle the person was shown.
+    #[serde(default)]
+    pub bundle_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -62,34 +73,81 @@ pub(super) struct PermissionsPatch {
 }
 
 impl PermissionsPatch {
-    pub fn apply(&self, app: &AppRecord) -> Result<GoatAppPermissions, AppStoreError> {
+    pub fn apply(&self, app: &mut AppRecord) -> Result<(), AppStoreError> {
         let refused = |message: &str| Err(AppStoreError::Invalid(message.into()));
-        if self.network == Some(true) {
-            return refused("this version of GOAT gives no app the network");
-        }
         let asked = &app.manifest.permissions;
         if (self.storage == Some(true) && !asked.storage)
             || (self.composer_chip == Some(true) && !asked.composer_chip)
         {
             return refused("the app does not ask for this permission");
         }
-        let now = app.permissions;
-        Ok(GoatAppPermissions {
-            storage: self.storage.unwrap_or(now.storage),
-            composer_chip: self.composer_chip.unwrap_or(now.composer_chip),
-            network: false,
-            local_agent: self.local_agent.unwrap_or(now.local_agent),
-            bots: self.bots.unwrap_or(now.bots),
-            external_acp: self.external_acp.unwrap_or(now.external_acp),
-        })
+        if self.network == Some(true) && app.bridge().is_empty() {
+            return refused("the app names no address to reach. set_bridge gives it one");
+        }
+        let now = &mut app.permissions;
+        for (asked, now) in [
+            (self.storage, &mut now.storage),
+            (self.composer_chip, &mut now.composer_chip),
+            (self.network, &mut now.network),
+            (self.local_agent, &mut now.local_agent),
+            (self.bots, &mut now.bots),
+            (self.external_acp, &mut now.external_acp),
+        ] {
+            *now = asked.unwrap_or(*now);
+        }
+        Ok(())
     }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct PinRail {
+    pub app_id: String,
+    #[serde(default)]
+    pub slot: PinSlot,
+    pub pinned: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct SetBridge {
+    pub app_id: String,
+    #[serde(default)]
+    pub remote_mcp: Option<GoatAppRemoteMcp>,
+    #[serde(default)]
+    pub network: Option<GoatAppNetwork>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct BindSecret {
+    pub app_id: String,
+    pub slot: String,
+    #[serde(deserialize_with = "null_unbinds")]
+    pub vault_key_ref: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct BindWebhook {
+    pub app_id: String,
+    pub hook_id: String,
+    #[serde(deserialize_with = "null_unbinds")]
+    pub target: Option<GoatAppWebhookTarget>,
+}
+
+/// Null unbinds. A field that is not there is a mistake.
+fn null_unbinds<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> Result<Option<T>, D::Error> {
+    Option::deserialize(d)
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct RemixLocal {
     pub app_id: String,
-    /// `reset` drops every change of this machine.
+    /// `enable` starts a copy of one's own, `reset` drops every change of this machine.
     #[serde(default)]
     action: Option<String>,
     #[serde(default)]
@@ -107,10 +165,19 @@ struct RemixFile {
     content_base64: Option<String>,
 }
 
+pub(super) enum RemixStep {
+    /// The person makes this copy their own. Nothing in it changes yet.
+    Start,
+    Change(Remix),
+    Reset,
+}
+
 impl RemixLocal {
-    pub fn remix(&self) -> Result<Option<Remix>, Box<SurfaceError>> {
-        if self.action.as_deref() == Some("reset") {
-            return Ok(None);
+    pub fn step(&self) -> Result<RemixStep, Box<SurfaceError>> {
+        match self.action.as_deref() {
+            Some("reset") => return Ok(RemixStep::Reset),
+            Some("enable") if self.files.is_empty() => return Ok(RemixStep::Start),
+            _ => {}
         }
         if self.files.is_empty() {
             return Err(invalid("files is empty: name the files to change"));
@@ -126,7 +193,7 @@ impl RemixLocal {
             };
             Ok((file.path.clone(), bytes))
         });
-        changed.collect::<Result<_, _>>().map(Some)
+        changed.collect::<Result<_, _>>().map(RemixStep::Change)
     }
 }
 
@@ -153,12 +220,24 @@ pub(super) enum Visibility {
 pub(super) struct Open {
     pub app_id: String,
     pub shell: ArtifactRenderShell,
+    #[serde(default)]
+    pub slot: Option<GoatAppSlot>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Close {
-    pub bridge_handle: String,
+    pub app_id: String,
+    pub frame_generation: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct CallTool {
+    pub app_id: String,
+    pub tool: String,
+    #[serde(default)]
+    pub args: Value,
 }
 
 #[derive(Deserialize)]

@@ -21,7 +21,7 @@ use serde_json::Value;
 use crate::api::{ErrorCode, SurfaceError};
 use crate::http_common::{
     ErrorEnvelope, HttpAnswer, HttpSurfaceGuard, check_bearer_auth, error_json, finish_no_store,
-    ok_json, preflight, read_bounded_json,
+    ok_json, preflight, read_bounded,
 };
 use crate::http_guard::HttpGuard;
 
@@ -108,11 +108,14 @@ async fn rpc(
     body: Body,
 ) -> HttpAnswer {
     check_bearer_auth(&routes, &headers)?;
-    let not_json = |_| {
+    let body = read_bounded(&routes, &headers, body, MAX_BODY_BYTES).await?;
+    // A request without parameters may leave the body out.
+    let body = if body.is_empty() { "{}".into() } else { body };
+    let Ok(body) = serde_json::from_slice::<Value>(&body) else {
         let (status, message) = (StatusCode::BAD_REQUEST, "The body is not JSON.");
-        error_json(&routes, &headers, status, "invalid_request", message)
+        let refused = error_json(&routes, &headers, status, "invalid_request", message);
+        return Ok(refused);
     };
-    let body: Value = read_bounded_json(&routes, &headers, body, MAX_BODY_BYTES, not_json).await?;
     // In a task of its own: a window that closes does not stop an install between two steps.
     let apps = routes.apps.clone();
     let done = tokio::spawn(async move { apps.rpc(&op, body).await }).await;

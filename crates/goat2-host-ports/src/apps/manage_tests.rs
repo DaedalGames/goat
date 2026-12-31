@@ -132,8 +132,8 @@ impl Rig {
     }
 }
 
-/// The manifest wishes for bots and outside clients. They see and reach the app only after a person says so,
-/// and until then it looks to them as if it were not installed.
+/// The owner's bots reach an app like the owner's agents. An outside client sees and reaches it only after a person
+/// says so, whatever the manifest wishes, and until then it looks as if it were not installed.
 #[tokio::test]
 async fn an_app_is_there_only_for_the_callers_a_person_let_in() {
     let r = rig(&[(SHA_1, web_app(), "")]);
@@ -142,7 +142,7 @@ async fn an_app_is_there_only_for_the_callers_a_person_let_in() {
     for (who, open) in [
         (Person, true),
         (LocalAgent, true),
-        (Bot, false),
+        (Bot, true),
         (ExternalAcp, false),
     ] {
         let seen = r.seen(who, "").await;
@@ -154,6 +154,8 @@ async fn an_app_is_there_only_for_the_callers_a_person_let_in() {
         };
         assert_eq!(r.call(who, TOOL).await, Err(expected.into()), "{who:?}");
     }
+    let bots_off = json!({"appId": "goat-canvas", "permissions": {"bots": false}});
+    r.rpc("set_permissions", bots_off).await.unwrap();
     let missing = r.hub.dispatch(Bot, "app.nowhere.read_layers", json!({}));
     let closed = r.hub.dispatch(Bot, TOOL, json!({}));
     assert_eq!(missing.await.unwrap_err(), closed.await.unwrap_err());
@@ -262,5 +264,153 @@ async fn publishing_exports_the_code_and_none_of_the_storage() {
         exported
             .iter()
             .all(|(name, text)| !name.contains("doc-of-jun") && !text.contains(private))
+    );
+}
+
+/// Writes a project folder with this manifest and one program file.
+fn folder(dir: &Path, manifest: &Value, code: &str) -> String {
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(dir.join("goat-app.json"), manifest.to_string()).unwrap();
+    std::fs::write(dir.join("server.js"), code).unwrap();
+    dir.display().to_string()
+}
+
+/// A folder is installed only as it was previewed. The same folder again is the app's next version, and what a person
+/// allowed for the program before does not count for the new one.
+#[tokio::test]
+async fn a_folder_installs_what_was_previewed_and_updates_itself() {
+    let r = rig(&[]);
+    let mut events = r.hub.window_events();
+    let at = r._dir.path().join("project");
+    let path = folder(&at, &program_app(), "v1");
+    let preview = r.rpc("preview_local", json!({"path": path})).await.unwrap();
+    assert_eq!(preview["path"], path);
+    assert_eq!(preview["bundleBytes"], 2);
+    assert_eq!(preview["manifest"]["mcp"]["namespace"], "app.sheets");
+    let install = |bundle: &Value| json!({"path": path, "bundleId": bundle});
+    folder(&at, &program_app(), "v2");
+    let stale = r.rpc("install_local", install(&preview["bundleId"])).await;
+    assert_eq!(stale, Err("bundle_changed".into()));
+
+    let preview = r.rpc("preview_local", json!({"path": path})).await.unwrap();
+    let installed = r.rpc("install_local", install(&preview["bundleId"])).await;
+    let app = installed.unwrap()["app"].clone();
+    assert_eq!(app["bundleId"], preview["bundleId"]);
+    assert_eq!(app["source"]["kind"], "local_dir");
+    let heard = events.try_recv().unwrap();
+    assert_eq!(
+        json!(heard),
+        json!({"type": "goat_apps.changed", "appId": "sheets"})
+    );
+    let consent = json!({"appId": "sheets", "sidecarConsent": true, "bundleId": app["bundleId"]});
+    r.rpc("set_permissions", consent).await.unwrap();
+    let sum = || r.call(LocalAgent, "app.sheets.sum");
+    assert_eq!(sum().await, Ok(json!(["sum", "v2"])));
+
+    folder(&at, &program_app(), "v3");
+    let next = r.rpc("install_local", json!({"path": path})).await.unwrap();
+    assert_ne!(next["app"]["bundleId"], app["bundleId"]);
+    assert_eq!(sum().await, Err("sidecar_consent_required".into()));
+    let by_commit = json!({"appId": "sheets", "commitSha": SHA_1});
+    assert_eq!(
+        r.rpc("update_sha", by_commit).await,
+        Err("invalid_request".into())
+    );
+    let elsewhere = folder(&r._dir.path().join("copy"), &program_app(), "v3");
+    let taken = r.rpc("install_local", json!({"path": elsewhere})).await;
+    assert_eq!(taken, Err("already_installed".into()));
+
+    let remix = async |body: Value| r.rpc("remix_local", body).await;
+    assert!(remix(json!({"appId": "sheets"})).await.is_err());
+    let mine = remix(json!({"appId": "sheets", "action": "enable"})).await;
+    let mine = mine.unwrap()["app"]["remix"].clone();
+    assert_eq!(
+        (&mine["active"], &mine["modifiedFiles"]),
+        (&json!(true), &json!([]))
+    );
+    r.rpc("install_local", json!({"path": path})).await.unwrap();
+    let files = json!([{"path": "server.js", "text": "mine"}]);
+    let own = json!({"appId": "sheets", "files": files});
+    let own = remix(own).await.unwrap();
+    assert_eq!(own["app"]["remix"]["modifiedFiles"], json!(["server.js"]));
+    assert_eq!(own["remix"]["modifiedFiles"], json!(["server.js"]));
+    let again = r.rpc("install_local", json!({"path": path})).await;
+    assert_eq!(again, Err("remix_active".into()));
+    let reset = remix(json!({"appId": "sheets", "action": "reset"})).await;
+    assert_eq!(reset.unwrap()["app"].get("remix"), None);
+}
+
+/// An app without a page or a program, and everything its owner sets in a window.
+#[tokio::test]
+async fn an_owner_connects_an_app_that_has_no_page() {
+    let r = rig(&[]);
+    let manifest = json!({
+        "schemaVersion": 1, "id": "bridge", "slug": "bridge", "name": "Bridge", "level": 2,
+        "runtime": {"remoteMcp": {"url": "https://a.example.com/mcp", "auth": "bearer_secret"}},
+        "secrets": [
+            {"slot": "token", "target": "remote_mcp_bearer"}, {"slot": "key", "target": "webhook_hmac"}
+        ],
+        "webhooks": [{"id": "in", "secretSlot": "key"}],
+        "mcp": {"namespace": "app.bridge", "tools": [{"name": "send"}]}
+    });
+    let path = folder(&r._dir.path().join("bridge"), &manifest, "");
+    let app = r.rpc("install_local", json!({"path": path})).await.unwrap()["app"].clone();
+    assert_eq!(app["manifest"].get("ui"), None);
+    assert_eq!(
+        (&app["bundleBytes"], &app["railPinned"]),
+        (&json!(0), &json!(false))
+    );
+
+    let set = async |op: &str, mut body: Value| {
+        body["appId"] = json!("bridge");
+        r.rpc(op, body).await.map(|done| done["app"].clone())
+    };
+    let refused = |reason: &str| Err(reason.into());
+    let pin = json!({"slot": "rail", "pinned": true});
+    assert_eq!(set("pin_rail", pin).await, refused("invalid_app"));
+    let bound = set(
+        "bind_secret",
+        json!({"slot": "token", "vaultKeyRef": "bridge-token"}),
+    )
+    .await;
+    assert_eq!(
+        bound.unwrap()["secretBindings"],
+        json!({"token": "bridge-token"})
+    );
+    let no_ref = json!({"slot": "token", "vaultKey": "bridge-token"});
+    assert_eq!(set("bind_secret", no_ref).await, refused("invalid_request"));
+
+    let allow = json!({"network": {"allowlist": ["https://a.example.com"]}});
+    let server = json!({"url": "https://a.example.com/v2/mcp", "auth": "oauth2"});
+    let bridge = json!({"remoteMcp": server, "network": {"allowlist": []}});
+    let app = set("set_bridge", bridge).await.unwrap();
+    assert_eq!(app["manifest"]["runtime"]["remoteMcp"], server);
+    assert_eq!(app["manifest"]["network"], allow["network"]);
+    assert_eq!(app["permissions"]["network"], true);
+    assert_eq!(app["secretBindings"], json!({"token": "bridge-token"}));
+    assert_eq!(
+        set("set_bridge", json!({})).await,
+        refused("invalid_request")
+    );
+    let away = json!({"network": {"allowlist": []}});
+    let app = set("set_bridge", away).await.unwrap();
+    assert_eq!(app["permissions"]["network"], false);
+    let on = json!({"permissions": {"network": true}});
+    assert_eq!(set("set_permissions", on).await, refused("invalid_app"));
+
+    let wake = json!({"hookId": "in", "target": {"threadId": "thr_1"}});
+    let app = set("bind_webhook", wake).await.unwrap();
+    assert_eq!(app["webhookBindings"], json!({"in": {"threadId": "thr_1"}}));
+    let nobody = json!({"hookId": "in", "target": null});
+    let app = set("bind_webhook", nobody).await.unwrap();
+    assert_eq!(app["webhookBindings"], json!({}));
+    let tool = |name: &str| json!({"tool": name, "args": {}});
+    assert_eq!(
+        set("call_tool", tool("wipe")).await,
+        refused("app_not_available")
+    );
+    assert_eq!(
+        set("call_tool", tool("send")).await,
+        refused("app_not_connected")
     );
 }

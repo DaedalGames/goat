@@ -9,6 +9,7 @@ use goat2_host_testkit as _;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use futures_util::{SinkExt as _, StreamExt as _};
 use goat2_contracts::RuntimeMode;
 use goat2_contracts::goat_app::GoatAppSource;
 use goat2_host::api::{McpGrant, McpHost as _, SurfaceError, SurfaceResult, WsHost as _};
@@ -46,7 +47,10 @@ impl AppSource for Repository {
         let manifest = json!({
             "schemaVersion": 1, "id": "canvas", "slug": "canvas", "name": "Canvas", "level": 1,
             "runtime": {"entry": "dist/index.html", "wasm": true},
-            "ui": {"slots": ["tab"], "defaultSlot": "tab"},
+            "ui": {
+                "slots": ["tab"], "defaultSlot": "tab",
+                "sidebar": {"mode": "micro_frame", "entry": "dist/panel.html"}
+            },
             "permissions": {"storage": true},
             "mcp": {"namespace": "app.canvas", "tools": [{"name": "read_layers"}]}
         });
@@ -60,6 +64,7 @@ impl AppSource for Repository {
         ];
         let mut files = files.to_vec();
         files.push(("dist/engine.wasm", b"\0asm"));
+        files.push(("dist/panel.html", b"<p>panel</p>"));
         Ok(repository_zip(&source.commit_sha, &files))
     }
 }
@@ -214,19 +219,61 @@ async fn only_the_persons_window_manages_apps() {
     let up = file("..%2f..%2fapps.sqlite").bearer_auth(TOKEN);
     assert_eq!(up.send().await.unwrap().status(), StatusCode::NOT_FOUND);
 
-    // The started server mounts the same routes.
+    // The started server mounts the same routes. A window on this computer hears of a change, one behind a proxy not.
     let dir = tempfile::tempdir().unwrap();
     let running = goat2_host::server::start(fake_config::fake_config(dir.path()))
         .await
         .unwrap();
-    let url = format!("http://127.0.0.1:{}/api/apps/rpc/list", running.ready.port);
-    let list = |token: &str| r.http.post(&url).bearer_auth(token).body("{}").send();
+    let url = format!("http://127.0.0.1:{}/api/apps/rpc", running.ready.port);
+    let list = |token: &str, body: &'static str| {
+        let sent = r.http.post(format!("{url}/list")).bearer_auth(token);
+        sent.body(body).send()
+    };
     assert_eq!(
-        list("wrong").await.unwrap().status(),
+        list("wrong", "{}").await.unwrap().status(),
         StatusCode::UNAUTHORIZED
     );
-    let listed: Value = list(&running.ui_token).await.unwrap().json().await.unwrap();
-    assert_eq!(listed, json!({"apps": []}));
+    for body in ["{}", ""] {
+        let listed = list(&running.ui_token, body).await.unwrap();
+        assert_eq!(listed.json::<Value>().await.unwrap(), json!({"apps": []}));
+    }
+    let window = async |headers: &[(&'static str, &'static str)]| {
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
+        let url = format!("{}?token={}", running.ready.ws_url, running.ui_token);
+        let mut request = url.into_client_request().unwrap();
+        for (name, value) in headers {
+            request.headers_mut().insert(*name, value.parse().unwrap());
+        }
+        tokio_tungstenite::connect_async(request).await.unwrap().0
+    };
+    let mut here = window(&[]).await;
+    let mut elsewhere = window(&[("x-forwarded-for", "100.64.0.2")]).await;
+    let app = tempfile::tempdir().unwrap();
+    let manifest = json!({
+        "schemaVersion": 1, "id": "hook", "slug": "hook", "name": "Hook", "level": 1,
+        "secrets": [{"slot": "key", "target": "webhook_hmac"}],
+        "webhooks": [{"id": "in", "secretSlot": "key"}]
+    });
+    std::fs::write(app.path().join("goat-app.json"), manifest.to_string()).unwrap();
+    let install = r.http.post(format!("{url}/install_local"));
+    let install = install.bearer_auth(&running.ui_token);
+    let installed = install.body(json!({"path": app.path()}).to_string()).send();
+    assert_eq!(installed.await.unwrap().status(), StatusCode::OK);
+    let bad = "{".into();
+    elsewhere
+        .send(tokio_tungstenite::tungstenite::Message::Text(bad))
+        .await
+        .unwrap();
+    for (window, last) in [(&mut here, "goat_apps.changed"), (&mut elsewhere, "error")] {
+        loop {
+            let frame = window.next().await.unwrap().unwrap().into_text().unwrap();
+            let frame: Value = serde_json::from_str(&frame).unwrap();
+            if frame["type"] == last {
+                break;
+            }
+            assert_ne!(frame["type"], "goat_apps.changed");
+        }
+    }
     running.shutdown().await;
 }
 
@@ -267,6 +314,38 @@ async fn an_agent_reaches_a_web_app_through_its_open_frame() {
     assert!(page.contains("<script>start()</script>"));
     assert!(page.contains("dist/engine.wasm&quot;:[&quot;application/wasm&quot;"));
 
+    // The panel in the sidebar, which the window reads as text. No other site can.
+    let open = json!({"appId": "canvas", "shell": shell, "slot": "sidebar"});
+    let panel = r.rpc("open", open).await;
+    assert_eq!(
+        (&panel["slot"], panel.get("bridgeHandle")),
+        (&json!("sidebar"), None)
+    );
+    let nothing = json!({"storage": false, "composerChip": false, "tools": false});
+    assert_eq!(panel["capabilities"], nothing);
+    let url = format!("{}{}", r.base, panel["renderUrl"].as_str().unwrap());
+    for (origin, readable) in [("goat2://app", true), ("https://app.example.com", false)] {
+        let read = r
+            .http
+            .get(&url)
+            .header("origin", origin)
+            .send()
+            .await
+            .unwrap();
+        let named = read.headers().get("access-control-allow-origin").cloned();
+        assert_eq!(
+            named.is_some_and(|named| named == origin),
+            readable,
+            "{origin}"
+        );
+        let text = read.text().await.unwrap();
+        assert_eq!(text.ends_with("<p>panel</p>"), readable, "{text}");
+    }
+    let close = json!({"appId": "canvas", "frameGeneration": panel["frameGeneration"]});
+    r.rpc("close", close).await;
+    let gone = r.http.get(&url).send().await.unwrap();
+    assert_eq!(gone.status(), StatusCode::NOT_FOUND);
+
     let handle = frame["bridgeHandle"].as_str().unwrap();
     let events = async |since: Value| {
         let body = json!({"frameGeneration": frame["frameGeneration"], "since": since});
@@ -296,13 +375,15 @@ async fn an_agent_reaches_a_web_app_through_its_open_frame() {
     let (answer, ()) = tokio::join!(call(), page);
     assert_eq!(answer.unwrap()["result"], json!({"layers": 3}));
 
-    r.rpc("close", json!({"bridgeHandle": handle})).await;
+    let close = json!({"appId": "canvas", "frameGeneration": frame["frameGeneration"]});
+    r.rpc("close", close).await;
     assert_eq!(call().await, Err("app_not_open".into()));
 }
 
-/// The main bot of this host asks as itself: the host knows its thread, whatever the call says.
+/// The main bot of this host asks as itself: the host knows its thread, whatever the call says. It has the rights of its
+/// owner's agents (CTRL-1) until the owner takes them away.
 #[tokio::test]
-async fn a_bot_reaches_no_app_until_a_person_lets_bots_in() {
+async fn the_owners_bot_reaches_an_app_until_the_owner_closes_it() {
     let r = rig().await;
     r.install().await;
     let bot = r.host.bots_snapshot().remove(0).session_thread_id;
@@ -323,10 +404,10 @@ async fn a_bot_reaches_no_app_until_a_person_lets_bots_in() {
             other => panic!("{other:?}"),
         }
     };
-    assert_eq!(as_bot().await, "app_not_available");
-    let open = json!({"appId": "canvas", "permissions": {"bots": true}});
-    r.rpc("set_permissions", open).await;
     assert_eq!(as_bot().await, "app_not_open");
+    let close = json!({"appId": "canvas", "permissions": {"bots": false}});
+    r.rpc("set_permissions", close).await;
+    assert_eq!(as_bot().await, "app_not_available");
 }
 
 /// A client from outside GOAT with full access, through the router: no app, no name, until a person turns
