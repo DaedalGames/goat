@@ -514,7 +514,10 @@ internal object LiveGoatCoreClientItemParser {
         val body = obj.optNonNullString("text").ifBlank {
             obj.optNonNullString("body").ifBlank { obj.optNonNullString("content").ifBlank { obj.optNonNullString("summary") } }
         }
-        if (body.isBlank() && kind != ThreadMessageKind.TOOL && kind != ThreadMessageKind.APPROVAL && kind != ThreadMessageKind.ASK) return null
+        val files = obj.messageAttachments()
+        if (body.isBlank() && !(kind == ThreadMessageKind.USER && files.isNotEmpty()) &&
+            kind != ThreadMessageKind.TOOL && kind != ThreadMessageKind.APPROVAL && kind != ThreadMessageKind.ASK
+        ) return null
         val toolCall = if (kind == ThreadMessageKind.TOOL) {
             val statusStr = obj.optNonNullString("status").ifBlank { "succeeded" }.lowercase()
             ToolCallPayload(
@@ -561,7 +564,7 @@ internal object LiveGoatCoreClientItemParser {
         return ThreadFeedItem(
             id = id, kind = kind, authorLabel = author, body = body, timestampLabel = timestampLabel,
             isStreaming = obj.optBoolean("isStreaming", false), toolCall = toolCall, approval = approval,
-            ask = ask, attachments = obj.messageAttachments(), runId = runId, createdAtEpochMs = tsMs, seq = itemSeq,
+            ask = ask, attachments = files, runId = runId, createdAtEpochMs = tsMs, seq = itemSeq,
             readAtEpochMs = readAt, isInternalDelivery = nonHumanInput,
             deliverySenderLabel = flatSenderThr.takeIf { nonHumanInput && it.isNotEmpty() }?.let(ThreadRemoteReportsParser::shortThreadIdLabel)
                 ?: if (nonHumanInput) flatAttribution?.agentSenderLabel else null,
