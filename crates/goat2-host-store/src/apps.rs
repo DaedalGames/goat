@@ -10,6 +10,7 @@ mod settings;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
 
 use goat2_contracts::goat_app::GoatAppOrigin;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
@@ -54,6 +55,12 @@ const SETTINGS_SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS app_settings (
   app_id TEXT PRIMARY KEY NOT NULL REFERENCES apps(app_id) ON DELETE CASCADE,
   settings TEXT NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS app_deliveries (
+  app_id TEXT NOT NULL REFERENCES apps(app_id) ON DELETE CASCADE,
+  delivery TEXT NOT NULL,
+  until_ms INTEGER NOT NULL,
+  PRIMARY KEY (app_id, delivery)
 ) STRICT;
 ";
 
@@ -323,6 +330,31 @@ impl AppStore {
 
     pub fn read_file(&self, file: &StoredFile) -> Result<Vec<u8>, AppStoreError> {
         self.files.read(file)
+    }
+
+    /// Whether the webhook request `delivery` of an app was taken before and could still be sent again.
+    pub fn took_delivery(&self, app_id: &str, delivery: &str) -> Result<bool, AppStoreError> {
+        let taken = "SELECT EXISTS (SELECT 1 FROM app_deliveries WHERE app_id = ?1 AND delivery = ?2 AND until_ms > ?3)";
+        let of = params![app_id, delivery, self.now()];
+        Ok(self.db().query_row(taken, of, |row| row.get(0))?)
+    }
+
+    /// Remembers that `delivery` was taken for as long as it could be sent again, and forgets the older ones.
+    pub fn keep_delivery(
+        &self,
+        app_id: &str,
+        delivery: &str,
+        repeatable_for: Duration,
+    ) -> Result<(), AppStoreError> {
+        let now = self.now();
+        let until = i64::try_from(repeatable_for.as_millis()).unwrap_or(i64::MAX);
+        let db = self.db();
+        db.execute("DELETE FROM app_deliveries WHERE until_ms <= ?1", [now])?;
+        db.execute(
+            "INSERT OR REPLACE INTO app_deliveries VALUES (?1, ?2, ?3)",
+            params![app_id, delivery, now.saturating_add(until)],
+        )?;
+        Ok(())
     }
 
     fn now(&self) -> i64 {

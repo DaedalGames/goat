@@ -20,6 +20,8 @@ mod bootstrap;
 mod events;
 mod lockdown;
 mod relay;
+#[cfg(test)]
+mod relay_tests;
 pub mod remote;
 mod storage;
 #[cfg(test)]

@@ -5,9 +5,10 @@ use std::ffi::OsStr;
 use std::io::{self, Read as _};
 use std::path::Path;
 
-use goat2_contracts::goat_app::{GoatAppInvalid, GoatAppOrigin};
+use goat2_contracts::goat_app::{GOAT_APP_MANIFEST_FILE, GoatAppInvalid, GoatAppOrigin};
 use goat2_engine_api::verbatim::plain_path;
 use goat2_host_kit::anchored::{EntryKind, HeldFolder};
+use goat2_host_store::apps::AppFile;
 
 use super::collect::{MAX_ENTRIES, Place, Unpacked, collect, invalid};
 
@@ -18,19 +19,45 @@ fn unreadable(error: io::Error) -> GoatAppInvalid {
     invalid(format!("the folder cannot be read: {}", error.kind()))
 }
 
-/// The app in the folder at the absolute `path`, and where that folder really is.
-pub fn read_folder(path: &str) -> Result<(GoatAppOrigin, Unpacked), GoatAppInvalid> {
-    // On Windows a path of another computer would send this person's sign-in there.
-    if !Path::new(path).is_absolute() || crate::files::file_io::is_network_path(Path::new(path)) {
+/// `path` when it is absolute and on this machine. On Windows one of another computer would send this person's sign-in
+/// there.
+fn here(path: &str) -> Result<&Path, GoatAppInvalid> {
+    let path = Path::new(path);
+    if !path.is_absolute() || crate::files::file_io::is_network_path(path) {
         return Err(invalid(
             "path must be the absolute path of a folder on this machine",
         ));
     }
-    let real = std::fs::canonicalize(path).map_err(unreadable)?;
+    Ok(path)
+}
+
+/// The app in the folder at the absolute `path`, and where that folder really is.
+pub fn read_folder(path: &str) -> Result<(GoatAppOrigin, Unpacked), GoatAppInvalid> {
+    let real = std::fs::canonicalize(here(path)?).map_err(unreadable)?;
     let root = HeldFolder::at(&real).map_err(unreadable)?;
     let real = plain_path(&real).to_str().map(str::to_owned);
     let path = real.ok_or_else(|| invalid("the path of the folder is not UTF-8 text"))?;
     Ok((GoatAppOrigin::Folder { path }, collect(&mut Folder(root))?))
+}
+
+/// Writes the code of an app into the folder at the absolute `path`, which this makes. One that is there already stays
+/// as it is.
+pub fn write_folder(
+    path: &str,
+    manifest_text: &str,
+    files: &[AppFile],
+) -> Result<(), GoatAppInvalid> {
+    let unwritten = |e: io::Error| invalid(format!("the folder was not written: {}", e.kind()));
+    let root = here(path)?;
+    std::fs::create_dir(root).map_err(unwritten)?;
+    let manifest = (GOAT_APP_MANIFEST_FILE, manifest_text.as_bytes());
+    let files = files.iter().map(|file| (file.path.as_str(), &*file.bytes));
+    for (path, bytes) in std::iter::once(manifest).chain(files) {
+        let to = root.join(path);
+        std::fs::create_dir_all(to.parent().unwrap_or(root)).map_err(unwritten)?;
+        std::fs::write(to, bytes).map_err(unwritten)?;
+    }
+    Ok(())
 }
 
 struct Folder(HeldFolder);

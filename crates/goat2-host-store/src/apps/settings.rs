@@ -109,7 +109,8 @@ impl AppRecord {
         self.settings.webhooks.get(id)
     }
 
-    pub(super) fn secret_bindings(&self) -> BTreeMap<String, String> {
+    /// The Vault key of every slot that has one.
+    pub fn secret_bindings(&self) -> BTreeMap<String, String> {
         let slots = self.settings.secrets.keys();
         slots
             .filter_map(|slot| Some((slot.clone(), self.vault_key(slot)?.to_owned())))
