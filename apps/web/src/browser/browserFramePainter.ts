@@ -37,7 +37,7 @@ async function decode(image: HTMLImageElement, frame: Picture): Promise<void> {
 
 // React mounts the first decoded image and updates the cursor box on resize. Same-size
 // pictures replace the image and its input mapping together without a React commit.
-function createDisplay(width: number, height: number) {
+function createDisplay(width: number, height: number, streamReady: () => boolean) {
   let image: HTMLImageElement | null = null;
   let control: ReturnType<typeof viewportOf> = null;
   let viewport: ReturnType<typeof viewportOf> = null;
@@ -46,6 +46,7 @@ function createDisplay(width: number, height: number) {
     type: "frame" as const,
     width,
     height,
+    streamReady,
     ready: () => image !== null && container !== null,
     mount(node: HTMLElement | null, alt: string, fallback: Viewport | null) {
       container = node;
@@ -97,6 +98,7 @@ export type PresentedFrame = ReturnType<typeof createDisplay>["display"];
 
 // GOAT 1 serverBrowserStream.ts:513-563. Only the waiting slot can be superseded.
 export function createBrowserFramePainter(publish: (frame: PresentedFrame) => void) {
+  let generation = 0;
   let current: ReturnType<typeof createDisplay> | null = null;
   let decoding: HTMLImageElement | null = null;
   let waiting: Picture | null = null;
@@ -117,7 +119,9 @@ export function createBrowserFramePainter(publish: (frame: PresentedFrame) => vo
         current.show(image, frame);
       } else {
         const previous = current;
-        current = createDisplay(frame.width, frame.height);
+        const started = generation;
+        const streamReady = () => started === generation && current?.display.ready() === true;
+        current = createDisplay(frame.width, frame.height, streamReady);
         current.show(image, frame);
         publish(current.display);
         previous?.clear();
@@ -131,6 +135,7 @@ export function createBrowserFramePainter(publish: (frame: PresentedFrame) => vo
   return {
     paint,
     clear() {
+      generation++;
       waiting = null;
       release(decoding);
       decoding = null;

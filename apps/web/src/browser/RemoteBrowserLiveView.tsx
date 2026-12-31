@@ -190,7 +190,7 @@ export function RemoteBrowserLiveView({ threadRef, tabId, visible, thread, frame
   const displayedAddress = addressDraft ?? storedUrl ?? (label && !openNewTabNext ? label : "");
 
   const dispatchRawLiveInput = (inputEvent: LiveViewInputEvent) => {
-    if (!frame?.ready() || !client || !liveControlTarget || typeof client.liveViewInput !== "function") return;
+    if (!client || !liveControlTarget || typeof client.liveViewInput !== "function") return;
     const effectiveTabId = liveControl?.tabId ?? liveControlTarget.tabId;
     const inputTarget = {
       ...liveControlTarget,
@@ -220,11 +220,12 @@ export function RemoteBrowserLiveView({ threadRef, tabId, visible, thread, frame
   };
 
   const dispatchCoalescedLiveInput = useStableCallback((inputEvent: LiveViewInputEvent) => {
-    if (!inControl) return;
+    if (!inControl || !frame?.ready()) return;
     dispatchRawLiveInput(inputEvent);
   });
 
-  const sendImmediateLiveInput = (inputEvent: LiveViewInputEvent) => {
+  const sendImmediateLiveInput = (inputEvent: LiveViewInputEvent, ready = frame?.ready()) => {
+    if (!ready) return;
     inputCoalescer.flush(dispatchCoalescedLiveInput);
     dispatchRawLiveInput(inputEvent);
   };
@@ -287,9 +288,7 @@ export function RemoteBrowserLiveView({ threadRef, tabId, visible, thread, frame
       return;
     }
     void handleTakeControl().then((acquired) => {
-      if (acquired) {
-        sendImmediateLiveInput(inputEvent);
-      }
+      if (acquired) sendImmediateLiveInput(inputEvent, frame?.streamReady());
     });
   };
 
