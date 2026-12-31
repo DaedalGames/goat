@@ -18,26 +18,38 @@ Base `fdf5020d27`, read from the code.
 - One pull request for Android and one for iOS. Together they are over 500 net lines, most of them texts in nine languages.
 - "Solve in Browser" takes the step over and opens the tab at once. The tab can be seen before the machine has answered. "Done, Resume Agent" waits
   for that answer, because the machine takes no completion of a step that nobody took over.
-- "Done, Resume Agent" gives back control of the browser and completes the same request as the button on the card. The view closes when the machine
-  has accepted it. If it refuses, the view stays open and says why.
+- "Done, Resume Agent" first gives back control of the browser and waits until the machine confirms it, for at most five seconds. The release names no
+  tab, so the machine ends every control of this phone in the thread. That covers a request that a change of the tab gave up, and one whose answer
+  never arrived. Then it completes the same request as the button on the card. The view closes only when the machine has accepted this answer. If the
+  release or the answer fails, the view stays open and says so.
+- The button can be used once the view has shown the tab of the step. A list of tabs that is older than the step can show another tab first.
+- A machine that is connected directly can list a hand-off without its reason and its tab. The phone then reads the request from its thread, as it
+  already does for the approval of a single call.
+- A machine behind a hub is reached through the hub, so the card opens the same route as the live view of a running step.
 - A route carries plain data only, so the card leaves the step in `RemoteBrowserHandoffs` for the view it opens. It is taken once, and only by a view
-  of the same thread. A view that is opened in another way has no such button.
+  of the same thread and tab. A view that is opened in another way has no such button.
 - When the system ends the app in the background, the view comes back without the button. The card in the thread still has its own.
 - The cards of the inbox stay as they are. That is a pull request of its own.
 
 ## Verification Proofs
 
-Linux x86_64, at `d70fdbb369`.
+Linux x86_64, at `2e196f9886`. Later commits change only this file.
 
-- With the Rust library: `testPreviewDebugRustListUnitTest` 712 passed.
-- Without it: `testPreviewDebugUnitTest` 4,582 run, 22 skipped, 0 failed, and `testPreviewDebugComposeUnitTest` 547 passed.
-- Tests: the reason and the tab from the message of the host to the inbox item and to the card, the button on the card, and "Done, Resume Agent" with
-  a refusal that stays and an acceptance that closes.
-- `check-discipline`, `check-ratchets`, `check-native-mobile-ratchets` and `check-surface-parity`: passed.
+- With the Rust library: testPreviewDebugRustListUnitTest 712 passed.
+- Without it: testPreviewDebugUnitTest 4,583 run, 22 skipped, 0 failed, and testPreviewDebugComposeUnitTest 547 passed.
+- Tests: the reason and the tab from the message of the host to the inbox item and to the card, also when the list leaves them out. The route through
+  a hub from the button on the card. A refusal that the browser view shows and the thread does not. A second completion that is not sent. An answer
+  that waits for the release of a request for control that a change of the tab gave up.
+- With the reading of the thread and the wait for the release taken out, exactly the two tests for them failed.
+- check-discipline, check-ratchets, check-native-mobile-ratchets and check-surface-parity: passed.
 
 NOT RUN: a real phone or an emulator with a live host. The captures are rendered headless.
-NOT RUN: a test of the way from the button on the card through the navigation to the view. Its parts are tested one by one.
+NOT RUN: a test with the whole thread page. The card with its route, and the browser view with its button, are tested one by one.
 
 ## Open Gaps
 
-- iOS follows in its own pull request.
+- iOS has its own pull request.
+- A hub that has no stream to the machine any more confirms a release itself. The machine ends the control when it notices the end of the stream, which
+  can take a few seconds. Until then it refuses the agent's action with the advice to look at the page again. A phone that did not accept this answer
+  could never finish a step whose page has closed.
+- When the thread's own page ends while the browser view is open, "Done, Resume Agent" has no effect. The card has its own button.
