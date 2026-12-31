@@ -709,7 +709,7 @@ fn shim_arg_parser_validates_origin_and_windows_parent_flag() {
 fn installer_3os_targets_install_status_doctor_uninstall_roundtrip() {
     let tmp = short_temp_dir();
     let home = tmp.path().join("home");
-    let data = tmp.path().join("data");
+    let xdg = tmp.path().join("xdg");
     let fake_bin = tmp.path().join("goat2-host");
     std::fs::write(&fake_bin, b"#!/bin/sh\n").expect("fake bin");
 
@@ -721,14 +721,15 @@ fn installer_3os_targets_install_status_doctor_uninstall_roundtrip() {
     std::fs::create_dir_all(&arc_dir).expect("arc dir");
     std::fs::create_dir_all(&aside_dir).expect("aside dir");
 
-    let mac_env = InstallEnv {
-        os: TargetOs::MacOs,
+    let env_for = |os: TargetOs| InstallEnv {
+        os,
         home_dir: home.clone(),
-        xdg_config_home: None,
-        local_app_data: None,
-        data_dir: data.clone(),
+        xdg_config_home: Some(xdg.clone()),
+        local_app_data: Some(tmp.path().join("localappdata")),
+        data_dir: tmp.path().join(format!("data_{os:?}")),
         host_binary: fake_bin.clone(),
     };
+    let mac_env = env_for(TargetOs::MacOs);
     assert_eq!(mac_env.browser_targets(BridgeChannel::Stable).len(), 11);
 
     let install_rep = install(
@@ -770,18 +771,10 @@ fn installer_3os_targets_install_status_doctor_uninstall_roundtrip() {
     );
 
     // Linux: 9 browsers + Flatpak/Snap doctor hints.
-    let xdg = tmp.path().join("xdg");
     std::fs::create_dir_all(xdg.join("google-chrome")).expect("linux chrome");
     std::fs::create_dir_all(home.join(".var/app/com.google.Chrome")).expect("flatpak");
     std::fs::create_dir_all(home.join("snap/chromium")).expect("snap");
-    let linux_env = InstallEnv {
-        os: TargetOs::Linux,
-        home_dir: home.clone(),
-        xdg_config_home: Some(xdg),
-        local_app_data: None,
-        data_dir: tmp.path().join("data_linux"),
-        host_binary: fake_bin.clone(),
-    };
+    let linux_env = env_for(TargetOs::Linux);
     assert_eq!(linux_env.browser_targets(BridgeChannel::Stable).len(), 9);
     let linux_doc = doctor(&linux_env, BridgeChannel::Stable);
     assert!(
@@ -798,15 +791,7 @@ fn installer_3os_targets_install_status_doctor_uninstall_roundtrip() {
     );
 
     // Windows: 4 HKCU targets + stable LOCALAPPDATA path.
-    let win_env = InstallEnv {
-        os: TargetOs::Windows,
-        home_dir: home,
-        xdg_config_home: None,
-        local_app_data: Some(tmp.path().join("localappdata")),
-        data_dir: tmp.path().join("data_win"),
-        host_binary: fake_bin,
-    };
-    let win_targets = win_env.browser_targets(BridgeChannel::Stable);
+    let win_targets = env_for(TargetOs::Windows).browser_targets(BridgeChannel::Stable);
     assert_eq!(win_targets.len(), 4);
     assert!(win_targets.iter().all(|t| {
         t.windows_registry_key
