@@ -111,7 +111,7 @@ function ShieldChoices({ scopeKey, shield, disabled, destination, onInsertText }
       </ul>
       {problem !== null ? <p role="alert" data-shield-problem="" className="text-destructive">{problem.message || t(problem.key, { name: problem.name ?? "" })}</p> : null}
       <div className="flex flex-wrap items-center gap-1.5">
-        <Button type="submit" size="xs" disabled={locked || cannotSave} data-shield-action="save" className="max-w-full shrink"><span className="truncate">{busy ? t("composer.secretSavingToVault") : machine ? t("composer.shield.saveOn", { machine: machineName }) : t("composer.shield.save")}</span></Button>
+        <Button type="submit" size="xs" disabled={locked || cannotSave} data-shield-action="save" title={machineName || undefined} className="max-w-full shrink"><span className="truncate">{busy ? t("composer.secretSavingToVault") : machine ? t("composer.shield.saveOn", { machine: machineName }) : t("composer.shield.save")}</span></Button>
         {client !== null && holdThread !== null && holdable ? (
           <Button type="button" size="xs" variant="ghost" disabled={locked} data-shield-action="hold" onClick={() => wait(holdShieldedKeys(scopeKey, shield, onInsertText, client, holdThread))}>{t("composer.shield.hold")}</Button>
         ) : null}

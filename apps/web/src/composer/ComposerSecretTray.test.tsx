@@ -56,12 +56,13 @@ function mount(options: { readonly hold?: () => Answer; readonly create?: (name:
   } as unknown as HostClient;
   const editor = createRef<ComposerEditorHandle>();
   const large: string[] = [];
-  let set: { disabled: (on: boolean) => void; rich: (on: boolean) => void };
+  let set: { disabled: (on: boolean) => void; rich: (on: boolean) => void; destination: (to: SecretDestination) => void };
   function Harness() {
     const [value, setValue] = useState("");
     const [disabled, setDisabled] = useState(false);
     const [rich, setRich] = useState(false);
-    set = { disabled: setDisabled, rich: setRich };
+    const [destination, setDestination] = useState(options.destination);
+    set = { disabled: setDisabled, rich: setRich, destination: setDestination };
     return (
       <V1I18n>
         <HostProvider value={{ client, now: () => new Date(0), desktop: false, build: null }} offline={null}>
@@ -72,7 +73,7 @@ function mount(options: { readonly hold?: () => Answer; readonly create?: (name:
             placeholder="Write a message"
             enableInlineChips
             disabled={disabled}
-            secretDestination={options.destination}
+            secretDestination={destination}
             richTextEnabled={rich}
             onChange={(next) => {
               setValue(next);
@@ -189,7 +190,7 @@ describe("a pasted key", () => {
   it.each([true, false])("goes to the Vault of the machine that runs the thread, or nowhere (supported: %s)", async (remoteSecrets) => {
     const machine = { nodeId: "node_mini", name: "Mac mini" };
     const remote = threadKey(THREAD, machine);
-    const cases: ReadonlyArray<[string, SecretDestination]> = [["thread:" + remote + ":draft", null], ["thread:" + remote + ":msg_1", null], ["thread:new:draft", machine], ["bot:b1:draft", remote]];
+    const cases: ReadonlyArray<[string, SecretDestination]> = [["thread:" + remote + ":draft", null], ["thread:" + remote + ":retry:run_1:msg_1", null], ["side:" + remote + ":msg_1", null], ["thread:new:draft", machine], ["bot:b1:draft", remote]];
     for (const [identity, destination] of cases) {
       const view = mount({ destination, remoteSecrets, identity });
       await view.transfer("paste", KEY);
@@ -203,6 +204,21 @@ describe("a pasted key", () => {
       expect(view.created.map((saved) => (saved.machine as { nodeId: string }).nodeId)).toEqual(remoteSecrets ? ["node_mini"] : []);
       cleanup?.();
     }
+  });
+
+  it("is saved again when the machine of a new thread changes after a part was saved", async () => {
+    let taken = true;
+    const view = mount({ identity: "thread:new:draft", destination: { nodeId: "node_mini", name: "Mac mini" }, remoteSecrets: true, create: (name) => (taken && name === "SECOND" ? { ok: false, error: { reason: "already_exists", message: "" } } : { ok: true }) });
+    await view.transfer("paste", KEY + " " + OTHER_KEY);
+    await choose("save");
+    const names = document.querySelectorAll<HTMLInputElement>("[data-composer-secret-shield] input");
+    names[0]!.value = "FIRST";
+    names[1]!.value = "SECOND";
+    await choose("save");
+    taken = false;
+    act(() => view.set.destination({ nodeId: "node_studio", name: "Mac Studio" }));
+    await choose("save");
+    expect(view.created.map((saved) => [saved.name, (saved.machine as { nodeId: string }).nodeId])).toEqual([["FIRST", "node_mini"], ["SECOND", "node_mini"], ["FIRST", "node_studio"], ["SECOND", "node_studio"]]);
   });
 
   it("stays on this machine for a local thread, also while the next new thread is set to another one", async () => {

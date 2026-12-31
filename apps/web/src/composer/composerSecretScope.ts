@@ -26,7 +26,8 @@ export type SecretDestination = string | MachineRef | null | undefined;
 /** The store key of the thread that gets the message, or null for a new thread. A queued message that is edited has one too. */
 export function threadKeyOfMessage(scopeKey: string, destination: SecretDestination): string | null {
   if (typeof destination === "string") return destination;
-  const edited = /^edit:(?:thread|side):(.+):[^:]*$/.exec(scopeKey);
+  // The key of a remote thread ends with a bracket (threadKey), and the id of the message after it can hold colons.
+  const edited = /^edit:(?:thread|side):(.+\]|[^:]+):/.exec(scopeKey);
   return edited ? (edited[1] ?? null) : threadKeyForSecretScope(scopeKey);
 }
 

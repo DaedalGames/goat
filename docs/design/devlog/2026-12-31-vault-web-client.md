@@ -64,6 +64,7 @@ the key replaced, or paste as it is. An open card for one value adds a fifth, an
 - The language of a pasted code block and the address behind a copied tab chip are not checked.
 - A held reference inside a code block is plain text, so a restored draft drops it.
 - A key saved for a new thread stays on the machine that was chosen then. The chip does not follow a later change of the machine.
+  After a change in the middle of a save, all keys are saved again on the new machine, and the first copies stay where they are.
 - An open cloud session offers Save too, although its agent reads no Vault. The cloud check that refuses references will cover it.
 - An undecided paste is lost when the person opens another thread.
 - A saved entry has no site yet, and the agent's tool for reading saved keys refuses entries without one. The site comes next.
