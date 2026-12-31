@@ -154,7 +154,8 @@ waits for the owner.
   then took the words of the dock and sent them. The dock now pins the chat the screen opens with, as on iOS. Two tests in
   `Beta21BotsWiringTest` drive the real screen, and the one with the other tab failed before the fix.
 - PR 2, review P1 (Android): a page that slides out is still composed and could take the next message of the dock. A screen now only takes
-  the message that waited when it opened. The new test failed before the fix.
+  the message that waited when it opened. The same words sent twice count as two messages, which the first version of the fix missed. The
+  test failed before each of the two fixes.
 - PR 2, review P2 (Android), open: a chat that is already on screen beside the dock, as on a tablet, does not take a new message by itself.
   The words stay in the dock. A chat whose draft key changes during an edit ends the handover too, and the words stay there as well.
 - PR 2, review P2: a new thread whose stored draft is missing leaves the words in the dock and does not ask again while it is open.
