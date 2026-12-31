@@ -37,14 +37,16 @@ Base `fdf5020d27`, read from the code.
 
 ## Verification Proofs
 
-Linux x86_64, at `2e196f9886`. Later commits change only this file.
+Linux x86_64, at `28b8f92469`, which contains `goat2` at `0bcbb62fd1`. The only later commit changes this file.
 
-- With the Rust library: testPreviewDebugRustListUnitTest 712 passed.
-- Without it: testPreviewDebugUnitTest 4,583 run, 22 skipped, 0 failed, and testPreviewDebugComposeUnitTest 547 passed.
+- With the Rust library: testPreviewDebugRustListUnitTest 743 passed.
+- Without it: testPreviewDebugUnitTest 4,551 run, 22 skipped, 0 failed, and testPreviewDebugComposeUnitTest 546 passed.
 - Tests: the reason and the tab from the message of the host to the inbox item and to the card, also when the list leaves them out. The route through
   a hub from the button on the card. A refusal that the browser view shows and the thread does not. A second completion that is not sent. An answer
   that waits for the release of a request for control that a change of the tab gave up.
 - With the reading of the thread and the wait for the release taken out, exactly the two tests for them failed.
+- Rendered sizes at 295, 320, 360 and 540 dp, with and without control and with a long error. A broken picture, then one of another tab, then a valid
+  one. Both tests failed with their fixes taken out.
 - check-discipline, check-ratchets, check-native-mobile-ratchets and check-surface-parity: passed.
 
 NOT RUN: a real phone or an emulator with a live host. The captures are rendered headless.
@@ -56,4 +58,6 @@ NOT RUN: a test with the whole thread page. The card with its route, and the bro
 - A hub that has no stream to the machine any more confirms a release itself. The machine ends the control when it notices the end of the stream, which
   can take a few seconds. Until then it refuses the agent's action with the advice to look at the page again. A phone that did not accept this answer
   could never finish a step whose page has closed.
+- A split screen that also has the keyboard open leaves about 160 dp. Less than a row of the controls can be seen there. With an error of the step the
+  picture can go too, until the keyboard closes. Large font sizes need more room than the limits above.
 - When the thread's own page ends while the browser view is open, "Done, Resume Agent" has no effect. The card has its own button.
