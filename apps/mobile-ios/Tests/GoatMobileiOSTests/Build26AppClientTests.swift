@@ -17,7 +17,7 @@ final class Build26AppClientTests: XCTestCase {
 
     private func hub() async throws -> Fixtures.Hub {
         try await Fixtures().hub([
-            ["type": "host_status", "botTools": true, "botSkillsDenylist": true, "botTurnEconomy": true, "botCacheKeepwarm": true,
+            ["type": "host_status", "botChatTabs": true, "botTools": true, "botSkillsDenylist": true, "botTurnEconomy": true, "botCacheKeepwarm": true,
              "executionMachineDefaults": true],
             ["type": "settings", "settings": ["proactiveBot": ["enabled": true]]],
         ])
@@ -30,10 +30,12 @@ final class Build26AppClientTests: XCTestCase {
         await model.start()
         await GoatBotFullTestHarness.settle(model)
         let chat = try XCTUnwrap(model.chatID)
+        XCTAssertFalse(model.showsChatSwitcher)
         await Fixtures().emit([Fixtures.card(chat, title: "Generated", status: "ready")], hub)
         let snapshot = try await hub.client.loadWorkspaceSnapshot()
         model.syncWorkspaceContext(from: snapshot, includesHomeWork: false)
         XCTAssertEqual(model.chats.first?.title, "Generated")
+        XCTAssertTrue(model.showsChatSwitcher)
         let renamed = await model.renameChatTab(chat, title: " Release review ")
         XCTAssertTrue(renamed, model.banner ?? "")
         XCTAssertEqual(hub.calls("rename_thread").last as NSDictionary?, ["threadId": Fixtures.chat, "title": "Release review"])

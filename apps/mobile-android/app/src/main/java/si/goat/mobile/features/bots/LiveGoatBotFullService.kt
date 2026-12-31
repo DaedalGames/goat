@@ -402,8 +402,9 @@ internal class LiveGoatBotFullService(
         val tabs = RustWave2BotSessionAdapter.projectOpenTabs(profile)
         val titles = ws.tabTitles(tabs, route.effectiveEnvId)
         val openTabs = tabs.map { tab ->
-            val title = titles[tab.threadId]
-            if (title.isNullOrEmpty() || title == profile?.entry?.name) tab else tab.copy(title = title)
+            val title = titles[tab.threadId]?.takeIf { it.isNotBlank() && it != profile?.entry?.name }
+            val fallback = if (tabs.size == 1) profile?.entry?.name else null
+            tab.copy(title = title ?: fallback ?: tab.title)
         }
         val activeTabId = openTabs.firstOrNull { it.threadId == rawTid }?.tabId ?: openTabs.firstOrNull()?.tabId?.takeIf { chatChoice.asked == null }
         val canReopenClosed = canRelay && profile?.chatTabs?.any { !it.closedAt.isNullOrBlank() } == true

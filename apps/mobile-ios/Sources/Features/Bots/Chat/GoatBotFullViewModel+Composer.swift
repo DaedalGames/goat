@@ -436,8 +436,10 @@ extension GoatBotFullViewModel {
 
     public func dismissArtifact() { presentedArtifact = nil }
 
-    /// RN shows the tab strip only with two or more open chats on a supporting host.
-    public var showsChatSwitcher: Bool { bot?.chatTabsSupported == true && chats.count > 1 }
+    public var showsChatSwitcher: Bool {
+        guard let bot, bot.chatTabsSupported, let first = chats.first else { return false }
+        return chats.count > 1 || first.title != bot.name
+    }
 
     public var canOpenNewChat: Bool { bot?.chatTabsSupported == true && bot?.isConnected == true }
 
