@@ -33,8 +33,9 @@ pub(in crate::ws) fn needs_owner_trust(frame: &ClientFrame) -> bool {
     }
 }
 
-/// The commands that show a value, open the Vault or are about a page of this computer stay here. The rest is for the owner's own phone. A
-/// browser that is only signed in to the account has owner trust as well, so PhoneSession::frame_allowed refuses it.
+/// The commands that show a value, open the Vault or are about a page of this computer stay here. The rest is for the
+/// owner's own phone. A browser that is only signed in to the account has owner trust as well, so
+/// PhoneSession::frame_allowed refuses it.
 pub(super) fn vault_policy(frame: &ClientFrame) -> PhoneFramePolicy {
     match frame {
         ClientFrame::VaultTotpCode { .. }

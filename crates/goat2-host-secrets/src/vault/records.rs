@@ -408,6 +408,10 @@ impl VaultCore {
         })?)
     }
 
+    pub(crate) fn login_checks(&self) -> &super::LoginChecks {
+        &self.keys.login_checks
+    }
+
     /// The record's raw value; `None` when there is none. A typed item is refused.
     pub(crate) fn open_record(
         &self,
@@ -775,14 +779,14 @@ impl<'a> Unlocked<'a> {
             })
             .and_then(|()| self.commit_change(rule));
         if result.is_err() {
-            // The new generation already says that the raw value is an item now, so the raw one would never open again.
-            // Everything is on disk and only the counter is behind, as after a crash.
+            // The new generation already says that the raw value is an item now, so the raw one would never open again and
+            // the item stays. The caller still gets the error: until a next try moves the counter, both older files together
+            // would pass.
             let was_raw = previous
                 .as_deref()
                 .is_some_and(|sealed| Format::of(sealed) == Ok(Format::Value));
             if format == Format::Item && was_raw && self.is_marked(&record.name) {
-                tracing::warn!("a secret changed, but the vault's counter could not follow yet");
-                return Ok(());
+                return result;
             }
             if described {
                 undo();

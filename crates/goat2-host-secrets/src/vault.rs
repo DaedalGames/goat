@@ -34,6 +34,7 @@ use items::{
     Identity, VaultItem, fits_site, is_listed_by_name, is_listed_for, is_never_shared,
     is_read_by_name,
 };
+pub(crate) use logins::LoginChecks;
 pub(crate) use person_lock::PersonLock;
 use records::{MigrationState, VaultCore};
 

@@ -252,6 +252,8 @@ fn p0_26_validates_phone_client_frames_against_real_policy_and_envelope_rules() 
         ),
         ("list_vault_audit", "{}"),
         ("lock_vault", "{}"),
+        ("create_vault_item", "{}"),
+        ("change_vault_password", "{}"),
     ] {
         let checked = validate_phone_client_frame(method, frame);
         assert_eq!(checked.required_scopes, ["settings:write"], "{method}");
