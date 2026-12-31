@@ -797,6 +797,11 @@ async fn observe(handle: &TabHandle, request: &Map<String, Value>) -> Value {
             if !fits_value_budget(&observation) {
                 return refused("unavailable");
             }
+            let _ = crate::screen::handoff_lease::READING.try_with(|check| {
+                check
+                    .browser
+                    .set(std::sync::Arc::downgrade(&handle.browser))
+            });
             ok_value(observation, truncated)
         }
         Err(OpError::Expired) => refused("expired"),

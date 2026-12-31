@@ -85,13 +85,28 @@ impl TabPort for RoutingTabPort {
                 .open_in_engine(thread, &thread_key, request, deadline, upload_roots)
                 .await;
         }
-        if matches!(request, ScreenTabRequest::ClaimExternalTab { .. }) {
-            if self.handoffs.claim_blocked(&request) {
+        if let ScreenTabRequest::ClaimExternalTab {
+            engine,
+            tab_id,
+            profile,
+            ..
+        } = &request
+        {
+            if self.handoffs.claim_blocked(
+                engine,
+                tab_id.as_str(),
+                profile.as_ref().map(|p| p.as_str()),
+            ) {
                 return refused(ScreenTabRefusalReason::UserInControl);
             }
-            return self
+            let builtin = *engine == BrowserEngine::Builtin;
+            let sent = self
                 .claim_external_tab(thread, &thread_key, request, deadline)
                 .await;
+            if builtin {
+                self.note_claim(&sent);
+            }
+            return sent;
         }
         if let ScreenTabRequest::ListEngineTabs {
             ref engine,
@@ -127,9 +142,11 @@ impl TabPort for RoutingTabPort {
         if own.is_some_and(|t| self.handoffs.blocks(t)) {
             return refused(ScreenTabRefusalReason::Unknown("bot_challenge".into()));
         }
-        let selected = match &request {
-            ScreenTabRequest::SelectTab { tab_id, .. } => tab_id.as_ref(),
-            _ => own.map(|t| &t.tab_id),
+        let (selected, mentioned) = match &request {
+            ScreenTabRequest::SelectTab {
+                tab_id, mention_id, ..
+            } => (tab_id.as_ref(), mention_id.is_some()),
+            _ => (own.map(|t| &t.tab_id), false),
         };
         let key = selected.map(|id| (thread_key.as_str().to_owned(), id.as_str().to_owned()));
         let own_tab = key.as_ref();
@@ -176,9 +193,14 @@ impl TabPort for RoutingTabPort {
                 choice.backend = self.builtin.backend_of(thread, Some(tab_id));
                 self.lock().record_thread(thread_key.as_str(), choice);
             }
-            self.builtin
+            let sent = self
+                .builtin
                 .send_with_upload_roots(thread, request, deadline, upload_roots)
-                .await
+                .await;
+            if mentioned {
+                self.note_claim(&sent);
+            }
+            sent
         };
         let closed = is_close && is_ok(&sent)
             || matches!(

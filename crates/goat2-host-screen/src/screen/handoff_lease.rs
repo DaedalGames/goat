@@ -1,15 +1,20 @@
 //! The router owns the live holds. A durable card alone never grants access after a restart.
-use super::engines::RoutingTabPort;
+use super::engines::{
+    RoutingTabPort,
+    chrome_authorizer::{ChromeAction, ChromeInputProvenance},
+};
 use super::live_frames::BrowserLiveFramesHub;
 use super::relay::{TabPort, TabRelay, TabSend};
+use crate::chrome_bridge::event_bus::ReconciledEvents;
+use crate::direct_cdp::{browser::Browser, tab::TabLifecycleState};
 use crate::util::new_id;
 use goat2_contracts::screen_relay::{ScreenTabOutcome, ScreenTabRef, ScreenTabRefusalReason};
 use goat2_contracts::{
     BrowserEngine, BrowserTabOwner, EngineBackend, HandoffLocation, HandoffNeed, HandoffTarget,
-    HandoffTargetId, HandoffTargetKnown, HandoffTitle, RequestHandoff, RequestId, RequestKind,
-    RequestOpened, RequestOrigin, ThreadId,
+    HandoffTargetId, HandoffTargetKnown, HandoffTitle, InputSource, RequestHandoff, RequestId,
+    RequestKind, RequestOpened, RequestOrigin, ThreadId,
 };
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use tokio::sync::oneshot;
 use tokio::time::{Duration, Instant};
 
@@ -32,18 +37,19 @@ pub(crate) type Route = (u64, BrowserEngine, Option<EngineBackend>, Option<Strin
 struct Lease {
     thread: ThreadId,
     tab: ScreenTabRef,
-    route: Option<Route>,
-    generation: u64,
+    route: Route,
     id: RequestId,
     expires: chrono::DateTime<chrono::Utc>,
 }
 
 struct Entry {
     lease: Lease,
-    check: Option<String>,
+    owner: bool,
+    check: Weak<Check>,
     verified: bool,
     opened: Option<oneshot::Sender<()>>,
     refused: bool,
+    events: Option<ReconciledEvents>,
 }
 
 #[derive(Default)]
@@ -62,87 +68,79 @@ pub async fn scope<F: Future>(
 
 pub(crate) fn hold(tab: &ScreenTabRef, challenge: bool) -> bool {
     CELL.try_with(|(router, thread)| {
-        let route = router.handoff_route(thread, tab);
-        router.handoffs.reserve(thread, tab, route, challenge)
+        let Some(route) = router.handoff_route(thread, tab) else {
+            return false;
+        };
+        let events = route.3.as_deref().and_then(|p| {
+            router
+                .chrome_bridge_broker()
+                .map(|b| b.subscribe_reconciled(p))
+        });
+        let owner = challenge
+            && router
+                .chrome_context(thread, None, ChromeAction::UseClaimedTab)
+                .is_some_and(|ctx| {
+                    ctx.provenance == ChromeInputProvenance::Owner
+                        && super::claim_run::current().as_deref() == Some(ctx.run_id.as_str())
+                });
+        let mut entries = router.handoffs.entries();
+        if let Some(i) = entries
+            .iter()
+            .position(|e| e.lease.thread == *thread && e.lease.tab.tab_id == tab.tab_id)
+        {
+            let e = &mut entries[i];
+            if e.lease.tab == *tab && e.lease.route == route {
+                e.refused = true;
+                return true;
+            }
+            entries.swap_remove(i);
+        } else if !challenge {
+            return false;
+        }
+        entries.push(Entry {
+            lease: Lease {
+                thread: thread.clone(),
+                tab: tab.clone(),
+                route,
+                id: RequestId::new(new_id("captcha")),
+                expires: chrono::Utc::now() + chrono::Duration::minutes(30),
+            },
+            owner,
+            check: Weak::new(),
+            verified: false,
+            opened: None,
+            refused: true,
+            events,
+        });
+        true
     })
     .unwrap_or(false)
 }
 
 impl Handoffs {
     fn entries(&self) -> MutexGuard<'_, Vec<Entry>> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    fn reserve(
-        &self,
-        thread: &ThreadId,
-        tab: &ScreenTabRef,
-        route: Option<Route>,
-        challenge: bool,
-    ) -> bool {
-        let mut entries = self.entries();
+        let mut entries = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let now = chrono::Utc::now();
-        let prior = entries
-            .iter()
-            .position(|e| e.lease.thread == *thread && e.lease.tab.tab_id == tab.tab_id);
-        if let Some(i) = prior {
-            let e = &mut entries[i];
-            if e.lease.expires <= now && !challenge {
-                entries.swap_remove(i);
-                return false;
-            }
-            if e.lease.tab == *tab && e.lease.route == route && e.lease.expires > now {
-                e.refused = true;
-                return true;
-            }
-        } else if !challenge {
-            return false;
-        }
-        let generation = prior.map_or(1, |i| entries.swap_remove(i).lease.generation + 1);
-        entries.push(Entry {
-            lease: Lease {
-                thread: thread.clone(),
-                tab: tab.clone(),
-                route,
-                generation,
-                id: RequestId::new(new_id("captcha")),
-                expires: now + chrono::Duration::minutes(30),
-            },
-            check: None,
-            verified: false,
-            opened: None,
-            refused: true,
-        });
-        true
+        entries.retain(|e| e.lease.expires > now);
+        entries
     }
 
     // The extension can detach its idle debugger. A claim of the same physical tab must still wait.
     pub(crate) fn claim_blocked(
         &self,
-        request: &goat2_contracts::screen_relay::ScreenTabRequest,
+        engine: &BrowserEngine,
+        id: &str,
+        wanted: Option<&str>,
     ) -> bool {
         use super::engines::chrome::parse_external_tab_id as number;
-        use goat2_contracts::screen_relay::ScreenTabRequest::ClaimExternalTab;
-        let ClaimExternalTab {
-            engine,
-            tab_id,
-            profile,
-            ..
-        } = request
-        else {
-            return false;
-        };
-        let wanted = profile.as_ref().map(|p| p.as_str());
         self.entries().iter().any(|e| {
-            let Some((_, bound, _, held)) = &e.lease.route else {
-                return false;
-            };
-            let tab = &e.lease.tab.tab_id;
+            let (_, bound, _, held) = &e.lease.route;
+            let tab = e.lease.tab.tab_id.as_str();
             engine == bound
-                && (tab == tab_id
+                && (tab == id
                     || (*engine == BrowserEngine::Chrome
-                        && number(tab_id.as_str()).is_some()
-                        && number(tab.as_str()) == number(tab_id.as_str())
+                        && number(id).is_some()
+                        && number(tab) == number(id)
                         && held.as_deref() == wanted))
         })
     }
@@ -190,6 +188,7 @@ impl Handoffs {
                     request,
                     lease: lease.clone(),
                     watch,
+                    events: e.events.take(),
                 });
             }
             true
@@ -201,25 +200,25 @@ impl Handoffs {
 pub struct Card {
     pub request: RequestOpened,
     lease: Lease,
+    events: Option<ReconciledEvents>,
     pub watch: Option<oneshot::Receiver<()>>,
 }
 
 impl Card {
     /// A replacement, a close in a cell or a close in the person's browser ends the same card.
-    pub async fn ended(self, router: &RoutingTabPort, relay: &TabRelay) -> bool {
+    pub async fn ended(self, relay: &TabRelay) -> bool {
         let Some(mut end) = self.watch else {
             return false;
         };
         let lease = self.lease;
         let tab = &lease.tab;
-        if let Some((_, BrowserEngine::Chrome, _, Some(profile))) = &lease.route
-            && let Some(broker) = router.chrome_bridge_broker()
+        if let (_, BrowserEngine::Chrome, _, Some(profile)) = &lease.route
+            && let Some(mut events) = self.events
             && let Some(id) = super::engines::chrome::parse_external_tab_id(tab.tab_id.as_str())
         {
             use crate::chrome_bridge::broker::ChromeBridgeEvent::TabRemoved;
             use crate::chrome_bridge::event_bus::BridgeDelivery;
             let removed = |event: &_| matches!(event, TabRemoved { profile_key, tab_id } if profile_key == profile && *tab_id == id);
-            let mut events = broker.subscribe_reconciled(profile);
             loop {
                 tokio::select! {
                     result = &mut end => return result.is_err(),
@@ -231,18 +230,14 @@ impl Card {
                 }
             }
         }
-        let mut changes = relay.subscribe_owners();
         loop {
+            let (owners, mut changes) = relay.watch_owners(&lease.thread);
+            if !owners.iter().any(|o| o.tab_ref == *tab) {
+                return true;
+            }
             tokio::select! {
                 result = &mut end => return result.is_err(),
-                changed = changes.recv() => match changed {
-                    Ok(o) if o.tab_ref != *tab || !o.closed => continue,
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                        let list = relay.watch_list(&lease.thread);
-                        if list.complete && !list.owners.iter().any(|o| o.tab_ref == *tab) { return true; }
-                    }
-                    _ => return true,
-                }
+                _ = changes.recv() => continue,
             }
         }
     }
@@ -252,9 +247,6 @@ impl Lease {
     fn request(&self) -> Result<RequestOpened, &'static str> {
         let tab_id = HandoffTargetId::parse(self.tab.tab_id.as_str())?;
         Ok(RequestOpened {
-            request_id: self.id.clone(),
-            kind: RequestKind::Handoff,
-            summary: TITLE.into(),
             origin: Some(RequestOrigin::Agent),
             expires_at: Some(self.expires.to_rfc3339()),
             handoff: Some(RequestHandoff {
@@ -263,36 +255,39 @@ impl Lease {
                 location: HandoffLocation::parse("The agent's browser tab")?,
                 need: Some(HandoffNeed::Captcha),
             }),
-            response_mode: None,
-            restart_questions: None,
-            resumed_after_restart: None,
-            opened_at: None,
-            computer_use_app: None,
-            run_id: None,
-            item_id: None,
-            context: None,
-            options: None,
-            recommended: None,
-            item: None,
-            secret: None,
-            code_cell_approval: None,
+            ..RequestOpened::new(self.id.clone(), None, RequestKind::Handoff, TITLE.into())
         })
     }
 
     fn current(
         &self,
+        check: Option<&Check>,
         router: &RoutingTabPort,
         relay: &TabRelay,
         frames: &BrowserLiveFramesHub,
     ) -> Result<(), &'static str> {
-        let Some(route) = &self.route else {
-            return Err("The browser route is unknown.");
-        };
+        let route = &self.route;
         if router.handoff_route(&self.thread, &self.tab).as_ref() != Some(route) {
             return Err("The browser route changed.");
         }
         if frames.is_human_takeover(&self.thread, self.tab.tab_id.as_str()) {
             return Err(CONTROL);
+        }
+        if route.1 == BrowserEngine::Chrome
+            && let Some(check) = check
+        {
+            use TabLifecycleState::{Attached, DetachedIdle};
+            let browser = check.browser.get().and_then(Weak::upgrade).ok_or(GONE)?;
+            if !browser
+                .with_tab(self.tab.tab_id.as_str(), |t| {
+                    !t.live.active
+                        && matches!(t.lifecycle_state, Attached | DetachedIdle)
+                        && t.tab_ref() == serde_json::json!(self.tab)
+                })
+                .ok_or(GONE)?
+            {
+                return Err(CONTROL);
+            }
         }
         if route.1 == BrowserEngine::Builtin {
             let (owners, _) = relay.watch_owners(&self.thread);
@@ -308,71 +303,56 @@ impl Lease {
     }
 }
 
-pub struct Check<'a> {
-    entries: &'a Handoffs,
-    lease: Lease,
+// Only the command keeps a strong reference. Cancelling it frees the next read.
+pub struct Check {
     proof: String,
+    pub(crate) browser: OnceLock<Weak<Browser>>,
 }
+tokio::task_local! { pub(crate) static READING: Arc<Check>; }
 
-impl Drop for Check<'_> {
-    fn drop(&mut self) {
-        if let Some(e) = self
-            .entries
-            .entries()
-            .iter_mut()
-            .find(|e| e.check.as_ref() == Some(&self.proof))
-        {
-            e.check = None;
-            e.verified = false;
-        }
-    }
-}
-
-impl Check<'_> {
+impl Check {
     pub fn proof(&self) -> String {
         self.proof.clone()
     }
 }
 
 impl RoutingTabPort {
-    pub async fn verify_accept<'a>(
-        &'a self,
+    pub async fn verify_accept(
+        &self,
         thread: &ThreadId,
         request: &RequestOpened,
         person: bool,
         relay: &TabRelay,
         frames: &BrowserLiveFramesHub,
-    ) -> Result<Check<'a>, &'static str> {
+    ) -> Result<Arc<Check>, &'static str> {
         if !person {
             return Err("Only the local app or a paired phone can accept a CAPTCHA handoff.");
         }
-        let check = {
+        let check = Arc::new(Check {
+            proof: new_id("done"),
+            browser: OnceLock::new(),
+        });
+        let lease = {
             let mut entries = self.handoffs.entries();
             let e = entries
                 .iter_mut()
                 .find(|e| {
                     &e.lease.thread == thread
                         && e.lease.id == request.request_id
-                        && e.lease.expires > chrono::Utc::now()
                         && e.opened.is_some()
                 })
                 .ok_or(GONE)?;
-            if e.check.is_some() {
+            if e.check.upgrade().is_some() {
                 return Err("This handoff is already being checked.");
             }
-            let proof = new_id("done");
-            e.check = Some(proof.clone());
-            Check {
-                entries: &self.handoffs,
-                proof,
-                lease: e.lease.clone(),
-            }
+            e.check = Arc::downgrade(&check);
+            e.verified = false;
+            e.lease.clone()
         };
-        let lease = &check.lease;
-        lease.current(self, relay, frames)?;
+        lease.current(None, self, relay, frames)?;
         let until = Instant::now() + Duration::from_secs(5);
-        let read = self.read_handoff(thread, &lease.tab, lease.route.as_ref(), until);
-        match tokio::time::timeout_at(until, read).await {
+        let read = self.read_handoff(thread, &lease.tab, &lease.route, until);
+        match tokio::time::timeout_at(until, READING.scope(check.clone(), read)).await {
             Ok(TabSend::Answered(ScreenTabOutcome::Ok {
                 tab_ref,
                 value: Some(value),
@@ -405,9 +385,9 @@ impl RoutingTabPort {
         let mut entries = self.handoffs.entries();
         let e = entries
             .iter_mut()
-            .find(|e| e.lease.id == lease.id && e.lease.generation == lease.generation)
+            .find(|e| e.lease.id == lease.id)
             .ok_or(GONE)?;
-        e.lease.current(self, relay, frames)?;
+        e.lease.current(Some(&check), self, relay, frames)?;
         e.verified = true;
         Ok(check)
     }
@@ -419,21 +399,72 @@ impl RoutingTabPort {
         proof: Option<&str>,
         relay: &TabRelay,
         frames: &BrowserLiveFramesHub,
-    ) -> Result<(), &'static str> {
+    ) -> Result<InputSource, &'static str> {
         let proof = proof.ok_or("Choose Done in the local app or on a paired phone.")?;
         let mut entries = self.handoffs.entries();
         let e = entries
             .iter_mut()
-            .find(|e| {
-                e.verified
-                    && e.check.as_deref() == Some(proof)
-                    && e.lease.thread == *thread
-                    && e.lease.id == request.request_id
-                    && e.lease.expires > chrono::Utc::now()
-            })
+            .find(|e| e.verified && e.lease.thread == *thread && e.lease.id == request.request_id)
             .ok_or(GONE)?;
-        e.lease.current(self, relay, frames)?;
+        let check = e.check.upgrade().filter(|c| c.proof == proof).ok_or(GONE)?;
+        e.lease.current(Some(&check), self, relay, frames)?;
         e.verified = false;
-        Ok(())
+        Ok(if e.owner {
+            InputSource::User
+        } else {
+            InputSource::System
+        })
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn captcha_claim_expires_and_a_closed_tab_ends_the_card_before_the_watcher_runs() {
+    use super::relay::fake::tab;
+    let relay = Arc::new(TabRelay::with_credential(super::relay::new_credential()));
+    relay.set_environment("env".into());
+    let thread = ThreadId::new("t");
+    let tab = tab("env:t", "tab", 1);
+    let borrowed = super::relay::fake::tab("env:t", "borrowed", 1);
+    let reply = borrowed.clone();
+    let _desk = super::relay::fake::FakeDesktop::attach(&relay, move |_| {
+        Some(serde_json::from_value(serde_json::json!({"kind":"ok","tabRef":reply})).unwrap())
+    });
+    let builtin = Arc::new(super::headless_browser::FallbackTabPort::new(
+        relay.clone(),
+        None,
+    ));
+    let port = Arc::new(RoutingTabPort::new(
+        builtin,
+        vec![],
+        super::engines::EngineSelection::Default,
+        "test",
+    ));
+    let borrow = serde_json::from_value(
+        serde_json::json!({"op":"claim_external_tab","engine":"builtin","tabId":"borrowed"}),
+    )
+    .unwrap();
+    let sent = super::claim_run::scope(
+        "run",
+        port.send(&thread, borrow, Instant::now() + Duration::from_secs(5)),
+    )
+    .await;
+    assert!(matches!(
+        sent,
+        TabSend::Answered(ScreenTabOutcome::Ok { .. })
+    ));
+    assert!(!scope(&port, &thread, async { hold(&borrowed, true) }).await);
+    assert!(port.handoffs.pending(&thread).is_empty());
+    relay.headless_opened(&tab);
+    assert!(scope(&port, &thread, async { hold(&tab, true) }).await);
+    let card = port.handoffs.pending(&thread).pop().unwrap();
+    relay.tab_closed(&tab, true);
+    let ended = futures_util::FutureExt::now_or_never(card.ended(&relay));
+    let blocked = || {
+        port.handoffs
+            .claim_blocked(&BrowserEngine::Builtin, "tab", None)
+    };
+    assert!(blocked());
+    port.handoffs.entries()[0].lease.expires = chrono::Utc::now();
+    assert_eq!((ended, blocked()), (Some(true), false));
 }

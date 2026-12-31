@@ -550,7 +550,9 @@ async fn all_remaining_wired_tab_ops_reach_desktop_with_expected_shapes() {
 
 #[tokio::test]
 async fn validation_oversized_image_forged_and_cross_thread_refs_return_nothing_sent() {
-    let (s, desktop) = tab_session(|req| match req {
+    let relay = relay();
+    let s = supervisor(&relay, None);
+    let desktop = FakeDesktop::attach(&relay, |req| match req {
         // Return a tab belonging to a DIFFERENT thread on SelectTab!
         ScreenTabRequest::SelectTab { .. } => Some(ScreenTabOutcome::Ok {
             tab_ref: Some(tab("env:other-thread", "tab-evil", 1)),
@@ -922,7 +924,9 @@ fn large_page(elements: Value) -> Value {
 
 #[tokio::test]
 async fn observe_request_caps_limits_from_return_bytes_and_respects_smaller_caller_limits() {
-    let (s, desktop) = tab_session(desktop);
+    let relay = relay();
+    let desktop = FakeDesktop::attach(&relay, desktop);
+    let s = supervisor(&relay, None);
 
     // 1. Default 64 KiB cell return limit forwards a safe totalChars cap <= 24_000 and < return_bytes.
     let code = "const t = await screen.openTab({url:'http://localhost:3000'}); \
@@ -932,16 +936,7 @@ async fn observe_request_caps_limits_from_return_bytes_and_respects_smaller_call
     assert_eq!(r_default.frame["value"], json!(true), "{}", r_default.frame);
 
     // 2. Lowered returnBytes scales the forwarded totalChars cap down proportionally.
-    let r_lower = cell_with_limits(
-        &s,
-        "turn-cap",
-        "c2",
-        "const t = await screen.openTab({url:'http://localhost:3000'}); \
-            await t.observe(); \
-            return true",
-        json!({"returnBytes": 12_000}),
-    )
-    .await;
+    let r_lower = cell_with_limits(&s, "turn-cap", "c2", code, json!({"returnBytes":12_000})).await;
     assert_eq!(r_lower.frame["value"], json!(true), "{}", r_lower.frame);
 
     // 3. Direct calls with explicit caller limits: smaller limits are preserved, larger ones clamped.
@@ -5838,18 +5833,19 @@ async fn captcha_done_requires_the_same_unheld_tab_and_one_clear_read() {
         )
     };
     assert!(owner(&tab));
-    let reserve = || {
+    let reserve = async |tab: &goat2_contracts::screen_relay::ScreenTabRef| {
         scope(&port, &thread, async {
-            assert!(hold(&tab, true));
-            assert!(hold(&tab, false));
+            assert!(hold(tab, true));
+            assert!(hold(tab, false));
             let mut cards = port.handoffs.pending(&thread);
             assert_eq!(cards.len(), 1);
-            let card = cards.pop().unwrap();
-            card.request
+            cards.pop().unwrap()
         })
+        .await
     };
-    let request = reserve().await;
-    assert_eq!(reserve().await.request_id, request.request_id);
+    let card = reserve(&tab).await;
+    let request = card.request.clone();
+    assert_eq!(reserve(&tab).await.request.request_id, request.request_id);
     let done = |person| port.verify_accept(&thread, &request, person, &relay, &frames);
     let check = |proof: Option<&str>| port.checked(&thread, &request, proof, &relay, &frames);
     assert!(check(Some("local_person")).is_err());
@@ -5864,12 +5860,8 @@ async fn captcha_done_requires_the_same_unheld_tab_and_one_clear_read() {
     assert!(done(true).await.is_err());
     frames.set_human_takeover(&thread, None, false);
     assert!(desk.requests().is_empty());
-    answer
-        .lock()
-        .unwrap()
-        .as_object_mut()
-        .unwrap()
-        .remove("challenge");
+    let page = || answer.lock().unwrap();
+    page().as_object_mut().unwrap().remove("challenge");
     assert!(done(true).await.is_err());
     answer.lock().unwrap()["challenge"] = json!({"vendor":"recaptcha"});
     assert!(done(true).await.is_err());
@@ -5895,12 +5887,12 @@ async fn captcha_done_requires_the_same_unheld_tab_and_one_clear_read() {
     let mut newer = tab.clone();
     newer.generation += 1;
     assert!(owner(&newer));
+    assert_eq!(
+        futures_util::FutureExt::now_or_never(card.ended(&relay)),
+        Some(true)
+    );
     assert!(check(Some(&pass.proof())).is_err());
-    scope(&port, &thread, async {
-        assert!(hold(&newer, true));
-    })
-    .await;
-    let replacement = port.handoffs.pending(&thread).pop().unwrap();
+    let replacement = reserve(&newer).await;
     assert_ne!(request.request_id, replacement.request.request_id);
     drop(pass);
     assert!(done(true).await.is_err());
@@ -5920,29 +5912,13 @@ async fn captcha_done_requires_the_same_unheld_tab_and_one_clear_read() {
     assert!(futures_util::poll!(&mut reading).is_pending());
     port.handoffs
         .resolved(&thread, &replacement.request.request_id);
-    scope(&port, &thread, async {
-        assert!(hold(&newer, true));
-    })
-    .await;
+    let before = reserve(&newer).await.request;
     assert!(reading.await.is_err());
-    let before = port.handoffs.pending(&thread).pop().unwrap().request;
     let open = serde_json::from_value(json!({"op":"open","url":"https://example.org/"})).unwrap();
     let _ = port.send(&thread, open, direct_ctx(4096).deadline).await;
     let result = port
         .verify_accept(&thread, &before, true, &relay, &frames)
         .await;
     assert_eq!(result.err(), Some("The browser route changed."));
-    scope(&port, &thread, async {
-        assert!(hold(&newer, true));
-    })
-    .await;
-    assert_ne!(
-        port.handoffs
-            .pending(&thread)
-            .pop()
-            .unwrap()
-            .request
-            .request_id,
-        before.request_id
-    );
+    assert_ne!(reserve(&newer).await.request.request_id, before.request_id);
 }

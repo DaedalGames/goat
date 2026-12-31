@@ -38,10 +38,7 @@ impl McpSurface {
             self.track(&tokio::spawn(async move {
                 let request_id = card.request.request_id.clone();
                 let state = host.screen_state();
-                if card
-                    .ended(state.engine_router(), state.screen_relay())
-                    .await
-                {
+                if card.ended(state.screen_relay()).await {
                     let resolution = crate::core::actor::Resolution {
                         request_id,
                         outcome: RequestOutcome::Cancel,
@@ -315,28 +312,18 @@ impl McpSurface {
                 )
                 .unwrap_or_else(chrono::Utc::now)
                 .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+                // Thread-level so a racing agent request cannot mark the engine as reached.
                 let opened = RequestOpened {
-                    response_mode: None,
-                    restart_questions: None,
-                    resumed_after_restart: None,
-                    computer_use_app: None,
-                    opened_at: None,
-                    request_id: request_id.clone(),
-                    // Agent-initiated request: thread-level (`runId` null), like `request.ask`, so
-                    // it does not mark `active_run_reached_engine` on a racing MCP call.
-                    run_id: None,
-                    item_id: None,
-                    kind: RequestKind::Secret,
-                    summary: summary.clone(),
                     context: Some(context),
-                    options: None,
-                    recommended: None,
-                    item: None,
                     origin: Some(RequestOrigin::Agent),
                     expires_at: Some(expires_at),
                     secret: Some(expected_secret),
-                    handoff: None,
-                    code_cell_approval: None,
+                    ..RequestOpened::new(
+                        request_id.clone(),
+                        None,
+                        RequestKind::Secret,
+                        summary.clone(),
+                    )
                 };
                 if let Err(e) = self.append(
                     &caller.thread_id,

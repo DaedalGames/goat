@@ -92,6 +92,7 @@ pub trait ExternalTabEngine: Send + Sync {
 /// Routes agent tabs across Aside, Chrome, Ego and GOAT browser (PRD part3/engines.md & part6).
 pub struct RoutingTabPort {
     pub handoffs: Handoffs,
+    borrowed: Mutex<std::collections::HashMap<ScreenTabRef, String>>,
     builtin: Arc<dyn TabPort>,
     externals: Vec<Arc<dyn ExternalTabEngine>>,
     selection: EngineSelection,
@@ -122,6 +123,7 @@ impl RoutingTabPort {
     ) -> Self {
         Self {
             handoffs: Handoffs::default(),
+            borrowed: Mutex::default(),
             builtin,
             externals,
             selection,
@@ -130,6 +132,19 @@ impl RoutingTabPort {
             policy_source: OnceLock::new(),
             sent_policy: tokio::sync::Mutex::new(None),
             chrome_authorizer: Mutex::new(None),
+        }
+    }
+
+    fn note_claim(&self, sent: &TabSend) {
+        if let TabSend::Answered(ScreenTabOutcome::Ok {
+            tab_ref: Some(tab), ..
+        }) = sent
+            && let Some(run) = crate::screen::claim_run::current()
+        {
+            self.borrowed
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(tab.clone(), run);
         }
     }
 
@@ -150,12 +165,20 @@ impl RoutingTabPort {
         {
             let engine = self.external(&r.engine)?;
             let profile = engine.tab_profile(id);
-            if r.engine == BrowserEngine::Chrome && r.chrome_auth?.profile != profile {
+            if r.engine != BrowserEngine::Chrome
+                || profile.is_none()
+                || r.chrome_auth?.profile != profile
+            {
                 return None;
             }
             return Some((seq, r.engine, None, profile));
         }
         let backend = self.builtin.backend_of(thread, Some(id))?;
+        if backend == goat2_contracts::EngineBackend::Desktop
+            && self.borrowed.lock().ok()?.contains_key(tab)
+        {
+            return None;
+        }
         Some((seq, BrowserEngine::Builtin, Some(backend), None))
     }
 
@@ -164,7 +187,7 @@ impl RoutingTabPort {
         &self,
         thread: &ThreadId,
         tab: &ScreenTabRef,
-        expected: Option<&Route>,
+        expected: &Route,
         until: Instant,
     ) -> TabSend {
         self.apply_external_browser_policy().await;
@@ -177,10 +200,8 @@ impl RoutingTabPort {
             query: None,
             compact: Some(false),
         };
-        let Some((_, engine, _, _)) = expected else {
-            return TabSend::Unavailable;
-        };
-        if self.handoff_route(thread, tab).as_ref() != expected {
+        let engine = &expected.1;
+        if self.handoff_route(thread, tab).as_ref() != Some(expected) {
             return TabSend::Unavailable;
         }
         if *engine == BrowserEngine::Builtin {
@@ -198,7 +219,7 @@ impl RoutingTabPort {
         }
     }
 
-    fn chrome_context(
+    pub(crate) fn chrome_context(
         &self,
         thread: &ThreadId,
         profile: Option<&str>,
@@ -366,6 +387,10 @@ impl RoutingTabPort {
     /// idle debugger detach). Without a Tokio runtime only the first part happens.
     pub fn run_finished_bg(self: &Arc<Self>, thread: &ThreadId, run_id: &str) {
         let claimed = self.builtin.finish_run(thread, run_id);
+        self.borrowed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|_, run| run != run_id);
         if let Ok(rt) = tokio::runtime::Handle::try_current() {
             let router = self.clone();
             let tid = thread.clone();
