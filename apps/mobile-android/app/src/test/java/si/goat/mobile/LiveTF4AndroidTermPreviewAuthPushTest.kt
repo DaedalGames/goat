@@ -342,34 +342,12 @@ class LiveTF4AndroidTermPreviewAuthPushTest {
             val assignedSubId = "sub-${bridge.sentSubscriptions.indexOf(sub) + 1}"
             val jpegBytes = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0x01, 0x02)
             val jpegB64 = Base64.getEncoder().encodeToString(jpegBytes)
-            bridge.emitInboundFrame(
-                "env-1",
-                "sock-1",
-                JSONObject()
-                    .put("type", "preview_frame")
-                    .put("subId", assignedSubId)
-                    .put("threadId", "t-1")
-                    .put(
-                        "event",
-                        JSONObject()
-                            .put("type", "frame")
-                            .put("seq", 7)
-                            .put("width", 320)
-                            .put("height", 240)
-                            .put("viewportWidth", 1280)
-                            .put("viewportHeight", 960)
-                            .put("mime", "image/jpeg")
-                            .put("data", jpegB64)
-                            .put(
-                                "cursor",
-                                JSONObject()
-                                    .put("windowId", 1)
-                                    .put("point", JSONObject().put("fx", 0.5).put("fy", 0.25))
-                                    .put("phase", "acting"),
-                            ),
-                    )
-                    .toString(),
-            )
+            fun preview(socket: String, subId: String, event: JSONObject) =
+                bridge.emitInboundFrame("env-1", socket, JSONObject().put("type", "preview_frame").put("subId", subId).put("threadId", "t-1").put("event", event).toString())
+            fun picture(seq: Int) = JSONObject().put("type", "frame").put("seq", seq).put("width", 320).put("height", 240)
+                .put("viewportWidth", 1280).put("viewportHeight", 960).put("mime", "image/jpeg").put("data", jpegB64)
+                .put("cursor", JSONObject().put("windowId", 1).put("point", JSONObject().put("fx", 0.5).put("fy", 0.25)).put("phase", "acting"))
+            preview("sock-1", assignedSubId, picture(7))
             val image = vm.uiState.value.frame
             assertNotNull("preview_frame must populate RemoteBrowserViewModel.frame", image)
             assertEquals(7L, image?.seq)
@@ -397,21 +375,22 @@ class LiveTF4AndroidTermPreviewAuthPushTest {
             assertEquals(4L, vm.uiState.value.control.generation)
 
             // unavailable event clears frame and records reason
-            bridge.emitInboundFrame(
-                "env-1",
-                "sock-1",
-                JSONObject()
-                    .put("type", "preview_frame")
-                    .put("subId", assignedSubId)
-                    .put("threadId", "t-1")
-                    .put("event", JSONObject().put("type", "unavailable").put("reason", "privacy_curtain"))
-                    .toString(),
-            )
+            preview("sock-1", assignedSubId, JSONObject().put("type", "unavailable").put("reason", "privacy_curtain"))
             assertNull(vm.uiState.value.frame)
             assertEquals("privacy_curtain", vm.uiState.value.streamUnavailableReason)
 
+            // A second connection takes the place of the first without a break. The view goes on with one stream over the new one.
+            bridge.emitChange(NativeClientChange(NativeChangeKind.SOCKET_STATE_CHANGED, "env-1", socketId = "sock-4", connected = true, revision = 10L))
+            runCurrent()
+            assertTrue(bridge.closedSocketIds.any { it.first == "sock-1" } && live.workspace.value.hosts.any { it.id == "env-1" && it.isOnline })
+            val taken = bridge.sentSubscriptions.withIndex().filter { it.value.topic == "subscribe_preview_frames" }
+            assertEquals(listOf("sock-1", "sock-4"), taken.map { it.value.socketId })
+            assertEquals(listOf("sub-${taken.last().index + 1}"), taken.map { "sub-${it.index + 1}" } - bridge.unsubscribedIds.toSet())
+            preview("sock-4", "sub-${taken.last().index + 1}", picture(8))
+            assertEquals(8L, vm.uiState.value.frame?.seq)
+
             // Its own machine goes away and comes back on a new connection.
-            bridge.emitChange(NativeClientChange(NativeChangeKind.SOCKET_STATE_CHANGED, "env-1", socketId = "sock-1", connected = false, closeCode = 1006, revision = 10L))
+            bridge.emitChange(NativeClientChange(NativeChangeKind.SOCKET_STATE_CHANGED, "env-1", socketId = "sock-4", connected = false, closeCode = 1006, revision = 11L))
             runCurrent()
             assertEquals("disconnected", vm.uiState.value.streamUnavailableReason)
             bridge.emitInboundFrame("env-1", "sock-3", """{"type":"phone_hello","environmentId":"env-1","label":"Mac"}""")

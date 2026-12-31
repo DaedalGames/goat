@@ -38,6 +38,14 @@ subscription under a second id. Closing the view ended one of the two. The race 
 this topic out now, because no listener knows the id it would give. The case of two machines goes on with a reconnect, and fails without
 the fix with one stream still running.
 
+Round 3 at `db1b94e416`: GO, with the takeover below named as open.
+
+The design audit of #8124 asked for that one before landing. When a second socket takes the place of the first without a break, the machine
+never shows as away. The host ends the stream with the older socket, and the view kept its last picture. `goat2` sent the request again,
+but under an id that no listener knew, so the picture stood still there too. A takeover now tells the live pictures of that connection that
+they are cut off, and a view that hears so asks for its stream again at once. In a real disconnect that request finds no socket, and the
+view waits for its machine as before. The picture is gone for a moment, and control has to be taken again.
+
 ## Verification Proofs
 
 Linux x86_64.
@@ -56,6 +64,5 @@ NOT RUN: the rate on a phone. The host part that lets a viewer follow the screen
 
 - A moving page can take up to 6 MB a second, the limit of the host. The phones ask for the same rate on mobile data.
 - Android makes a new bitmap for every picture.
-- When the socket of a machine is replaced without a break, Android does not take the stream of a picture along, and the view does not hear
-  of it. That is so on `goat2` too, and read from the code. `FIRST_ID_TOPICS` in `LiveHostRpcSessionCoordinator.kt` solves it for other
-  topics, by a search through the text of each frame, which is too slow for pictures.
+- A socket that is replaced in the moment between the request for a stream and its listener is not heard of. The view then has no picture
+  until its tab or machine changes. Read from the code.

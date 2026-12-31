@@ -301,6 +301,8 @@ internal class LiveRemoteBrowserSource(
         var closed = false
         var needsResubscribe = false
         var subscriptionGeneration = 0L
+        var activeTabId = viewModel.uiState.value.selectedTabId ?: viewModel.uiState.value.control.tabId
+        val connScope = CoroutineScope(SupervisorJob() + (liveRpc?.liveViewDispatcher ?: Dispatchers.IO))
 
         fun subscribeForTab(tabId: String?): Boolean {
             val cleanTabId = if (surface == RemoteBrowserSurface.BROWSER) tabId?.trim()?.ifEmpty { null } else null
@@ -322,6 +324,7 @@ internal class LiveRemoteBrowserSource(
             synchronized(subscriptionLock) {
                 if (closed) return false
                 myGen = ++subscriptionGeneration
+                needsResubscribe = false
                 oldListener = frameListener
                 frameListener = null
                 oldSubId = currentSubId
@@ -398,6 +401,12 @@ internal class LiveRemoteBrowserSource(
                         if (reason == "disconnected") {
                             synchronized(subscriptionLock) { needsResubscribe = true }
                             viewModel.onDisconnected()
+                            // Another socket can carry this machine already, and then it never shows as away. Without one this does nothing.
+                            connScope.launch {
+                                if (synchronized(subscriptionLock) { !closed && needsResubscribe }) {
+                                    subscribeForTab(viewModel.uiState.value.selectedTabId ?: activeTabId)
+                                }
+                            }
                         } else if (!isOtherTab()) {
                             viewModel.onFrame(RemoteBrowserFrame.Unavailable(reason))
                         }
@@ -411,7 +420,6 @@ internal class LiveRemoteBrowserSource(
                 } else {
                     currentSubId = assignedSubId
                     frameListener = newListener
-                    needsResubscribe = false
                 }
             }
             if (leakCleanup) {
@@ -466,9 +474,7 @@ internal class LiveRemoteBrowserSource(
             viewModel.onTabs(known + listOfNotNull(uncertain?.let { RemoteBrowserTab(it, RemoteBrowserTabOwner.OTHER) }), ownersReady = true)
         }
 
-        var activeTabId = viewModel.uiState.value.selectedTabId ?: viewModel.uiState.value.control.tabId
         val initialOk = subscribeForTab(activeTabId)
-        val connScope = CoroutineScope(SupervisorJob() + (liveRpc?.liveViewDispatcher ?: Dispatchers.IO))
         if (!initialOk) {
             synchronized(subscriptionLock) { needsResubscribe = true }
             viewModel.onFrame(RemoteBrowserFrame.Unavailable("disconnected"))
