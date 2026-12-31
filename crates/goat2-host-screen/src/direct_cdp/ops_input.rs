@@ -338,9 +338,16 @@ async fn keyboard_and_click_wait_for_the_named_control() {
     assert_eq!(act("click", "#next").await["kind"], "ok");
     assert_eq!(act("type_text", "#leaves").await, lost_channel());
     assert!(read_until(&port, &tab, "got:x").await);
+    // An interrupted edit holds the tab until the agent observes it.
+    let observe = || send(&port, json!({"op":"observe", "tabRef":tab}));
+    ok_parts(observe().await);
     let interrupted =
         tokio::time::timeout(std::time::Duration::from_secs(5), act("type_text", "#asks")).await;
     assert_eq!(interrupted.unwrap(), lost_channel());
+    assert_eq!(
+        ok_parts(observe().await).1.unwrap()["dialog"]["type"],
+        "confirm"
+    );
     ok_parts(send(&port, json!({"op":"dialog", "tabRef":tab, "accept":false})).await);
     port.shutdown().await;
 }

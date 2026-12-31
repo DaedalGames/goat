@@ -120,6 +120,7 @@ interface StepState {
   attempted?: boolean;
   recheckFocus?: () => Promise<boolean>;
   keyboardStarted?: boolean;
+  keyDown?: boolean;
   readonly deadline: number;
   readonly now: () => number;
 }
@@ -182,12 +183,16 @@ async function sendEffectStep(
   requestId: string,
   state: StepState,
 ): Promise<{ readonly receipt: AutomationReceipt } | ScreenTabOutcome> {
-  if (state.now() >= state.deadline) return failStep(state, "expired");
-  // Always release a held key. Enter, Tab or a page handler can move the caret before the next edit.
-  if (state.recheckFocus && params["type"] !== "keyUp") {
+  const release = params["type"] === "keyUp";
+  if (release && !state.keyDown) return failStep(state, "focus_mismatch");
+  if (!release && state.now() >= state.deadline) return failStep(state, "expired");
+  // The probe can use the last of the budget. Only releasing a key we sent may follow expiry.
+  if (state.recheckFocus && !release) {
     if (!(await state.recheckFocus())) return state.keyboardStarted ? failStep(state, "focus_mismatch") : refused("focus_mismatch");
+    if (state.now() >= state.deadline) return failStep(state, "expired");
     state.keyboardStarted = true;
   }
+  if (method === "Input.dispatchKeyEvent") state.keyDown = params["type"] !== "keyUp";
   state.attempted = true;
   const answer = await lease.send(method, params, requestId);
   if (isRefusal(answer)) return failStep(state, answer.reason);
