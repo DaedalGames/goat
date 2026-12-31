@@ -102,6 +102,13 @@ Key for a field (seventh pull request):
   after the click. Before, the click would have counted: a key that did nothing in an empty field was answered as confirmed, and
   so was one on a checkbox that the click had toggled. Both tests fail with the old order.
 - A desktop without `browser_field_writes` never gets a key with a target.
+- Late effects of the click get 50 ms to show before that look, as they had when the click was a call of its own. What shows later
+  can still count for the key.
+- A dialog, another page or a moved focus is looked for once more right before the key. A review found that a dialog in that
+  moment swallowed the key, and the answer was confirmed.
+- A canvas or the page itself cannot hold the focus, so a key for it is refused after the click. It needs a click and a key without
+  a target.
+- The low-level `press_key` and the steps of `tab.batch` used to ignore a target. They now click it.
 - Only the secret fills are still two calls.
 
 ## Verification Proofs

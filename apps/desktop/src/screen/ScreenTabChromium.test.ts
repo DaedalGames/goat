@@ -227,7 +227,7 @@ describe("Desktop browser path on real Chrome: in-page waitFor and single-hop ve
     assert.equal(verdict(typed)?.verdict, "confirmed");
     assert.ok(verdict(typed)?.evidence.includes("observed:value_changed"), JSON.stringify(verdict(typed)));
 
-    const pressed = await run("press_key", { key: "ArrowLeft" });
+    const pressed = await run("press_key", { key: "ArrowLeft", target: { kind: "selector", selector: "#field" } });
     assert.equal(verdict(pressed)?.verdict, "confirmed");
     assert.ok(verdict(pressed)?.evidence.includes("observed:value_changed"), JSON.stringify(verdict(pressed)));
   });
@@ -245,7 +245,6 @@ describe("Desktop browser path on real Chrome: in-page waitFor and single-hop ve
       assert.equal((await run("click", { target })).kind, "ok", id);
       assert.equal(await isChecked(id), true, id);
     }
-    // The click that gives the box the focus also toggles it. That is no evidence of the key, which does nothing here.
     const idle = await run("press_key", { target: { kind: "selector", selector: "#inside" }, key: "ArrowLeft" });
     assert.deepEqual([idle.kind, verdict(idle), await isChecked("inside")], ["ok", undefined, false]);
     // A link inside the label, a disabled control and another control's label would not toggle the target.
