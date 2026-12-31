@@ -148,6 +148,8 @@ export async function rearmAttachedDomainsAndOverlayHelper(
   await ctx.api
     .sendCommand({ tabId }, "Network.enable", { maxTotalBufferSize: 0, maxResourceBufferSize: 0 })
     .catch(() => {});
+  // What the browser itself says about the page, which cannot notice this.
+  await ctx.api.sendCommand({ tabId }, "Log.enable").catch(() => {});
   await ctx.api
     .sendCommand({ tabId }, "Page.setWebLifecycleState", { state: "active" })
     .catch(() => {});

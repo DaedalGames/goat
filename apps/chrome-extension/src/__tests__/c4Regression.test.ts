@@ -485,6 +485,8 @@ describe("Dialogs and late commands of an attached tab", () => {
     const policy = "Loading the image 'https://img.example/s3cr3t' violates the following Content Security Policy directive: \"img-src 'nonce-s3cr3t'\". The action has been blocked.";
     expect(said(cors)).toEqual(entry("CORS blocked a request to api.example. The answer has no Access-Control-Allow-Origin header."));
     expect(said(policy)).toEqual(entry("Content Security Policy img-src blocked img.example."));
+    expect(said(policy + " The policy is report-only, so the violation has been logged.")).toEqual(entry("Content Security Policy img-src would block img.example."));
+    for (const inline of ["Executing inline script violates the following Content Security Policy directive 'script-src s3cr3t'.", "Evaluating a string as JavaScript violates the following Content Security Policy directive because 'unsafe-eval' is not an allowed source of script: script-src \"script-src s3cr3t\"."]) expect(said(inline)).toEqual(entry("Content Security Policy script-src blocked something in the page."));
     expect(said(policy.replace("img-src", "s-cr-t"))).toBeUndefined();
     for (const text of ['The specified value "s3cr3t" cannot be parsed.', "Blocked setting the 'session=s3cr3t' cookie from a '<meta>' tag", "Access to " + "a-".repeat(200_000)]) expect(said(text)).toBeUndefined();
     // Chrome repeats what it kept. What is from before the agent had the tab, or of a payment page, stays here.
@@ -495,6 +497,10 @@ describe("Dialogs and late commands of an attached tab", () => {
     goTo("/cart");
     expect(said(cors, { at: before })).toBeUndefined();
     expect(said(cors)).toBeDefined();
+    const shown = h.clock.wallNow();
+    await h.clock.advanceAsync(5);
+    h.dbg.handleDebuggerEvent({ tabId: 10 }, "Page.frameNavigated", { type: "BackForwardCacheRestore", frame: { id: "main", url: "https://app.example.com/cart" } });
+    expect(said(cors, { at: shown })).toBeUndefined();
     // The same when the tab was there before the agent took it.
     await h.dbg.detachTab(10);
     h.tabs.set(10, makeTab(10, "https://app.example.com/checkout"));

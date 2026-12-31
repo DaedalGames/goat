@@ -359,7 +359,6 @@ async fn an_attached_chrome_tab_says_its_console_is_unavailable() {
     assert_eq!(analysis["value"]["consoleUnavailable"], true, "{analysis}");
     assert_eq!(fixture.transport.sent("Runtime.enable"), asked);
     // What the browser itself says about the page is there, and nothing about a frame of another site.
-    assert_eq!(fixture.transport.sent("Log.enable"), 2);
     for (level, url) in [
         ("error", json!("https://app.example")),
         ("warning", json!("https://app.example")),

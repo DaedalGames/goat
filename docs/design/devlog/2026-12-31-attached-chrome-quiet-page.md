@@ -22,6 +22,7 @@ to use GOAT's names against it. Builds on [noticing a takeover](./2026-12-31-att
   counts only the browser's errors.
 - The extension tells these in its own words, from a directive's name and the hosts of the addresses. Cleaning the browser's
   text was tried and given up after a review: a message can hold a blocked cookie, a typed address, inline code or a nonce.
+- The extension turns this on when it takes a tab, so the host has what was said also after an idle release.
 - Chrome repeats old messages to every new session. Those from before the agent had the tab, or of a payment or consent page,
   stay in the browser. A tab taken while it already shows such a page is recognised now, also for live frames.
 - The host keeps messages of the page's own origin and counts the others as dropped. A message does not name its frame.

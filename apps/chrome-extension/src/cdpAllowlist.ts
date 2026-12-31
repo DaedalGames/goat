@@ -151,6 +151,8 @@ export function trackMainFrame(runtime: AttachedTabRuntime, sessionId: string | 
   if (frame) {
     runtime.mainLoaderId = typeof frame["loaderId"] === "string" ? frame["loaderId"] : null;
     runtime.isPageBlocked = isBlocked;
+    // Chrome repeats all messages of a page that comes back from its cache.
+    if (params["type"] === "BackForwardCacheRestore") runtime.messagesSince = now;
   }
   const isSamePage = method === "Page.navigatedWithinDocument" && params["frameId"] === runtime.mainFrameId;
   const url = frame ? frame["url"] : isSamePage ? params["url"] : undefined;
@@ -159,7 +161,7 @@ export function trackMainFrame(runtime: AttachedTabRuntime, sessionId: string | 
 
 /**
  * What the host gets of an event, or undefined. A live frame shows whatever the person does, and a message may tell of
- * it, so neither leaves once they have the tab, nor from a sign-in or payment page.
+ * it, so neither leaves once they have the tab, nor from a payment or consent page.
  */
 export function forwardedParams(
   method: string,

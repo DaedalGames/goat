@@ -9,8 +9,8 @@ import { classifySensitivePageUrl } from "./sensitiveSurface.ts";
 /** A page can make a message as long as it likes. */
 const MAX_READ_UNITS = 8_192;
 const CORS = /^Access to [\w ]+ at '([^']*)' (?:\(redirected from '[^']*'\) )?from origin '([^']*)' has been blocked by CORS policy: /u;
-const MIXED = /^Mixed Content: The page at '([^']*)' was loaded over HTTPS, but requested an insecure [\w ]+ '([^']*)'/u;
-const POLICY = /violates the following (report-only )?Content Security Policy directive: "([a-z-]+)[ ";]/u;
+const MIXED = /^Mixed Content: The page at '([^']*)' was loaded over HTTPS, but [\w ,-]+ '([^']*)'/u;
+const POLICY = /violates the following (report-only )?Content Security Policy directive(?::| because 'unsafe-eval'[^"]*)? ["']([a-z-]+)[ "';]/u;
 const DIRECTIVE = /^(?:(?:default|script|style|img|font|connect|media|object|frame|child|worker|manifest)-src(?:-elem|-attr)?|frame-ancestors|form-action|base-uri|trusted-types|require-trusted-types-for)$/u;
 
 function originOf(address: unknown): string | undefined {
@@ -19,10 +19,10 @@ function originOf(address: unknown): string | undefined {
   return origin === "null" ? undefined : origin;
 }
 
-/** The host alone: the masking of log lines replaces whole addresses. */
-const hostOf = (address: unknown): string | undefined => originOf(address)?.replace(/^\w+:\/\//u, "");
+/** The host alone: the masking of log lines replaces whole addresses. A page chooses hosts too, so not just any. */
+const hostOf = (address: unknown): string | undefined => /^\w+:\/\/([\w.:[\]-]{1,100})$/u.exec(originOf(address) ?? "")?.[1];
 
-function told(text: string, url: unknown): { readonly text: string; readonly page: string | undefined } | undefined {
+function told(text: string, source: unknown, url: unknown): { readonly text: string; readonly page: string | undefined } | undefined {
   const [, asked, from] = CORS.exec(text) ?? [];
   if (from !== undefined) {
     const reason = text.includes("No 'Access-Control-Allow-Origin' header is present") ? " The answer has no Access-Control-Allow-Origin header." : "";
@@ -31,17 +31,17 @@ function told(text: string, url: unknown): { readonly text: string; readonly pag
   const [, page, insecure] = MIXED.exec(text) ?? [];
   if (page !== undefined) return { text: "Mixed content: the page asked for something insecure from " + (hostOf(insecure) ?? "another address") + ".", page: originOf(page) };
   const [, isReport, directive = ""] = POLICY.exec(text) ?? [];
-  if (!DIRECTIVE.test(directive)) return undefined;
-  const blocked = hostOf(/'(https?:\/\/[^']*)'/u.exec(text)?.[1]) ?? "something in the page";
-  return { text: "Content Security Policy " + directive + (isReport ? " would block " : " blocked ") + blocked + ".", page: originOf(url) };
+  if (source !== "security" || !DIRECTIVE.test(directive)) return undefined;
+  const blocked = hostOf(/^[^'"]*'(\w+:\/\/[^']*)'/u.exec(text)?.[1]) ?? "something in the page";
+  return { text: "Content Security Policy " + directive + (isReport || text.includes("The policy is report-only") ? " would block " : " blocked ") + blocked + ".", page: originOf(url) };
 }
 
 /** The entry for the host, or undefined for a message that stays here. Chrome repeats old ones, so their time counts. */
 export function browserMessage({ entry }: Record<string, unknown>, since: number): Record<string, unknown> | undefined {
   if (!isRecord(entry)) return undefined;
-  const { level, text, timestamp, url } = entry;
+  const { level, source, text, timestamp, url } = entry;
   if (typeof text !== "string" || typeof timestamp !== "number" || !(timestamp >= since)) return undefined;
   if (typeof url === "string" && classifySensitivePageUrl(url) !== null) return undefined;
-  const message = told(text.slice(0, MAX_READ_UNITS), url);
+  const message = told(text.slice(0, MAX_READ_UNITS), source, url);
   return message && { entry: { level, timestamp, text: message.text, url: message.page } };
 }
