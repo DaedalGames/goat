@@ -9,6 +9,7 @@ import {
   resolveTimelineMinimapMarkIndex,
   resolveTimelineMinimapNavigationInteractive,
   resolveTimelineMinimapTopPercent,
+  TIMELINE_MINIMAP_HIT_STRIP_LEFT,
   TIMELINE_MINIMAP_MIN_ITEMS,
 } from "./MessagesTimeline.logic";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
@@ -198,7 +199,7 @@ export function TimelineMinimap({
       <div className="relative h-full w-full select-none">
         <div
           className={cn(
-            "absolute top-1/2 left-3 -translate-y-1/2",
+            "absolute top-1/2 -translate-y-1/2",
             hitStripWidth > 0 && !passThrough ? "pointer-events-auto" : "pointer-events-none",
           )}
           ref={railRef}
@@ -213,6 +214,7 @@ export function TimelineMinimap({
             if (event.buttons !== 0 && !pressedOnStripRef.current) setPassThrough(true);
           }}
           style={{
+            left: TIMELINE_MINIMAP_HIT_STRIP_LEFT,
             height: resolveTimelineMinimapHeightStyle(items.length),
             width: hitStripWidth,
           }}

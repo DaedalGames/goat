@@ -44,3 +44,12 @@ Observed on the implementation commit:
   Clicking the first and last marks moved the scroll position between 0 and 309 at 1440 × 540.
 
 NOT RUN: packaged Electron and live host builds. This change is confined to the shared renderer.
+
+## Narrow chat follow-up
+
+An independent review of `d3e16704ce` flagged a possible inset mismatch. With a 20 px interface font and
+a 390 px viewport I measured the clickable strip ending at x=64 while the message column began at x=61.
+Using the existing geometry constant for both width and position brought the right edge to x=61.
+In the working tree, `pnpm --filter @goat2/web test:browser minimapScroll --no-file-parallelism`
+passed with checks for a hidden rail, keyboard reveal and the actual Appearance switch followed by a return
+to chat. `pnpm --filter @goat2/web test src/appearanceSettings.test.tsx` passed all 16 tests.

@@ -274,21 +274,14 @@ describe("Settings › Appearance", () => {
     expect(notice?.textContent).toMatch(/vibrancy|translucent/i);
     expect(notice?.textContent).not.toMatch(/web slice|desktop shell wiring/i);
 
-    // Verbatim GOAT 1 TypographySection is mounted with Interface font, Monospace font, and Word wrap.
     expect(container.querySelector("#typography")).not.toBeNull();
-    expect(container.querySelector('[aria-label="Interface font size"]')).not.toBeNull();
-    expect(container.querySelector('[aria-label="Code font size"]')).not.toBeNull();
-    expect(
-      container.querySelector('[aria-label="Show advanced typography settings"]'),
-    ).not.toBeNull();
+    expect(container.querySelector('[aria-label="Show advanced typography settings"]')).not.toBeNull();
 
-    // Select a new interface font size (16 px -> 18 px) through GOAT 1's Select control.
-    const interfaceSizeTrigger = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Interface font size"]',
-    )!;
-    await act(async () => {
-      interfaceSizeTrigger.click();
-    });
+    const interfaceSize = container.querySelector<HTMLButtonElement>('button[aria-label="Interface font size"]');
+    const codeSize = container.querySelector<HTMLButtonElement>('button[aria-label="Code font size"]');
+    expect(interfaceSize).not.toBeNull();
+    expect(codeSize).not.toBeNull();
+    await act(async () => interfaceSize!.click());
     const option18 = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find(
       (el) => el.textContent?.trim() === "18 px",
     );
@@ -299,12 +292,8 @@ describe("Settings › Appearance", () => {
     });
     expect(document.documentElement.style.fontSize).toBe("18px");
 
-    // Select a new code font size (13 px -> 15 px) through GOAT 1's Select control.
-    const codeSizeTrigger = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Code font size"]',
-    )!;
     await act(async () => {
-      codeSizeTrigger.click();
+      codeSize!.click();
       await Promise.resolve();
     });
     const openCodePopup =
