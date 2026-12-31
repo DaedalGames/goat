@@ -115,6 +115,15 @@ async fn evaluate(port: &DirectCdpTabPort, tab: &Value, expression: &str) -> Res
     }
 }
 
+/// Sends a fill that types something, and answers its delivery and the fields it filled.
+pub(super) async fn filled(port: &DirectCdpTabPort, request: Value) -> Value {
+    let (_, value) = ok_parts(send(port, request).await);
+    let value = value.unwrap();
+    assert_eq!(value["filled"], true, "{value}");
+    assert_eq!(value["submission_diagnostics"]["schema_version"], 1);
+    json!([value["delivery"], value["filledFields"]])
+}
+
 pub(super) async fn assert_refused(port: &DirectCdpTabPort, request: Value, reason: &str) {
     let answer = refusal(send(port, request.clone()).await);
     assert_eq!(answer, reason, "{request}");
@@ -163,12 +172,8 @@ async fn a_login_fill_is_noticed_by_the_page_and_never_readable_by_the_agent() {
     let (server, _other, _) = site(None).await;
     let address = server.url("/login");
     let tab = open(&port, &address).await;
-    let (_, value) = ok_parts(send(&port, login(&tab, &origin(&address))).await);
-    let value = value.unwrap();
-    assert_eq!(value["filled"], true);
-    assert_eq!(value["delivery"], "complete");
-    assert_eq!(value["filledFields"], json!(["username", "password"]));
-    assert_eq!(value["submission_diagnostics"]["schema_version"], 1);
+    let typed = filled(&port, login(&tab, &origin(&address))).await;
+    assert_eq!(typed, json!(["complete", ["username", "password"]]));
     assert_eq!(
         typed_until(&server, 2).await,
         [
@@ -208,13 +213,8 @@ async fn a_login_fill_is_noticed_by_the_page_and_never_readable_by_the_agent() {
         .unwrap();
     assert!(!echoed.to_string().contains(PASSWORD), "{echoed}");
     // Going back to the filled page brings the fence back.
-    ok_parts(
-        send(
-            &port,
-            json!({"op": "history", "tabRef": tab, "direction": "back"}),
-        )
-        .await,
-    );
+    let back = json!({"op": "history", "tabRef": tab, "direction": "back"});
+    ok_parts(send(&port, back).await);
     assert_fenced(&port, &tab).await;
     port.shutdown().await;
 }
@@ -225,22 +225,14 @@ async fn a_username_step_leaves_the_page_readable_and_the_password_step_fences_i
     let (server, _other, _) = site(None).await;
     let address = server.url("/steps");
     let tab = open(&port, &address).await;
-    let (_, value) = ok_parts(send(&port, login(&tab, &origin(&address))).await);
-    let value = value.unwrap();
-    assert_eq!(value["filled"], true);
-    assert_eq!(value["delivery"], "partial");
-    assert_eq!(value["filledFields"], json!(["username"]));
-    assert_eq!(value["submission_diagnostics"]["schema_version"], 1);
+    let typed = filled(&port, login(&tab, &origin(&address))).await;
+    assert_eq!(typed, json!(["partial", ["username"]]));
     assert_eq!(typed_until(&server, 1).await, ["user=jun%40example.test"]);
     // The next page is the password step; scripts on the first one would close it for the fill.
     ok_parts(send(&port, json!({"op": "screenshot", "tabRef": tab})).await);
     let password = json!({"op": "fill_secret", "tabRef": tab, "origin": origin(&address), "kind": "secret", "value": PASSWORD,
         "target": {"kind": "selector", "selector": "input[type=\"password\"]"}});
-    let (_, value) = ok_parts(send(&port, password).await);
-    let value = value.unwrap();
-    assert_eq!(value["filled"], true);
-    assert_eq!(value["delivery"], "complete");
-    assert_eq!(value["submission_diagnostics"]["schema_version"], 1);
+    assert_eq!(filled(&port, password).await, json!(["complete", null]));
     assert_eq!(typed_until(&server, 2).await[1], format!("pass={PASSWORD}"));
     assert_fenced(&port, &tab).await;
     port.shutdown().await;
@@ -254,15 +246,8 @@ async fn a_password_field_nobody_can_see_is_left_to_a_later_step() {
     for path in ["/clear-field", "/clear-box"] {
         let address = server.url(path);
         let tab = open(&port, &address).await;
-        let (_, value) = ok_parts(send(&port, login(&tab, &origin(&address))).await);
-        let value = value.unwrap();
-        assert_eq!(value["filled"], true, "{path}");
-        assert_eq!(value["delivery"], "partial", "{path}");
-        assert_eq!(value["filledFields"], json!(["username"]), "{path}");
-        assert_eq!(
-            value["submission_diagnostics"]["schema_version"], 1,
-            "{path}"
-        );
+        let typed = filled(&port, login(&tab, &origin(&address))).await;
+        assert_eq!(typed, json!(["partial", ["username"]]), "{path}");
         tabs.push(tab);
     }
     // Only now: a script on this origin would keep the next fill away.
@@ -281,17 +266,10 @@ async fn selecting_a_tab_by_address_tells_nothing_about_a_filled_secret_in_it() 
     let fill = json!({"op": "fill_secret", "tabRef": tab, "origin": origin(&address), "kind": "secret", "value": PASSWORD,
         "target": {"kind": "selector", "selector": "#pass"}});
     ok_parts(send(&port, fill).await);
-    let select = |request: Value| {
-        let port = &port;
-        async move {
-            let mut request = request;
-            request["op"] = json!("select_tab");
-            send(port, request).await
-        }
-    };
     // What the agent is shown still finds the tab.
     for known in ["/address?ticket=", "&step=2", "127.0.0.1"] {
-        let (_, value) = ok_parts(select(json!({"url": known})).await);
+        let select = json!({"op": "select_tab", "url": known});
+        let (_, value) = ok_parts(send(&port, select).await);
         assert!(!value.unwrap().to_string().contains(PASSWORD), "{known}");
     }
     for guess in [
@@ -300,13 +278,10 @@ async fn selecting_a_tab_by_address_tells_nothing_about_a_filled_secret_in_it() 
         "ticket=P",
         &server.url(&format!("/address?ticket={PASSWORD}&step=2")),
     ] {
-        assert_eq!(
-            refusal(select(json!({"url": guess})).await),
-            "tab_closed",
-            "{guess}"
-        );
-        let both = json!({"url": guess, "tabId": tab["tabId"]});
-        assert_eq!(refusal(select(both).await), "tab_closed", "{guess}");
+        let mut select = json!({"op": "select_tab", "url": guess});
+        assert_refused(&port, select.clone(), "tab_closed").await;
+        select["tabId"] = tab["tabId"].clone();
+        assert_refused(&port, select, "tab_closed").await;
     }
     port.shutdown().await;
 }
@@ -320,15 +295,8 @@ async fn a_card_and_a_code_go_only_into_fields_made_for_them() {
     let tab = open(&port, &address).await;
     let card = json!({"op": "fill_card", "tabRef": tab, "origin": at, "number": "4111111111111111", "expiryMonth": "7",
         "expiryYear": "2031", "cvc": "839", "name": "Jun Kim"});
-    let (_, value) = ok_parts(send(&port, card).await);
-    let value = value.unwrap();
-    assert_eq!(value["filled"], true);
-    assert_eq!(value["delivery"], "complete");
-    assert_eq!(
-        value["filledFields"],
-        json!(["number", "expMonth", "expYear", "cvc", "name"])
-    );
-    assert_eq!(value["submission_diagnostics"]["schema_version"], 1);
+    let all = json!(["complete", ["number", "expMonth", "expYear", "cvc", "name"]]);
+    assert_eq!(filled(&port, card).await, all);
     assert_eq!(
         typed_until(&server, 4).await,
         [
@@ -351,8 +319,7 @@ async fn a_card_and_a_code_go_only_into_fields_made_for_them() {
         ("#note", "one_time_code"),
         ("#gone", "secret"),
     ] {
-        let refused = refusal(send(&port, fill(selector, kind)).await);
-        assert_eq!(refused, "field_mismatch", "{selector} {kind}");
+        assert_refused(&port, fill(selector, kind), "field_mismatch").await;
     }
     let mut point = fill("#pass", "secret");
     point["target"] = json!({"kind": "point", "point": {"x": 5, "y": 5}});
@@ -441,11 +408,8 @@ async fn a_frame_takes_only_its_own_origins_login_and_only_inside_its_own_site()
     assert_refused(&port, login(&tab, MEMBERS), "origin_mismatch").await;
     let secret = json!({"op": "fill_secret", "tabRef": tab, "origin": MEMBERS, "kind": "secret", "value": "551903", "target": field});
     ok_parts(send(&port, secret).await);
-    let (_, value) = ok_parts(send(&port, request).await);
-    assert_eq!(
-        value.unwrap()["filledFields"],
-        json!(["username", "password"])
-    );
+    let typed = filled(&port, request).await;
+    assert_eq!(typed, json!(["complete", ["username", "password"]]));
     // The page tells the server about each field on its own, so they arrive in any order.
     let mut got = typed_until(&log, 3).await;
     got.sort();

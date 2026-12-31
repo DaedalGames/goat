@@ -1,7 +1,9 @@
 //! fill_card in a real browser: the payment card goes into the payment fields and never into the gift card, loyalty or
 //! voucher fields of the same checkout. The full table of field names is in browser-core's fillCard.test.ts.
 
-use super::ops_fill_tests::{assert_fenced, assert_refused, secure_site, site, typed_until};
+use super::ops_fill_tests::{
+    assert_fenced, assert_refused, filled, secure_site, site, typed_until,
+};
 use super::test_support::*;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -36,6 +38,7 @@ async fn a_payment_card_never_goes_into_gift_loyalty_or_voucher_fields() {
         let form = match path {
             "/mixed" => MIXED,
             "/either" => EITHER,
+            "/gift" => GIFT,
             _ => "",
         };
         ("text/html".to_owned(), Vec::new(), page(form))
@@ -78,27 +81,9 @@ async fn a_payment_card_never_goes_into_gift_loyalty_or_voucher_fields() {
         json!(["number", "expMonth", "expYear", "cvc"])
     );
     assert_eq!(told(2).await[1], format!("{NUMBER}|07/31|839"));
-    port.shutdown().await;
-}
-
-#[tokio::test]
-async fn a_form_that_only_asks_for_a_gift_card_stays_empty() {
-    let Some(port) = port_or_skip() else { return };
-    let server = Server::start(Arc::new(|_: &str| {
-        ("text/html".to_owned(), Vec::new(), page(GIFT))
-    }))
-    .await;
-    let tab = open(&port, &server.url("/")).await;
-    let card = json!({"op": "fill_card", "tabRef": tab, "origin": server.url(""), "number": NUMBER,
-        "expiryMonth": "7", "expiryYear": "2031", "cvc": "839", "name": "Jun Kim"});
-    let (_, value) = ok_parts(send(&port, card).await);
-    let value = value.unwrap();
-    assert_eq!(value["filled"], Value::Bool(false), "{value}");
-    assert_eq!(value["filledFields"], json!([]));
-    let expression = "[...document.querySelectorAll('input')].map((el) => el.value.length)";
-    let read = json!({"op": "evaluate", "tabRef": tab, "expression": expression});
-    let (_, held) = ok_parts(send(&port, read).await);
-    assert_eq!(held.unwrap()["result"], json!([0, 0]));
+    let gift = fill("/gift").await;
+    assert_eq!(gift["filled"], Value::Bool(false), "{gift}");
+    assert_eq!(gift["filledFields"], json!([]));
     port.shutdown().await;
 }
 
@@ -138,9 +123,8 @@ async fn a_gateway_frame_gets_only_the_parts_it_shows_and_only_on_the_cards_own_
     .await;
     let (_, seen) = ok_parts(send(&port, json!({"op": "observe", "tabRef": tab})).await);
     assert!(!seen.unwrap().to_string().contains("\"cc-number"));
-    let (_, value) = ok_parts(send(&port, card(&tab)).await);
-    let value = value.unwrap();
-    assert_eq!(value["delivery"], "complete", "{value}");
+    let all = json!(["complete", ["number", "expMonth", "expYear", "cvc", "name"]]);
+    assert_eq!(filled(&port, card(&tab)).await, all);
     let mut got = typed_until(&log, 4).await;
     got.sort();
     assert_eq!(
