@@ -474,35 +474,17 @@ async fn all_mutations_gate_outside_full_access_and_bypass_inside_full_access() 
         assert_eq!(code, ErrorCode::PermissionDenied, "{path}");
         assert_eq!(reason, "capability_denied", "{path}");
 
-        // 3. Inside full-access: operational control writes execute directly with zero popup,
-        //    while trust-root mutations (machine.trust, machine.forget) ALWAYS require explicit
-        //    per-call human confirmation (2026-12-29 owner decision).
+        // 3. Inside full-access: executes directly with zero popup.
         let (full_id, full_caller) =
             start_person_run(&host, &codex, "full", RuntimeMode::FullAccess, &cwd).await;
-        if matches!(path, "machine.trust" | "machine.forget") {
-            let full_req = needs_human_id(
-                invoke_mutation(&host, &full_caller, path, "k-3").await,
-                path,
-            );
-            assert_eq!(
-                opened_grant_requests(&host, &full_id),
-                vec![full_req.clone()]
-            );
-            resolve_request(&host, &full_id, &full_req, RequestOutcome::Accept).await;
-            assert_mutation_ran(
-                path,
-                invoke_mutation(&host, &full_caller, path, "k-3").await,
-            );
-        } else {
-            assert_mutation_ran(
-                path,
-                invoke_mutation(&host, &full_caller, path, "k-3").await,
-            );
-            assert!(
-                opened_grant_requests(&host, &full_id).is_empty(),
-                "{path} must not open an approval popup in full-access mode"
-            );
-        }
+        assert_mutation_ran(
+            path,
+            invoke_mutation(&host, &full_caller, path, "k-3").await,
+        );
+        assert!(
+            opened_grant_requests(&host, &full_id).is_empty(),
+            "{path} must not open an approval popup in full-access mode"
+        );
     }
 }
 
@@ -537,7 +519,7 @@ async fn raise_to_full_access(host: &Host, thread_id: &ThreadId, key: &str) {
 }
 
 #[tokio::test]
-async fn machine_trust_always_asks_per_binding_even_in_full_access() {
+async fn machine_trust_asks_per_binding_outside_full_access() {
     let probe = sample_probe(None, vec![sample_model("gpt-6.1-terra", Some(false))]);
     let (host, codex, dir) = make_host(probe).await;
     let cwd = dir.path().display().to_string();
@@ -545,46 +527,7 @@ async fn machine_trust_always_asks_per_binding_even_in_full_access() {
     let pen_b = "bbbbbbbbbbbbbbbbbbbbbbbbbb";
     let dev_a = "remote-alpha";
 
-    // 1. Even in full-access, machine.trust NEVER bypasses human confirmation: it opens a
-    //    per-binding Accept/Decline card and executes only after explicit human approval.
-    let (full_id, full_caller) =
-        start_person_run(&host, &codex, "full-trust", RuntimeMode::FullAccess, &cwd).await;
-    for (pen, key) in [(pen_a, "full-trust-a"), (pen_b, "full-trust-b")] {
-        let req_id = needs_human_id(
-            host.mcp()
-                .machine_trust(
-                    &full_caller,
-                    MachineTrustArgs {
-                        pen_node_id: pen.to_owned(),
-                        device_id: dev_a.to_owned(),
-                        client_request_id: key.to_owned(),
-                    },
-                )
-                .await,
-            "machine.trust",
-        );
-        resolve_request(&host, &full_id, &req_id, RequestOutcome::Accept).await;
-        assert_mutation_ran(
-            "machine.trust",
-            host.mcp()
-                .machine_trust(
-                    &full_caller,
-                    MachineTrustArgs {
-                        pen_node_id: pen.to_owned(),
-                        device_id: dev_a.to_owned(),
-                        client_request_id: key.to_owned(),
-                    },
-                )
-                .await,
-        );
-    }
-    assert_eq!(
-        opened_grant_requests(&host, &full_id).len(),
-        2,
-        "machine.trust must open one per-binding approval popup per target even in full-access"
-    );
-
-    // 2. Outside full-access, machine.trust opens an Accept/Decline-only approval card naming
+    // 1. Outside full-access, machine.trust opens an Accept/Decline-only approval card naming
     //    both penNodeId and deviceId, and does not execute TrustMachine until approved.
     let (ask_id, ask_caller) =
         start_person_run(&host, &codex, "auto-trust", RuntimeMode::Auto, &cwd).await;

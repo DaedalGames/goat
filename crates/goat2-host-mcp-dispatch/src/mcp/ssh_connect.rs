@@ -538,10 +538,9 @@ mod tests {
             assert!(!may(&id, ThreadKind::Bot), "{channel}");
         }
         let launch = |thread: &ThreadId, machine: Option<&str>| {
-            let mut lineage = json!({"kind": "launch", "threadId": thread.as_str()});
-            if let Some(machine) = machine {
-                lineage["environmentId"] = json!(machine);
-            }
+            let lineage = json!({
+                "kind": "launch", "threadId": thread.as_str(), "environmentId": machine,
+            });
             let lineage = serde_json::from_value(lineage).unwrap();
             let thread = new(ThreadKind::User, None, Some(lineage));
             create_thread(&host, None, thread).unwrap().id

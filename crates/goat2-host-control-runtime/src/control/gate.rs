@@ -312,7 +312,11 @@ impl GatePolicy {
             // #4437: a decommission drains, wipes and detaches a machine: ALWAYS a person's explicit approval of this
             // exact machine and plan, in every runtime mode (never Always allow).
             "machine.decommission" => {
-                let Some((node_id, plan)) = target.and_then(|t| t.split_once('|')) else {
+                // A second line holds the machine's name. It is shown and does not change the scope.
+                let (bound, name) = target
+                    .map(|t| t.split_once('\n').unwrap_or((t, "")))
+                    .unwrap_or_default();
+                let Some((node_id, plan)) = bound.split_once('|') else {
                     return Err(SurfaceResult::err(
                         ErrorCode::InvalidRequest,
                         "invalid_request",
@@ -328,16 +332,21 @@ impl GatePolicy {
                         false,
                     ));
                 }
+                let short: String = node_id.chars().take(8).collect();
+                let machine = match name.trim() {
+                    "" => format!("'{node_id}'"),
+                    name => format!("'{}' ({short})", name.escape_debug()),
+                };
                 Ok(Self {
                     scope: format!("machine.decommission:{node_id}:{plan}"),
                     full_access_bypass: false,
                     allow_session: false,
-                    summary: format!("Decommission machine '{node_id}'?"),
+                    summary: format!("Decommission machine {machine}?"),
                     detail: format!(
-                        "The agent wants to run {path} on '{node_id}': drain it, then tear it down with {plan}. A plan that uninstalls it, takes it out of the mesh or forgets it first detaches its OpenCodex Child link (when this machine attached it) and revokes the OpenCodex links this machine recorded for it. Removed data cannot be restored. Approve only if this machine should be retired."
+                        "The agent wants to retire this machine: stop its work, then tear it down.\nMachine: {node_id}\nPlan: {plan}\nIf the plan uninstalls it, takes it out of the mesh or forgets it, its OpenCodex links end too. Removed data cannot be restored."
                     ),
                     handoff_title: format!(
-                        "Decommissioning '{node_id}' always requires a person's explicit approval. GOAT asked them on the needs-you card; call again once they answer."
+                        "Decommissioning {machine} always requires a person's explicit approval. GOAT asked them on the needs-you card; call again with the same arguments once they answer."
                     ),
                 })
             }

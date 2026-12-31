@@ -610,8 +610,7 @@ impl Service {
                     } else if path == "secret.fetch" {
                         secret_fetch_settlement(&result)
                     } else {
-                        if ((matches!(path, "thread.delete" | "thread.delete_finished" | "ssh.host_add")
-                            || goat2_host_ports::mcp::pen_pairing::is_write_path(path))
+                        if (matches!(path, "thread.delete" | "thread.delete_finished")
                             && matches!(&result, SurfaceResult::NeedsHuman { .. }))
                             || (path == "worktree.remove"
                                 && matches!(&result, SurfaceResult::Error { error } if matches!(error.reason.as_str(), "busy" | "main_checkout" | "project_folder" | "unsaved_work" | "default_branch" | "in_use" | "not_a_worktree" | "not_available" | "no_active_run" | "not_allowed" | "thread_not_found")))

@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use goat2_contracts::{RuntimeMode, RuntimeModeKnown, ThreadId, ThreadKind};
+use goat2_contracts::{RuntimeMode, RuntimeModeKnown, ThreadId};
 use goat2_engine_api::vault_fence::{
     FenceFailure, FenceRequest, FencedCommand, VaultFenceSupport, compile_profile, probe_machine,
 };

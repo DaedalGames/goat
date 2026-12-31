@@ -27,9 +27,7 @@ use goat2_contracts::{
     LogEvent, ParentRef, ProjectScript, ProjectScriptIcon, ProjectScriptIconKnown, ProjectText,
     SettledOverride, ThreadChanged, ThreadEnvMode, ThreadWorkspace,
 };
-use goat2_contracts::{
-    ProjectId, ProjectListInput, ProjectReadInput, RunId, ThreadCreated, ThreadId, ThreadKind,
-};
+use goat2_contracts::{ProjectId, RunId, ThreadCreated, ThreadId, ThreadKind};
 use goat2_host::api::{Caller, McpHost, ProjectCreateArgs, SurfaceResult};
 use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::fake::{FakeEngine, FakeScript};
