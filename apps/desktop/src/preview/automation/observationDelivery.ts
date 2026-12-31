@@ -4,32 +4,11 @@ import { DEFAULT_OBSERVATION_LIMITS, finalizeObservation, joinedHits, TRUNCATION
 import { MAX_DRAFT_ELEMENTS, type DomSnapshot } from "./ObservationDraftBuilder.ts";
 
 const INTERACTIVE_ROLES: ReadonlySet<string> = new Set([
-  "button",
-  "link",
-  "textbox",
-  "searchbox",
-  "combobox",
-  "checkbox",
-  "radio",
-  "switch",
-  "slider",
-  "spinbutton",
-  "tab",
-  "menuitem",
-  "menuitemcheckbox",
-  "menuitemradio",
-  "option",
-  "treeitem",
-  "gridcell",
+  "button", "link", "textbox", "searchbox", "combobox", "checkbox", "radio", "switch", "slider", "spinbutton", "tab",
+  "menuitem", "menuitemcheckbox", "menuitemradio", "option", "treeitem", "gridcell",
 ]);
 
-const EVERYTHING: ObservationLimits = {
-  ...DEFAULT_OBSERVATION_LIMITS,
-  maxElements: Infinity,
-  maxFrames: Infinity,
-  maxSelected: Infinity,
-  maxTextChars: Infinity,
-};
+const EVERYTHING: ObservationLimits = { ...DEFAULT_OBSERVATION_LIMITS, maxElements: Infinity, maxFrames: Infinity, maxSelected: Infinity, maxTextChars: Infinity };
 
 export interface ObservationFilter {
   /** The nodes of the page's own document that a scope holds. */
@@ -95,10 +74,7 @@ class SplitSearch {
   }
 
   private readonly tight = (next: number): string => (this.isOpen(next) ? "" : this.inLine(next));
-
-  private shown(edge: string): (next: number) => string {
-    return (next) => (this.isEdge(next) ? edge : this.inLine(next));
-  }
+  private readonly shown = (edge: string) => (next: number): string => (this.isEdge(next) ? edge : this.inLine(next));
 
   /** Whether a secret can go on from one text to another: in the same line, box, table cell or code block. */
   private goesOn(from: number, to: number): boolean {

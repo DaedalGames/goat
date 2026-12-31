@@ -60,7 +60,7 @@ interface Place extends Omit<ReadFlow, "block" | "gap"> {
 }
 
 /** The children of each node that have a box, last to first in the list of nodes. */
-function boxedChildren(doc: ReadDocument): ReadonlyArray<ReadonlyArray<number>> {
+function boxedChildren(doc: ReadDocument): (node: number) => ReadonlyArray<number> {
   const hasBox = new Uint8Array(doc.count);
   const children: number[][] = Array.from({ length: doc.count }, () => []);
   for (let node = doc.count - 1; node >= 0; node--) {
@@ -71,7 +71,7 @@ function boxedChildren(doc: ReadDocument): ReadonlyArray<ReadonlyArray<number>> 
     hasBox[parent] = 1;
     children[parent]?.push(node);
   }
-  return children;
+  return (node) => children[node] ?? [];
 }
 
 function regionOf(now: Place, tag: string, role: string): ReadFlow["region"] {
@@ -87,7 +87,7 @@ type Step = { readonly node: number; readonly at: Place; readonly leave?: () => 
 class PageReading {
   private readonly rows: Row[] = [];
   private readonly doc: ReadDocument;
-  private readonly children: ReadonlyArray<ReadonlyArray<number>>;
+  private readonly childrenOf: (node: number) => ReadonlyArray<number>;
   private block = 1;
   private ids = 0;
   private said = 0;
@@ -96,24 +96,19 @@ class PageReading {
 
   constructor(doc: ReadDocument) {
     this.doc = doc;
-    this.children = boxedChildren(doc);
-  }
-
-  private childrenOf(node: number): ReadonlyArray<number> {
-    return this.children[node] ?? [];
+    this.childrenOf = boxedChildren(doc);
   }
 
   private isDataTable(table: number): boolean {
-    const { doc } = this;
     let widest = 0, lines = 0;
     const open: number[] = [...this.childrenOf(table)];
     for (let node = open.pop(); node !== undefined; node = open.pop()) {
-      const tag = doc.typeOf(node) === 1 ? doc.tagOf(node) : "";
+      const tag = this.doc.typeOf(node) === 1 ? this.doc.tagOf(node) : "";
       if (tag === "TABLE") return false;
       if (tag === "TH" || tag === "CAPTION") widest = lines = 2;
       if (tag === "TR") {
         lines += 1;
-        widest = Math.max(widest, this.childrenOf(node).filter((cell) => doc.typeOf(cell) === 1).length);
+        widest = Math.max(widest, this.childrenOf(node).filter((cell) => this.doc.typeOf(cell) === 1).length);
       }
       open.push(...this.childrenOf(node));
     }
@@ -170,14 +165,13 @@ class PageReading {
   }
 
   private readText(node: number, at: Place): void {
-    const { doc } = this;
-    const text = doc.textOf(node);
-    if (at.clear || text === "" || doc.styleOf(node, "visibility") === "hidden") return;
+    const text = this.doc.textOf(node);
+    if (at.clear || text === "" || this.doc.styleOf(node, "visibility") === "hidden") return;
     if (at.pre === undefined && isBlank(text)) {
       if (!this.broke) this.gap ??= 1;
       return;
     }
-    const own = doc.rowOf(node);
+    const own = this.doc.rowOf(node);
     if (!own) return;
     this.place(own, at, { text: own.text ?? "" });
     [this.gap, this.broke] = [undefined, false];
