@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 
-use goat2_contracts::{ManagedSecretEntry, VaultItemKind};
+use goat2_contracts::{ManagedSecretEntry, VaultAgentAccessPolicy, VaultItemKind};
 
 use crate::secrets::{
     BlockedActionKind, ManagedSecretsVault, evaluate_url, normalize_secret_origin, saved_for_origin,
@@ -94,8 +94,10 @@ pub fn entries_have_matching_saved_login(entries: &[ManagedSecretEntry], origin:
         return false;
     };
     let is_login = |entry: &ManagedSecretEntry| {
-        let kind = entry.vault.as_ref().and_then(|v| v.item_kind.as_ref());
-        kind == Some(&VaultItemKind::Login)
+        entry.vault.as_ref().is_some_and(|item| {
+            item.item_kind == Some(VaultItemKind::Login)
+                && item.agent_access != Some(VaultAgentAccessPolicy::NeverShare)
+        })
     };
     evaluate_url(&origin, BlockedActionKind::SecretFill).is_allowed()
         && (entries.iter()).any(|e| is_login(e) && saved_for_origin(e.domain.as_deref(), &origin))

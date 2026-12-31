@@ -491,6 +491,7 @@ pub(crate) async fn handle_secret_fetch_when(
 
     // Asked again right before the request goes out: the fence, the mode or the run may have ended meanwhile. What a person
     // approved is still approved.
+    let alone = crate::control::gate::may_use_secret_alone(host, caller, Some(&target)).await;
     let gate = crate::control::gate::fence_and_authorize_write(
         host,
         caller,
@@ -510,7 +511,9 @@ pub(crate) async fn handle_secret_fetch_when(
         timeout: std::time::Duration::from_millis(args.timeout_ms()),
         max_bytes: usize::try_from(args.max_bytes()).unwrap_or(usize::MAX),
     };
-    let adapter = ManagedSecretsVaultAdapter::new(&vault).for_thread(caller.thread_id.clone());
+    let adapter = ManagedSecretsVaultAdapter::new(&vault)
+        .for_thread(caller.thread_id.clone())
+        .without_card(alone);
     let fetched = tokio::select! {
         biased;
         () = run_ended(host, caller, &mut run_events) => {

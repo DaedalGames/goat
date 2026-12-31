@@ -47,6 +47,18 @@ fn save_key(host: &Host, name: &str, access: VaultAgentAccessPolicy) {
     vault_of(host).create_item(scope, None, item).unwrap();
 }
 
+/// A value from before there were rules.
+fn save_raw(host: &Host, name: &str) {
+    let raw = CreateManagedSecretInput {
+        name: name.into(),
+        scope: goat2_contracts::SecretScope::Global,
+        domain: None,
+        description: None,
+        value: goat2_contracts::SecretPlaintext::new("shop-canary-value-123456"),
+    };
+    vault_of(host).create(raw).unwrap();
+}
+
 async fn person_run(mode: RuntimeMode) -> (Host, tempfile::TempDir, ThreadId, Caller) {
     let (host, codex, dir) = make_host(sample_probe(None, vec![])).await;
     let cwd = dir.path().display().to_string();
@@ -83,6 +95,38 @@ async fn full_access_asks_a_person_for_every_request() {
     resolve_request(&host, &id, &second, RequestOutcome::Decline).await;
     let (code, _, _) = err_parts(fetch(&host, &caller, next).await);
     assert_eq!(code, ErrorCode::PermissionDenied);
+}
+
+/// The part of the gate that an enforced session reaches, on every system.
+#[tokio::test]
+async fn only_the_sealed_rule_lets_an_agent_go_without_a_card() {
+    use VaultAgentAccessPolicy::{AlwaysAskOnce, AskEveryTime, NeverShare};
+    let (host, _dir, _id, _caller) = person_run(RuntimeMode::FullAccess).await;
+    save_key(&host, "ASK_KEY", AskEveryTime);
+    save_key(&host, "ONCE_KEY", AlwaysAskOnce);
+    save_key(&host, "NEVER_KEY", NeverShare);
+    save_raw(&host, "RAW_KEY");
+    let secrets = host.options().data_dir.join("secrets");
+    let digest = "a".repeat(64);
+    for (name, alone) in [
+        ("SHOP_KEY", true),
+        ("ASK_KEY", false),
+        ("ONCE_KEY", false),
+        ("NEVER_KEY", false),
+        ("RAW_KEY", false),
+        ("NO_SUCH_KEY", false),
+    ] {
+        let target = format!(
+            "{digest}
+GET
+api.example
+{name}"
+        );
+        let allowed = crate::control::gate::owner_allows_alone(&secrets, Some(&target));
+        assert_eq!(allowed, alone, "{name}");
+    }
+    let allowed = |target| crate::control::gate::owner_allows_alone(&secrets, target);
+    assert!(!allowed(None) && !allowed(Some("SHOP_KEY")));
 }
 
 #[tokio::test]
@@ -423,14 +467,7 @@ exec \"$@\"
         // The owner's rule still holds in such a session. A raw value has none, so it asks.
         save_key(&host, "ASK_KEY", VaultAgentAccessPolicy::AskEveryTime);
         save_key(&host, "ONCE_KEY", VaultAgentAccessPolicy::AlwaysAskOnce);
-        let raw = CreateManagedSecretInput {
-            name: "RAW_KEY".into(),
-            scope: goat2_contracts::SecretScope::Global,
-            domain: None,
-            description: None,
-            value: goat2_contracts::SecretPlaintext::new("shop-canary-value-123456"),
-        };
-        vault_of(&host).create(raw).unwrap();
+        save_raw(&host, "RAW_KEY");
         for name in ["ASK_KEY", "ONCE_KEY", "RAW_KEY", "NO_SUCH_KEY"] {
             let mut args = call_args();
             (args["secret"], args["clientRequestId"]) = (json!(name), json!(name));

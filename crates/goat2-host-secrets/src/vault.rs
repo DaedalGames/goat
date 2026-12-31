@@ -196,11 +196,22 @@ pub(crate) enum Picked {
 
 /// A value with the places it may go, all from the one record that was opened.
 pub(crate) struct NamedSecret {
+    pub id: String,
     /// `None` for a raw value, which has no rule.
     pub access: Option<VaultAgentAccessPolicy>,
     pub domain: Option<String>,
     pub allowed_hosts: Vec<String>,
     pub value: SecretPlaintext,
+}
+
+impl NamedSecret {
+    /// No rule and one this build does not know both count as "ask every time".
+    pub fn rule(&self) -> VaultAgentAccessPolicy {
+        match &self.access {
+            None | Some(VaultAgentAccessPolicy::Unknown(_)) => VaultAgentAccessPolicy::AskEveryTime,
+            Some(access) => access.clone(),
+        }
+    }
 }
 
 /// Owner-only host-managed secrets vault separating metadata from raw values.
@@ -252,6 +263,7 @@ impl ManagedSecretsVault {
         })?;
         let index_path = dir.join(INDEX_FILENAME);
         tighten_if_present(&index_path);
+        tighten_if_present(&dir.join(audit::AUDIT_FILE));
         let dir_lock = vault_dir_lock(&dir);
         let core = VaultCore::new(&dir, keys);
         if core.has_unfinished_work()? {
@@ -318,6 +330,7 @@ impl ManagedSecretsVault {
                 };
                 NamedSecret {
                     domain: item.domain.clone(),
+                    id: entry.id.clone(),
                     access: Some(item.access.clone()),
                     allowed_hosts: item.allowed_hosts().to_vec(),
                     value: SecretPlaintext::new(value.as_str().trim()),
@@ -329,6 +342,7 @@ impl ManagedSecretsVault {
                 let value = std::str::from_utf8(value.expose()).map_err(|_| VaultError::Storage)?;
                 NamedSecret {
                     domain: entry.domain.clone(),
+                    id: entry.id.clone(),
                     access: None,
                     allowed_hosts: Vec::new(),
                     value: SecretPlaintext::new(value.trim()),
@@ -414,11 +428,9 @@ impl ManagedSecretsVault {
     /// What the owner lets an agent do with the value [Self::read_secret_value_by_name] reads, from the sealed item. A
     /// secret without a rule, one this build does not know, and one that is not there all count as "ask every time".
     pub fn agent_access(&self, name: &str) -> Result<VaultAgentAccessPolicy, VaultError> {
-        let access = self.read_named(name)?.and_then(|named| named.access);
-        Ok(match access {
-            None | Some(VaultAgentAccessPolicy::Unknown(_)) => VaultAgentAccessPolicy::AskEveryTime,
-            Some(access) => access,
-        })
+        Ok(self
+            .read_named(name)?
+            .map_or(VaultAgentAccessPolicy::AskEveryTime, |named| named.rule()))
     }
 
     /// The backend and key in use. Reads no key.
@@ -839,3 +851,6 @@ fn tighten_if_present(path: &Path) {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod items_tests;

@@ -12,7 +12,10 @@ use sha2::{Digest as _, Sha256};
 
 use super::{ManagedSecretsVault, VaultError, blocking};
 
-const AUDIT_FILE: &str = "vault-audit.jsonl";
+pub(super) const AUDIT_FILE: &str = "vault-audit.jsonl";
+/// The file before this one. The chain goes on from it.
+const EARLIER_FILE: &str = "vault-audit.1.jsonl";
+const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
 /// Far more than one line, which holds two ids and a site.
 const TAIL_BYTES: u64 = 64 * 1024;
 
@@ -57,12 +60,15 @@ impl Line {
 fn append(dir: &Path, entry: VaultAuditEntry) -> std::io::Result<()> {
     let path = dir.join(AUDIT_FILE);
     let mut tail = Vec::new();
-    match std::fs::File::open(&path) {
-        Ok(mut file) => {
-            let start = file.metadata()?.len().saturating_sub(TAIL_BYTES);
-            file.seek(SeekFrom::Start(start))?;
-            file.read_to_end(&mut tail)?;
+    let mut full = false;
+    match std::fs::symlink_metadata(&path) {
+        Ok(found) if found.is_file() => {
+            let mut file = std::fs::File::open(&path)?;
+            file.seek(SeekFrom::Start(found.len().saturating_sub(TAIL_BYTES)))?;
+            file.take(TAIL_BYTES).read_to_end(&mut tail)?;
+            full = found.len() >= MAX_FILE_BYTES;
         }
+        Ok(_) => return Err(std::io::Error::other("the history is not a file")),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
@@ -72,7 +78,9 @@ fn append(dir: &Path, entry: VaultAuditEntry) -> std::io::Result<()> {
     }
     let line = Line::after(last.as_ref(), entry).map_err(std::io::Error::other)?;
     let mut text = Vec::new();
-    if tail.last().is_some_and(|byte| *byte != b'\n') {
+    if full {
+        std::fs::rename(&path, dir.join(EARLIER_FILE))?;
+    } else if tail.last().is_some_and(|byte| *byte != b'\n') {
         text.push(b'\n');
     }
     serde_json::to_writer(&mut text, &line)?;
@@ -189,9 +197,42 @@ mod tests {
             std::fs::write(&path, changed).unwrap();
             assert!(!chain(&path).1);
         }
+        // A full file moves aside, and the chain goes on in the next one.
+        std::fs::write(&path, &whole).unwrap();
+        let grown = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        grown.set_len(MAX_FILE_BYTES - whole.len() as u64).unwrap();
+        (&grown)
+            .write_all(&[b"\n", &whole[..], &whole[..]].concat())
+            .unwrap();
+        append(dir.path(), entry("e")).unwrap();
+        let next = Line::read(std::fs::read(&path).unwrap().trim_ascii_end()).unwrap();
+        let before = Line::read(
+            whole
+                .trim_ascii_end()
+                .rsplit(|b| *b == b'\n')
+                .next()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!((next.seq, &next.prev), (before.seq + 1, &before.hash));
+        assert!(dir.path().join(EARLIER_FILE).exists());
         // Nothing left to go on from: uses are still written down.
         std::fs::write(&path, "damaged\n").unwrap();
         append(dir.path(), entry("d")).unwrap();
         assert_eq!(chain(&path), (vec!["d".into()], true));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_history_that_is_a_link_is_not_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let elsewhere = dir.path().join("elsewhere");
+        std::fs::write(&elsewhere, "").unwrap();
+        std::os::unix::fs::symlink(&elsewhere, dir.path().join(AUDIT_FILE)).unwrap();
+        append(dir.path(), entry("a")).unwrap_err();
+        assert_eq!(std::fs::read(&elsewhere).unwrap(), b"");
     }
 }

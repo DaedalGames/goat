@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use base64::Engine;
-use goat2_contracts::{SecretPlaintext, ThreadId};
+use goat2_contracts::{SecretPlaintext, ThreadId, VaultAgentAccessPolicy};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use url::Url;
 use zeroize::Zeroizing;
@@ -34,6 +34,8 @@ const MAX_REDIRECTS: usize = 5;
 
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct SecretBinding {
+    /// The Vault entry, only from a read of its value.
+    pub entry_id: String,
     pub domain: String,
     /// Exact host names, https on port 443 only.
     pub allowed_hosts: Vec<String>,
@@ -103,7 +105,7 @@ pub trait SecretFetchVault: Send + Sync {
         name: &str,
     ) -> Result<Option<(SecretBinding, SecretPlaintext)>, SecretFetchError>;
     /// Writes down that the value goes to the site of `url`. After an error it must not go.
-    fn record_use(&self, name: &str, url: &Url) -> Result<(), SecretFetchError>;
+    fn record_use(&self, saved: &SecretBinding, url: &Url) -> Result<(), SecretFetchError>;
 }
 
 #[async_trait]
@@ -127,6 +129,7 @@ impl HostResolver for SystemHostResolver {
 pub struct ManagedSecretsVaultAdapter<'a> {
     vault: &'a ManagedSecretsVault,
     thread: Option<ThreadId>,
+    without_card: bool,
 }
 
 impl<'a> ManagedSecretsVaultAdapter<'a> {
@@ -134,12 +137,19 @@ impl<'a> ManagedSecretsVaultAdapter<'a> {
         Self {
             vault,
             thread: None,
+            without_card: false,
         }
     }
 
     /// The thread whose agent asks, for the Vault's history.
     pub fn for_thread(mut self, thread: ThreadId) -> Self {
         self.thread = Some(thread);
+        self
+    }
+
+    /// No person was asked, so each read gives the value only while its own record says "use without asking".
+    pub fn without_card(mut self, without_card: bool) -> Self {
+        self.without_card = without_card;
         self
     }
 }
@@ -173,8 +183,10 @@ impl SecretFetchVault for ManagedSecretsVaultAdapter<'_> {
         let named = self.vault.read_named(name);
         Ok(named
             .map_err(|_| SecretFetchError::VaultUnavailable)?
+            .filter(|named| !self.without_card || named.rule() == VaultAgentAccessPolicy::AutoUse)
             .map(|named| {
                 let binding = SecretBinding {
+                    entry_id: named.id,
                     domain: named.domain.unwrap_or_default(),
                     allowed_hosts: named.allowed_hosts,
                     ..Default::default()
@@ -183,16 +195,10 @@ impl SecretFetchVault for ManagedSecretsVaultAdapter<'_> {
             }))
     }
 
-    fn record_use(&self, name: &str, url: &Url) -> Result<(), SecretFetchError> {
+    fn record_use(&self, saved: &SecretBinding, url: &Url) -> Result<(), SecretFetchError> {
         let origin = url.origin().ascii_serialization();
-        let entry = self.vault.find_by_name(name).ok().flatten();
-        entry
-            .and_then(|entry| {
-                self.vault
-                    .record_use(&entry.id, self.thread.as_ref(), &origin)
-                    .ok()
-            })
-            .ok_or(SecretFetchError::VaultUnavailable)
+        let written = (self.vault).record_use(&saved.entry_id, self.thread.as_ref(), &origin);
+        written.map_err(|_| SecretFetchError::VaultUnavailable)
     }
 }
 
@@ -362,7 +368,10 @@ where
                 if !sent.as_ref().is_none_or(same) {
                     return Err(SecretFetchError::HostNotAllowed);
                 }
-                vault.record_use(&request.secret, &url)?;
+                if secret.0.len() < MIN_SECRET_BYTES {
+                    return Err(SecretFetchError::SecretTooShort);
+                }
+                vault.record_use(&saved, &url)?;
                 Ok((addresses, saved, secret))
             };
             // After the first hop a site has the value. The error must not say that nothing was sent, because then the
@@ -487,9 +496,6 @@ impl Hop<'_> {
         secret: &SecretBytes,
         configure: impl Fn(reqwest::ClientBuilder) -> reqwest::ClientBuilder,
     ) -> Result<reqwest::Response, SecretFetchError> {
-        if secret.0.len() < MIN_SECRET_BYTES {
-            return Err(SecretFetchError::SecretTooShort);
-        }
         let username = self.request.username.as_deref();
         let mut headers = HeaderMap::new();
         for (name, value) in render_headers(self.header_templates, secret, username)? {
