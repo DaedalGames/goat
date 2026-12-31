@@ -20,17 +20,22 @@ other sites of an entry. Its value is never part of that form.
 ## Activity and sign-in codes
 
 - **A code takes a click each time.** The host writes every call into the activity, so the page never asks for the next code by
-  itself. The code stands in the page only, never in component state, and goes when it ends or the window loses the focus.
+  itself. The code is never in component state. It is dropped when it ends, when the window loses the focus, also while the answer is
+  on its way, when the page closes, and before the guard would hide it by itself. A code the desktop app cannot protect from
+  screen capture is not shown, and is dropped when it ends.
+- **One button shows and copies**, so the focus stays on it.
 - **Both go through `command`.** On the page of another machine that client refuses them. The named methods of the client would read the
   Vault of the connected host instead. The page does not offer them there.
 - **An activity line can be a use the site refused**, because the host writes it down before the value leaves. The page says so.
-- **A line shows the name an entry has now.** The host keeps only its id, so a deleted entry has no name.
+- **A line has the name from the list on the page.** The host keeps only the id. An entry that was deleted, or added in another window
+  since the list was loaded, has no name there.
 
 ## Known limits
 
 - The page does not say whether the Vault is locked, because no client can read that yet.
 - Logins, cards and 2FA codes are shown but cannot be added here. That needs `create_vault_item`.
-- A browser that is not on this computer sees Edit, and the host refuses the change with a clear message.
+- A browser that is not on this computer sees Edit, Show code and Activity, and the host refuses them with a message in English.
+- GOAT's media and voice features read their key without writing it down, so the activity does not list that. The page says so.
 - The list of other sites is replaced as a whole, so an older open form can bring back a site that was removed elsewhere.
 - A saved value cannot be shown and an earlier password cannot be brought back, because no host can ask for the confirmation yet.
 - The time left of a code follows the clock of this device. When it differs from the host's, the code goes too early or too late.
@@ -38,7 +43,7 @@ other sites of an entry. Its value is never part of that form.
 
 ## Proof
 
-On `caf5c6ab08`, with goat2 `0bcbb62fd1` merged in:
+For the groups and the edit form, on `caf5c6ab08`, with goat2 `0bcbb62fd1` merged in:
 
 - `vitest run --project unit --project unit-compiled` in `apps/web`: 12,262 passed, 3 skipped, 2 failed. `FinalScreenshotCard.test.tsx` and
   `ProofTimelineCard.test.tsx` fail in the same way on plain goat2 `0bcbb62fd1` on that machine.
@@ -46,5 +51,7 @@ On `caf5c6ab08`, with goat2 `0bcbb62fd1` merged in:
 - An independent review compared the texts, the form and the Rotate button with the host code and passed.
 - `typecheck`, the web build, the entry bundle, `check:frontend` and `check:parity` passed on earlier commits of the branch. Only tests
   changed after them.
+
+For the activity and the codes the checks are in the pull request.
 
 NOT RUN: the packaged app, a live host, a screen reader.

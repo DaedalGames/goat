@@ -16,7 +16,8 @@ export interface ActivityPage {
 
 async function ask<T>(client: HostClient | null, body: CommandBody, failed: WebTranslationKey, take: (reply: Record<string, unknown>) => T | null): Promise<VaultRead<T>> {
   if (!client || client.getSnapshot().connection !== "open") return { ok: false, message: webT("settings.secrets.error.notConnected") };
-  const result = await client.command(body).catch(() => null);
+  // The host writes a request for a code down, so after a timeout nobody knows whether it did.
+  const result = await client.command(body, undefined, { readOnly: body.type === "list_vault_audit" }).catch(() => null);
   if (!result?.ok) return { ok: false, message: result?.error?.message ?? webT(failed) };
   const reply: unknown = result.value?.vault;
   const value = isRecord(reply) ? take(reply) : null;

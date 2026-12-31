@@ -11,56 +11,82 @@ import { readCode } from "./vaultReads.ts";
 const everySecond = (onChange: () => void) => visibleInterval(onChange, 1000);
 const never = () => () => {};
 
+/** Shorter than the time after which the guard hides a value by itself. */
+const LONGEST_MS = 55_000;
+
 /** The sign-in code of an entry. It goes away when it ends or the window loses the focus, and a new one takes another click. */
 export function SecretCode({ id }: { readonly id: string }) {
   const webT = useWebT();
   const client = useOptionalHostClient();
   const guard = useProtectedSecret();
-  // The code stands in the page only, never in component state.
+  // Only until the code ends, and never in component state.
   const codeRef = useRef("");
+  const asking = useRef(false);
+  const current = useRef<AbortController | null>(null);
   const [until, setUntil] = useState(0);
-  const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const seconds = useSyncExternalStore(guard.revealed ? everySecond : never, () => Math.max(0, Math.ceil((until - Date.now()) / 1000)));
-  const [attach] = useState(() => (element: HTMLElement | null) => {
-    if (!element) return;
-    element.textContent = codeRef.current;
-    return () => {
-      element.textContent = "";
-      codeRef.current = "";
-    };
+  const seconds = useSyncExternalStore(until > 0 ? everySecond : never, () => Math.max(0, Math.ceil((until - Date.now()) / 1000)));
+  const isShown = guard.revealed && seconds > 0;
+  const isRefused = guard.phase === "masked" && seconds > 0;
+  const [dropOnUnmount] = useState(() => () => () => current.current?.abort());
+  const [write] = useState(() => (element: HTMLElement | null) => {
+    if (element) element.textContent = codeRef.current;
   });
 
   const show = async () => {
+    if (asking.current) return;
+    current.current?.abort();
+    const own = new AbortController();
+    const { signal } = own;
+    current.current = own;
+    asking.current = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    signal.addEventListener("abort", () => {
+      clearTimeout(timer);
+      asking.current = false;
+      codeRef.current = "";
+      setUntil(0);
+    });
+    window.addEventListener("blur", () => own.abort(), { signal });
+    document.addEventListener("visibilitychange", () => own.abort(), { signal });
     guard.mask();
-    setBusy(true);
     setCopied(false);
     setError(null);
     const result = await readCode(client, id);
-    setBusy(false);
-    if (!result.ok) return setError(result.message);
+    if (signal.aborted) return;
+    asking.current = false;
+    if (!result.ok) {
+      own.abort();
+      setError(result.message);
+      return;
+    }
+    const end = Math.min(result.value.until, Date.now() + LONGEST_MS);
     codeRef.current = result.value.code;
-    setUntil(result.value.until);
+    timer = setTimeout(() => {
+      own.abort();
+      guard.mask();
+    }, end - Date.now());
+    setUntil(end);
     guard.toggleReveal();
   };
 
+  const message = isRefused ? webT("settings.secrets.error.codeNotShown") : error;
   return (
-    <div data-secret-code={id} style={{ alignItems: "center", display: "flex", flexWrap: "wrap", gap: 8 }}>
-      {guard.revealed && seconds > 0 ? (
-        <>
-          <span ref={attach} data-secret-code-value="" style={{ ...text(15, INK, 600), ...MONO_TEXT, letterSpacing: "0.12em" }} />
-          <span role="timer" style={{ ...text(12, MUTED), fontVariantNumeric: "tabular-nums" }}>{webT("settings.secrets.code.left", { seconds })}</span>
-          <button type="button" data-secret-btn="secondary" className="goat2-vault-quiet" onClick={() => void guard.copyProtectedValue(codeRef.current).then(setCopied)}>
-            {webT(copied ? "settings.secrets.code.copied" : "settings.secrets.code.copy")}
-          </button>
-        </>
-      ) : (
-        <button type="button" data-secret-btn="secondary" className="goat2-vault-quiet" disabled={busy || !guard.armed} onClick={() => void show()}>
-          {webT("settings.secrets.code.show")}
-        </button>
-      )}
-      {error ? <span role="alert" style={text(12, "var(--goat2-danger, #D83A3A)")}><HostErrorText message={error} /></span> : null}
+    <div ref={dropOnUnmount} data-secret-code={id} style={{ alignItems: "center", display: "flex", flexWrap: "wrap", gap: 8 }}>
+      <span role="status">
+        {isShown ? <span ref={write} data-secret-code-value="" style={{ ...text(15, INK, 600), ...MONO_TEXT, letterSpacing: "0.12em" }} /> : null}
+      </span>
+      {isShown ? <span role="timer" style={{ ...text(12, MUTED), fontVariantNumeric: "tabular-nums" }}>{webT("settings.secrets.code.left", { seconds })}</span> : null}
+      {/* One button for both, so that the focus stays on it. */}
+      <button type="button" data-secret-btn="secondary" className="goat2-vault-quiet" aria-disabled={!guard.armed} onClick={() => {
+        if (!guard.armed) return;
+        if (isShown) void guard.copyProtectedValue(codeRef.current).then(setCopied);
+        else void show();
+      }}>
+        {webT(!isShown ? "settings.secrets.code.show" : copied ? "settings.secrets.code.copied" : "settings.secrets.code.copy")}
+      </button>
+      {message ? <span role="alert" style={text(12, "var(--goat2-danger, #D83A3A)")}><HostErrorText message={message} /></span> : null}
     </div>
   );
 }

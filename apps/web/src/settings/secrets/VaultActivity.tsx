@@ -73,13 +73,17 @@ export function VaultActivity({ activity, secrets, copy, locale, onMore }: {
           ))}
         </ul>
       ) : busy ? (
-        <span role="status" style={text(12, MUTED)}>{copy.loadingLabel}</span>
+        <span role="status" style={text(12, MUTED)}>{webT("settings.secrets.activity.loading")}</span>
       ) : error ? null : (
         <div style={{ ...CARD_STYLE, ...text(13, MUTED) }}>{webT("settings.secrets.activity.empty")}</div>
       )}
       {error ? <div role="alert" style={text(12, "var(--goat2-danger, #D83A3A)")}><HostErrorText message={error} /></div> : null}
       {error || nextCursor ? (
-        <button type="button" data-secret-btn="secondary" disabled={busy} onClick={onMore} style={{ ...SECONDARY_BUTTON, ...disabledStyle(busy), alignSelf: "flex-start" }}>
+        <button type="button" data-secret-btn="secondary" disabled={busy} onClick={(event) => {
+          // This button can go away with the answer.
+          event.currentTarget.closest("section")?.focus({ preventScroll: true });
+          onMore();
+        }} style={{ ...SECONDARY_BUTTON, ...disabledStyle(busy), alignSelf: "flex-start" }}>
           {error ? copy.retryButton : webT("settings.secrets.activity.more")}
         </button>
       ) : null}
