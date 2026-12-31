@@ -115,7 +115,7 @@ it("asks before it replaces a password, keeps a login for a locked Vault and nev
   const save = (username = "ann", updateShownFor: string | null = null) => h.broker.respond(offerId, { action: "save", username, updateShownFor });
   assert.deepEqual([update, await save()], [false, "locked"]);
   locked = false;
-  assert.deepEqual([await save("bob"), h.broker.list()[0]!.update, passwords.get("bob")], ["confirm-update", true, "older"]);
+  assert.deepEqual([await save("bob", "bob"), h.broker.list()[0]!.update, passwords.get("bob")], ["confirm-update", true, "older"]);
   passwords.set("ann", "from another tab");
   assert.deepEqual([await save("ann"), await save("ann"), await save("bob", "ann"), await save("bob", "ann"), await save("bob", "bob")],
     ["confirm-update", "confirm-update", "confirm-update", "confirm-update", "updated"]);
