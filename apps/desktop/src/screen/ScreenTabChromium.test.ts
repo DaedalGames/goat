@@ -275,7 +275,7 @@ describe("Desktop browser path on real Chrome: in-page waitFor and single-hop ve
     await page('<div id="px-captcha" style="height:100px"></div>');
     await cdp?.send("Runtime.evaluate", { expression: "document.addEventListener('pointerdown', () => { window.pressed += 1; }, true); 0" });
     const target = { kind: "selector", selector: "#inert" };
-    for (const [op, request] of [["click", { target }], ["click", { target: { kind: "point", point: { x: 20, y: 20 } } }], ["type_text", { text: "x" }], ["press_key", { key: "Enter" }], ["evaluate", { expression: "pressed = 9" }]] as const)
+    for (const [op, request] of [["click", { target }], ["click", { target: { kind: "point", point: { x: 20, y: 20 } } }], ["type_text", { text: "x" }], ["paste", { target, text: "x" }], ["press_key", { key: "Enter" }], ["evaluate", { expression: "pressed = 9" }]] as const)
       assert.deepEqual(await serve(op, request), { kind: "refused", reason: "bot_challenge" }, op);
     assert.deepEqual((await serve("observe")).value?.challenge, { vendor: "perimeterx", kind: "widget" });
     // The person answered it. Chrome may still give the button's place from before the page moved up, so the click may retry.

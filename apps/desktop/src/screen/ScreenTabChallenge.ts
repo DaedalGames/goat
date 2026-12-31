@@ -4,7 +4,7 @@ import type { AgentTabRef, AutomationPort } from "../preview/automation/Automati
 
 /** Reading, leaving the page and the person's own input stay possible. A saved login or secret keeps its own checks. */
 const COULD_ACT: ReadonlySet<string> = new Set([
-  "click", "type_text", "press_key", "set_value", "select", "drag", "upload", "evaluate", "wait_for_function", "route", "clear_storage",
+  "click", "type_text", "paste", "press_key", "set_value", "select", "drag", "upload", "evaluate", "wait_for_function", "route", "clear_storage",
 ]);
 
 type Port = Pick<AutomationPort, "visibleChallenge" | "wakeAgentTab">;
