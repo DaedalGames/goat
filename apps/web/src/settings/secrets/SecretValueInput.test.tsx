@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { V1I18n } from "../../i18n.tsx";
 import { getSecretsCopy } from "./copy.ts";
 import { generateValue } from "./generateValue.ts";
+import { ForgetSecretValueOnFailure } from "./forgetOnFailure.ts";
 import { SecretCreatePanel } from "./SecretCreatePanel.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -31,14 +32,14 @@ it("makes values of the asked length with each kind of character, and draws a by
   expect([generateValue(3, false), bytes]).toEqual(["Aa2", []]);
 });
 
-it("saves the generated value, and copies it only until somebody changes it", async () => {
+it.each([["typing", false], ["a failed save that clears the form", true]])("saves the generated value, and copies it only until %s", async (_what, clears) => {
   const writeText = vi.fn(async (_: string) => {});
   Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
   const page = document.body.appendChild(document.createElement("div"));
   const root = createRoot(page);
   unmount = () => { act(() => root.unmount()); page.remove(); };
   const onSubmit = vi.fn(async () => ({ ok: false as const, message: "Refused" }));
-  await act(async () => root.render(<V1I18n><SecretCreatePanel copy={getSecretsCopy("en")} onSubmit={onSubmit} onCancel={() => {}} /></V1I18n>));
+  await act(async () => root.render(<V1I18n><ForgetSecretValueOnFailure.Provider value={clears}><SecretCreatePanel copy={getSecretsCopy("en")} onSubmit={onSubmit} onCancel={() => {}} /></ForgetSecretValueOnFailure.Provider></V1I18n>));
   await act(() => vi.advanceTimersByTimeAsync(600));
   const button = (label: string) => [...page.querySelectorAll("button")].find((item) => item.textContent === label);
   const press = (label: string) => act(async () => button(label)!.click());
@@ -50,12 +51,15 @@ it("saves the generated value, and copies it only until somebody changes it", as
   expect(button("Copy generated value")).toBeUndefined();
   await press("Generate");
   const value = input.value;
-  expect([value.length, input.type, page.innerHTML.includes(value)]).toEqual([24, "password", false]);
+  const attributes = [...page.querySelectorAll("*")].flatMap((element) => [...element.attributes].map((attribute) => attribute.value));
+  expect([value.length, input.type, [page.textContent, ...attributes].some((shown) => shown?.includes(value))]).toEqual([24, "password", false]);
   await press("Copy generated value");
-  expect(writeText.mock.calls).toEqual([[value]]);
+  writeText.mockRejectedValueOnce(new Error("denied"));
+  await press("Copy generated value");
+  expect([writeText.mock.calls, page.querySelector('[role="status"]')?.textContent]).toEqual([[[value], [value]], "Couldn't copy the value."]);
   await type(page.querySelector<HTMLInputElement>('[name="secretName"]')!, "shop");
   await press("Save secret");
   expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ name: "shop", value }));
-  await type(input, "typed");
-  expect([button("Copy generated value"), button("Copied")]).toEqual([undefined, undefined]);
+  if (!clears) await type(input, "typed");
+  expect([input.value, button("Copy generated value"), page.querySelector('[role="alert"]')?.textContent]).toEqual([clears ? "" : "typed", undefined, "Refused"]);
 });

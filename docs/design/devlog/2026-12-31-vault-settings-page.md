@@ -36,8 +36,9 @@ other sites of an entry. Its value is never part of that form.
 - **A generated value can be copied until somebody changes it.** The value fields refuse to copy, and nothing shows a value after it was
   saved. Without this button a password made here could not be entered on the site it is for.
 - **The value stands in the input only**, never in component state. The button that copies goes with the first change by the person.
-- **Every character is equally likely.** A random byte that would favour some characters is drawn again, and so is a value without one
-  character of each kind. I, l, O, 0 and 1 are left out, because they look alike.
+- **Every value the generator can return is equally likely.** A random byte that would favour some characters is drawn again, and so is
+  a whole value without one character of each kind. I, l, O, 0 and 1 are left out, because they look alike.
+- **A form that clears its value says so with an input event**, so that the button and the hint go away with the value.
 - **One menu for length and kind**, so that the row does not need a switch beside it.
 
 ## Known limits

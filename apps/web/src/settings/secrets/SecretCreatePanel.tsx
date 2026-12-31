@@ -87,6 +87,7 @@ export function SecretCreatePanel({ copy, onSubmit, onCancel, machineId }: Secre
     protectedSecret.mask();
     if (valueInputRef.current) {
       valueInputRef.current.value = "";
+      valueInputRef.current.dispatchEvent(new Event("input", { bubbles: true }));
     }
   };
 

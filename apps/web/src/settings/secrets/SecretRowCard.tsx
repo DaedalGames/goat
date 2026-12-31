@@ -106,6 +106,7 @@ export function SecretRowCard({ entry, locale, copy, onRotate, onRevoke, onUpdat
     protectedRotate.mask();
     if (rotateInputRef.current) {
       rotateInputRef.current.value = "";
+      rotateInputRef.current.dispatchEvent(new Event("input", { bubbles: true }));
     }
   };
 

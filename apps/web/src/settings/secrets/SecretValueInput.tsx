@@ -1,5 +1,5 @@
-import { useState, type RefObject } from "react";
-import { useWebT } from "../../i18n/index.ts";
+import { useRef, useState, type RefObject } from "react";
+import { useWebT, type WebTranslationKey } from "../../i18n/index.ts";
 import type { ProtectedSecretController } from "../../lib/useProtectedSecret.ts";
 import { MUTED, text } from "../../providers/ui.tsx";
 import { disabledStyle, INPUT_STYLE, SECONDARY_BUTTON, SELECT_STYLE } from "../projects/styles.tsx";
@@ -69,24 +69,42 @@ const KINDS = [
   { length: 64, withSymbols: false },
 ] as const;
 
-/** Fills the input with a random value. That value can be copied until somebody changes it, because it is not shown again later. */
+const STATUS_TEXT = {
+  generated: "settings.secrets.generator.hint",
+  copied: "settings.secrets.code.copied",
+  failed: "settings.secrets.generator.copyFailed",
+} as const satisfies Readonly<Record<string, WebTranslationKey>>;
+
+/** Fills the input with a random value. That value can be copied until it is changed or cleared, because it is not shown again later. */
 export function SecretValueGenerator({ inputRef, guard, disabled, onGenerate }: SecretValueProps & { readonly onGenerate: () => void }) {
   const webT = useWebT();
   const [kind, setKind] = useState(0);
-  const [isGenerated, setIsGenerated] = useState(false);
-  const [isCopied, setIsCopied] = useState(false);
+  const [status, setStatus] = useState<keyof typeof STATUS_TEXT | null>(null);
+  const [round, setRound] = useState(0);
+  const latest = useRef(0);
   const generate = () => {
     const input = inputRef.current;
     const chosen = KINDS[kind];
     if (!input || !chosen) return;
     input.value = generateValue(chosen.length, chosen.withSymbols);
-    // Setting the value sends no event, so the next one is a change by the person.
-    input.addEventListener("input", () => setIsGenerated(false), { once: true });
-    setIsGenerated(true);
-    setIsCopied(false);
+    latest.current += 1;
+    // Setting the value sends no event, so the next one is a change by the person or by the form that clears it.
+    input.addEventListener("input", () => {
+      latest.current += 1;
+      setStatus(null);
+    }, { once: true });
+    setRound(latest.current);
+    setStatus("generated");
     onGenerate();
   };
-  const canCopy = guard.armed && !disabled;
+  const copy = async () => {
+    const value = inputRef.current?.value;
+    if (!value || !guard.armed || disabled) return;
+    const own = latest.current;
+    const isCopied = await guard.copyProtectedValue(value);
+    if (own === latest.current) setStatus(isCopied ? "copied" : "failed");
+  };
+  const cannotCopy = disabled || !guard.armed;
   return (
     <>
       <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
@@ -99,14 +117,15 @@ export function SecretValueGenerator({ inputRef, guard, disabled, onGenerate }: 
             <option key={length} value={index}>{webT(withSymbols ? "settings.secrets.generator.withSymbols" : "settings.secrets.generator.plain", { length })}</option>
           ))}
         </select>
-        {isGenerated ? (
-          <button type="button" data-secret-btn="secondary" disabled={!canCopy} style={{ ...SECONDARY_BUTTON, ...disabledStyle(!canCopy) }}
-            onClick={() => void guard.copyProtectedValue(inputRef.current?.value ?? "").then(setIsCopied)}>
-            {webT(isCopied ? "settings.secrets.code.copied" : "settings.secrets.generator.copy")}
+        {/* Never disabled: a person who comes back from the site keeps the focus here. */}
+        {status ? (
+          <button type="button" data-secret-btn="secondary" aria-disabled={cannotCopy} style={{ ...SECONDARY_BUTTON, ...disabledStyle(cannotCopy) }} onClick={() => void copy()}>
+            {webT("settings.secrets.generator.copy")}
           </button>
         ) : null}
       </div>
-      <div role="status" style={text(12, MUTED)}>{isGenerated ? webT("settings.secrets.generator.hint") : null}</div>
+      {/* The key makes a second value announced too. */}
+      <div role="status" style={text(12, MUTED)}>{status ? <span key={round}>{webT(STATUS_TEXT[status])}</span> : null}</div>
     </>
   );
 }
