@@ -2,6 +2,7 @@ package si.goat.mobile.features.threads.detail
 
 import androidx.compose.runtime.DisposableEffect
 import si.goat.mobile.designsystem.components.fitsClipboard
+import si.goat.mobile.designsystem.components.endCaptureOnRemoval
 import si.goat.mobile.designsystem.l10n.threadCopy
 import si.goat.mobile.features.richcontent.marks.InlineMarkScanner
 import si.goat.mobile.features.richcontent.rememberMessageLinkHandler
@@ -204,7 +205,7 @@ internal fun ThreadFeedList(
                     start = 16.dp, end = 16.dp, top = 12.dp, bottom = threadFeedBottomPadding(hasFloatingChips).dp,
                 ),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize().endCaptureOnRemoval(listState),
             ) {
                 // Otherwise the newest row carries it.
                 if (keyedReversed.isEmpty()) item(key = "live-work", contentType = "live-work") { ThreadLiveWorkSection(visibleRows, extras.controller) }

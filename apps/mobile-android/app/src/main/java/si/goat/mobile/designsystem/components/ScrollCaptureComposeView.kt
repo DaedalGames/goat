@@ -13,17 +13,25 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toAndroidRect
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.AbstractComposeView
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.roundToIntRect
 import java.util.function.Consumer
 
 /** A second request can replace a removed request at exactly the same coordinates. */
 @Composable
-internal fun EndCaptureOnRemoval(identity: Any) {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
-    val owner = LocalView.current.parent as? ScrollCaptureComposeView ?: return
-    DisposableEffect(owner, identity) { onDispose { owner.contentRemoved() } }
+internal fun Modifier.endCaptureOnRemoval(identity: Any): Modifier {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return this
+    val owner = LocalView.current.parent as? ScrollCaptureComposeView ?: return this
+    val region = remember(owner, identity) { Rect() }
+    DisposableEffect(owner, identity) { onDispose { owner.contentRemoved(region) } }
+    return onGloballyPositioned { region.set(it.boundsInWindow().roundToIntRect().toAndroidRect()) }
 }
 
 /** Compose 1.7 keeps the node it found at search time. It can be gone by the time a person starts a long screenshot. */
@@ -37,8 +45,9 @@ internal class ScrollCaptureComposeView(
 
     private var running: SessionTarget? = null
 
-    fun contentRemoved() {
-        running?.onScrollCaptureEnd {}
+    fun contentRemoved(region: Rect) {
+        val capture = running ?: return
+        if (capture.bounds?.let(region::contains) == true) capture.onScrollCaptureEnd {}
     }
 
     override fun dispatchScrollCaptureSearch(localVisibleRect: Rect, windowOffset: Point, targets: Consumer<ScrollCaptureTarget>) {
@@ -53,6 +62,7 @@ internal class ScrollCaptureComposeView(
     }
 
     private inner class SessionTarget(private val found: ScrollCaptureTarget) : ScrollCaptureCallback by found.callback {
+        val bounds get() = found.scrollBounds
         private var active: ScrollCaptureCallback? = null
         private var cancelTile: (() -> Unit)? = null
 
