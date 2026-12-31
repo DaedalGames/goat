@@ -324,7 +324,8 @@ Newest at the bottom.
   confirmation in every mode. A top-level User thread and a top-level conversation of an active local-owner bot have the
   same authority. Gated writes run directly in a `full-access` run a person stands behind and open one approval card in
   other modes and in scheduled or unattended runs. Three actions need a person in every mode: `vaultFenceEnabled`,
-  `machine.decommission` and `identity_set`. The `pen.*` pairing tools are on by default, use the same gate, and return
+  `machine.decommission` and `identity_set`. `secret.fetch` still asks for a secret whose owner chose an ask rule, and refuses
+  one that is never shared. With no rule or "use without asking" it runs directly, without the Vault fence. The `pen.*` pairing tools are on by default, use the same gate, and return
   a new invite once in the tool answer. Receipts, logs, errors and status never keep it. The rule for agents is in
   [AGENTS.md](../AGENTS.md#control-authority-and-approvals-owner-2026-12-31).
 - **Face ID / Touch ID biometric prompts and `biometry_current_set` hardware binding are permanently retired**

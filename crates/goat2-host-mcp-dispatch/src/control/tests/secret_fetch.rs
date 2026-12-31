@@ -7,7 +7,9 @@ use crate::auth::{ACTIVE_OUTSIDE_CLIENT, ClientTokenGrant, ClientTokenMode};
 use crate::mcp::control_extended::{
     fit_secret_fetch_reply, handle_host, handle_secret_fetch_when, run_ended,
 };
+use crate::secrets::vault::items::{ApiKeyPayload, VaultItem, VaultPayload};
 use crate::secrets::{CreateManagedSecretInput, ManagedSecretsVault, system_clock};
+use goat2_contracts::VaultAgentAccessPolicy;
 
 const PATH: &str = "secret.fetch";
 
@@ -25,24 +27,43 @@ fn call_args() -> Value {
     })
 }
 
-fn save_secret_without_site(host: &Host) {
-    ManagedSecretsVault::open(host.options().data_dir.join("secrets"), system_clock())
-        .unwrap()
-        .create(CreateManagedSecretInput {
-            name: "SHOP_KEY".into(),
-            scope: goat2_contracts::SecretScope::Global,
-            domain: None,
-            description: None,
-            value: goat2_contracts::SecretPlaintext::new("shop-canary-value-123456"),
-        })
-        .unwrap();
+fn vault_of(host: &Host) -> ManagedSecretsVault {
+    ManagedSecretsVault::open(host.options().data_dir.join("secrets"), system_clock()).unwrap()
+}
+
+/// An API key without a site.
+fn save_key(host: &Host, name: &str, access: VaultAgentAccessPolicy) {
+    let key = ApiKeyPayload {
+        value: "shop-canary-value-123456".into(),
+        allowed_hosts: Vec::new(),
+    };
+    let item = VaultItem {
+        name: name.into(),
+        domain: None,
+        access,
+        payload: VaultPayload::ApiKey(key),
+    };
+    let scope = goat2_contracts::SecretScope::Global;
+    vault_of(host).create_item(scope, None, item).unwrap();
+}
+
+/// A value from before there were rules. Returns its id.
+fn save_raw(host: &Host, name: &str) -> String {
+    let raw = CreateManagedSecretInput {
+        name: name.into(),
+        scope: goat2_contracts::SecretScope::Global,
+        domain: None,
+        description: None,
+        value: goat2_contracts::SecretPlaintext::new("shop-canary-value-123456"),
+    };
+    vault_of(host).create(raw).unwrap().id
 }
 
 async fn person_run(mode: RuntimeMode) -> (Host, tempfile::TempDir, ThreadId, Caller) {
     let (host, codex, dir) = make_host(sample_probe(None, vec![])).await;
     let cwd = dir.path().display().to_string();
     let (id, caller) = start_person_run(&host, &codex, "secret-fetch", mode, &cwd).await;
-    save_secret_without_site(&host);
+    save_key(&host, "SHOP_KEY", VaultAgentAccessPolicy::AskEveryTime);
     (host, dir, id, caller)
 }
 
@@ -59,9 +80,10 @@ async fn fetch_approved(host: &Host, caller: &Caller, args: Value) -> SurfaceRes
     fetch(host, caller, args).await
 }
 
+/// The owner's rule holds in full access too.
 #[tokio::test]
-async fn outside_full_access_a_person_approves_every_request() {
-    let (host, _dir, id, caller) = person_run(RuntimeMode::Auto).await;
+async fn a_secret_with_an_ask_rule_asks_a_person_for_every_request() {
+    let (host, _dir, id, caller) = person_run(RuntimeMode::FullAccess).await;
     let first = needs_human_id(fetch(&host, &caller, call_args()).await, PATH);
     resolve_request(&host, &id, &first, RequestOutcome::Accept).await;
     let mut next = call_args();
@@ -74,32 +96,86 @@ async fn outside_full_access_a_person_approves_every_request() {
     assert_eq!(code, ErrorCode::PermissionDenied);
 }
 
-/// Full access needs no card and no Vault fence. A Decline in the run and a run without a person count.
+/// In a person's full-access run, without the Vault fence. The request rules come after the gate.
 #[tokio::test]
-async fn full_access_sends_directly_for_a_person_who_did_not_decline() {
+async fn full_access_uses_a_secret_directly_unless_its_rule_asks() {
+    use VaultAgentAccessPolicy::{AlwaysAskOnce, AutoUse, NeverShare};
     let (host, _dir, id, caller) = person_run(RuntimeMode::FullAccess).await;
-    let (_, reason, _) = err_parts(fetch(&host, &caller, call_args()).await);
-    assert_eq!(
-        reason, "host_not_allowed",
-        "the request rules come after the gate"
-    );
+    save_key(&host, "AUTO_KEY", AutoUse);
+    save_key(&host, "ONCE_KEY", AlwaysAskOnce);
+    save_key(&host, "NEVER_KEY", NeverShare);
+    let raw = save_raw(&host, "RAW_KEY");
+    let call = |name: &str, key: &str| {
+        let mut args = call_args();
+        (args["secret"], args["clientRequestId"]) = (json!(name), json!(key));
+        args
+    };
+    for name in ["AUTO_KEY", "RAW_KEY"] {
+        let (_, reason, _) = err_parts(fetch(&host, &caller, call(name, name)).await);
+        assert_eq!(reason, "host_not_allowed", "{name}");
+    }
+    let (_, reason, _) = err_parts(fetch(&host, &caller, call("NEVER_KEY", "never")).await);
+    assert_eq!(reason, "secret_never_shared");
     assert!(opened_grant_requests(&host, &id).is_empty());
-    let unattended = unattended_run(&host, &id).await;
-    needs_human_id(fetch(&host, &unattended, call_args()).await, PATH);
+    for name in ["SHOP_KEY", "ONCE_KEY", "NO_SUCH_KEY"] {
+        needs_human_id(fetch(&host, &caller, call(name, name)).await, PATH);
+    }
 
+    // The list is a plain file. Without its rules the sealed ones still hold.
+    let secrets = host.options().data_dir.join("secrets");
+    let list = secrets.join("managed-secrets.json");
+    let mut edited: Value = serde_json::from_slice(&std::fs::read(&list).unwrap()).unwrap();
+    for entry in edited["entries"].as_array_mut().unwrap() {
+        entry.as_object_mut().unwrap().remove("vault");
+    }
+    std::fs::write(&list, edited.to_string()).unwrap();
+    needs_human_id(
+        fetch(&host, &caller, call("SHOP_KEY", "edited")).await,
+        PATH,
+    );
+    // A record that does not open says nothing about its rule.
+    let mut files = std::fs::read_dir(&secrets)
+        .unwrap()
+        .map(|f| f.unwrap().path());
+    let sealed = files.find(|path| path.to_string_lossy().ends_with(&format!("{raw}.vault")));
+    std::fs::write(sealed.unwrap(), "damaged").unwrap();
+    needs_human_id(
+        fetch(&host, &caller, call("RAW_KEY", "damaged")).await,
+        PATH,
+    );
+    let unattended = unattended_run(&host, &id).await;
+    needs_human_id(
+        fetch(&host, &unattended, call("AUTO_KEY", "wake")).await,
+        PATH,
+    );
+
+    // Other modes ask, and a Decline there holds after the thread is raised to full access.
     let (host, _dir, id, caller) = person_run(RuntimeMode::Auto).await;
-    let asked = needs_human_id(fetch(&host, &caller, call_args()).await, PATH);
+    save_key(&host, "AUTO_KEY", AutoUse);
+    let asked = needs_human_id(fetch(&host, &caller, call("AUTO_KEY", "a")).await, PATH);
     resolve_request(&host, &id, &asked, RequestOutcome::Decline).await;
     raise_to_full_access(&host, &id, "raise").await;
-    let mut next = call_args();
-    next["clientRequestId"] = json!("fetch-2");
-    let (_, reason, _) = err_parts(fetch(&host, &caller, next).await);
+    let (_, reason, _) = err_parts(fetch(&host, &caller, call("AUTO_KEY", "b")).await);
     assert_eq!(reason, "capability_denied");
 }
 
 #[tokio::test]
+async fn a_secret_that_is_never_shared_is_refused_without_asking_a_person() {
+    let (host, _dir, id, caller) = person_run(RuntimeMode::FullAccess).await;
+    save_key(&host, "NEVER_KEY", VaultAgentAccessPolicy::NeverShare);
+    let mut args = call_args();
+    args["secret"] = json!("NEVER_KEY");
+    let (code, reason, _) = err_parts(fetch(&host, &caller, args).await);
+    assert_eq!(
+        (code, &*reason),
+        (ErrorCode::PermissionDenied, "secret_never_shared")
+    );
+    assert!(opened_grant_requests(&host, &id).is_empty());
+}
+
+#[tokio::test]
 async fn the_handler_reaches_the_request_rules_and_stops_at_a_secret_without_a_site() {
-    let (host, _dir, _id, caller) = person_run(RuntimeMode::Auto).await;
+    let (host, _dir, _id, caller) = person_run(RuntimeMode::FullAccess).await;
     let (code, reason, message) = err_parts(fetch_approved(&host, &caller, call_args()).await);
     assert_eq!(code, ErrorCode::PermissionDenied);
     assert_eq!(reason, "host_not_allowed");

@@ -297,8 +297,10 @@ approval in every mode.
   setting that is not a secret), all 36 UCP actions, SSH onboarding, `pen.*`, and saving, rotating and deleting Vault
   secrets, `media-gen` and `speech` keys included. Other modes, and runs no person stands behind, get one approval card in
   the chat. Never answer with a dead end that sends the person to a terminal or a Settings page.
-- **Secrets.** `never share` items are refused with `secret_never_shared`. Values are masked in logs, errors and receipts, and
-  a stored value is never read back in plain text. A one-time invite is in one tool answer and is not kept.
+- **Secrets.** `never share` items are refused with `secret_never_shared`. `secret.fetch` follows an ask rule the owner set
+  on one secret, in `full-access` too. A secret with no rule or with "use without asking" runs directly there. Values are
+  masked in logs, errors and receipts, and a stored value is never read back in plain text. A one-time invite is in one
+  tool answer and is not kept.
 - **Only three guardrails ask in every mode, `full-access` included:** `vaultFenceEnabled`, `machine.decommission` and
   `identity_set`. Adding a fourth needs an owner decision.
 

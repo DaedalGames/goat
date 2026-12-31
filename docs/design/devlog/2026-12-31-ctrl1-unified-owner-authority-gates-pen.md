@@ -36,7 +36,12 @@ Baseline `c848569e7cc` (origin/goat2, 2026-12-31). Read from code at that commit
   `thread.delete_finished` have their own approval code and asked in every mode. They now run directly in a person's
   full-access run. `project.delete` was refused outside full access and now opens a card there. A Decline earlier in the
   run still stands after the thread is raised to full access.
-- **`secret.fetch` no longer needs the Vault fence** to run without a card in a person's full-access run.
+- **`secret.fetch` follows the rule the owner set (owner, 2026-12-31).** #8054 landed during this work. It asked for every
+  secret without a rule and let "use without asking" count only behind the Vault fence. The owner decided that in a
+  person's full-access run a secret with no rule or with "use without asking" is used directly and without the fence, an
+  explicit ask rule still opens a card, and "never share" stays refused. The rule comes from the sealed record, so an edited
+  list cannot turn an ask rule into no rule. That needed "no rule" as its own answer in `goat2-host-secrets` (four small
+  edits, approved for this change).
 - **`pen.*` uses the ordinary write gate.** The approver registry, signed offers, lease argument and invite channel of
   `pen_pairing` had no production path and are deleted, with `humanApproval` and `leaseId` in the tool schemas. An
   approval is bound to the call, the resolved identity and the state generation, and the target is resolved again under

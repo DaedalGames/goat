@@ -952,14 +952,11 @@ async fn bot_write_runs_directly_in_full_access_and_asks_per_call_outside_it() {
 }
 
 /// A person's full-access run passes every gate of the control plane except the decommission of a
-/// machine. Other modes, and full-access runs no person stands behind, ask.
+/// machine and secret.fetch, which follows the secret's own rule. Other modes, and full-access runs no person stands behind, ask.
 #[tokio::test]
 async fn full_access_runs_every_gate_directly_except_a_decommission() {
     let (host, codex, dir) = make_host(sample_probe(None, vec![])).await;
     let cwd = dir.path().display().to_string();
-    let fetch = json!({"secret": "KEY", "url": "https://a.invalid/", "headers": {}, "clientRequestId": "f"});
-    let fetch = serde_json::from_value(fetch).unwrap();
-    let secret = goat2_host_ports::mcp::secret_fetch::secret_fetch_gate_target(&fetch).unwrap();
     let share = goat2_host_ports::mcp::provider_lifecycle::aside_thread_mcp_gate_target("aside");
     let digest = format!("{}|what the card shows", "a".repeat(64));
     let pen = digest.as_str();
@@ -971,7 +968,6 @@ async fn full_access_runs_every_gate_directly_except_a_decommission() {
         ("storage.clean", pen),
         ("machine.trust", "bbbbbbbbbbbbbbbbbbbbbbbbbb:device-1"),
         ("machine.forget", "machine-a"),
-        ("secret.fetch", secret.as_str()),
         ("provider.update", share.as_str()),
         ("workflow.run", "interp=sh;digest=1\nread \"/etc/hosts\""),
         ("pen.pair_machine", pen),

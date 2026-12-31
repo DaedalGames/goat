@@ -16,11 +16,14 @@
 //!   modes require explicit single-call person approval, offer `Accept` /
 //!   `Decline` only (never `AcceptForSession`, and never silently covered by a prior
 //!   `settings.write` "Always allow"), and name `botId` in the `bot.update` approval prompt.
-//! - `machine.trust`, `machine.forget`, `storage.clean`, `secret.fetch`, the mutating `pen.*` tools, and `workflow.run`
+//! - `machine.trust`, `machine.forget`, `storage.clean`, the mutating `pen.*` tools, and `workflow.run`
 //!   with paths outside its workspace: an isolated scope for the exact target or call, `Accept` /
 //!   `Decline` only, never covered by a prior "Always allow". `RuntimeMode::FullAccess` runs them
-//!   directly for a run the person stands behind (owner decision 2026-12-31). The card of
-//!   `secret.fetch` names the secret, the method and the host, and nothing else of the request.
+//!   directly for a run the person stands behind (owner decision 2026-12-31).
+//! - `secret.fetch`: an isolated scope for the exact request, `Accept` / `Decline` only. In
+//!   a person's full access an explicit ask rule of the secret opens a card. No rule and "use without
+//!   asking" run directly. The card names the secret, the method and the host, and
+//!   nothing else of the request.
 //! - `machine.decommission`: a person approves the exact machine and plan in every runtime mode.
 
 use std::collections::{HashMap, HashSet};
@@ -30,6 +33,8 @@ use goat2_contracts::{
     RequestId, RequestKind, RequestOpened, RequestOrigin, RequestOutcome, RunId, RuntimeMode,
     ThreadId, TurnItem, TurnItemBody, TurnItemStatus,
 };
+use goat2_host_secrets::vault::goes_without_card;
+use goat2_host_secrets::{ManagedSecretsVault, system_clock};
 use tokio::sync::OwnedMutexGuard;
 
 use crate::api::{Caller, ErrorCode, Handoff, NextCall, SurfaceResult};
@@ -189,7 +194,8 @@ impl GatePolicy {
                 let secret = format!("{:?}", call.secret);
                 Ok(Self {
                     scope: format!("{SECRET_FETCH_SCOPE}:{}", call.digest),
-                    full_access_bypass: true,
+                    // The secret's own rule decides ([may_use_secret_alone]).
+                    full_access_bypass: false,
                     allow_session: false,
                     // Always the same title: a Decline earlier in the run is found by it.
                     summary: "Allow this agent to use a saved secret?".to_owned(),
@@ -821,6 +827,18 @@ pub async fn fence_and_authorize_write(
         return full_access::shortcut(host, caller, path, &policy, fenced).await;
     }
 
+    if path == "secret.fetch"
+        && matches!(runtime_mode, RuntimeMode::FullAccess)
+        && may_use_secret_alone(host, caller, target).await
+    {
+        let passed = full_access::shortcut(host, caller, path, &policy, fenced).await?;
+        // The owner can change the rule while the log was read.
+        if may_use_secret_alone(host, caller, target).await {
+            return Ok(passed);
+        }
+        return Err(crate::grants::mode_changed());
+    }
+
     let cloned_host = host.clone();
     let thread = caller.thread_id.clone();
     let run = caller.run_id.clone();
@@ -847,6 +865,29 @@ pub async fn fence_and_authorize_write(
             Err(needs_human(&id, path, &policy.handoff_title))
         }
     }
+}
+
+/// Whether this agent uses the secret of this request without a card: a person stands behind its full-access run, and the
+/// owner's rule for the secret allows it (owner 2026-12-31). The Vault fence is not needed.
+pub async fn may_use_secret_alone(host: &Host, caller: &Caller, target: Option<&str>) -> bool {
+    if !crate::grants::full_access_person_run(host, caller).await {
+        return false;
+    }
+    let dir = host.options().data_dir.join("secrets");
+    let target = target.map(str::to_owned);
+    let allowed = tokio::task::spawn_blocking(move || owner_allows_alone(&dir, target.as_deref()));
+    allowed.await.unwrap_or(false)
+}
+
+/// Whether the owner lets agents use the secret of this request without asking, by its sealed rule.
+fn owner_allows_alone(secrets_dir: &std::path::Path, target: Option<&str>) -> bool {
+    target
+        .and_then(goat2_host_ports::mcp::secret_fetch::parse_secret_fetch_gate_target)
+        .and_then(|target| {
+            let vault = ManagedSecretsVault::open(secrets_dir, system_clock()).ok()?;
+            vault.agent_access(target.secret).ok()
+        })
+        .is_some_and(|rule| goes_without_card(rule.as_ref()))
 }
 
 /// Pre-key authorization check for control-plane mutations.
