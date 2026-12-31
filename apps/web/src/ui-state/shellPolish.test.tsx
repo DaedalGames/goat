@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+// discipline-allow: test-bloat-ratio One shell suite covers the More popover, its Apps section, rail preferences and the workspace rail order.
 import { useRailDestinationMeta } from "../app/rail.tsx";
 import { ExpandedImageDialog } from "../components/chat/ExpandedImageDialog.tsx";
 import { act, createElement, useRef, useState } from "react";

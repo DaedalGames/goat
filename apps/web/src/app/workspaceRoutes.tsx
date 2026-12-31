@@ -56,6 +56,14 @@ export const GoatAppsRoute = deferredSurface<Parameters<typeof GoatAppsMode>[0]>
   },
 );
 
+/** The modes that are one deferred surface in the plain frame, with their top bar titles. */
+export const FRAME_MODE_TITLES = { terminals: "nav.terminals", apps: "nav.apps" } as const;
+export const isFrameMode = (mode: UiState["mode"]): mode is keyof typeof FRAME_MODE_TITLES => mode in FRAME_MODE_TITLES;
+
+export function FrameModeRoute({ mode, activeThreadId, ...frame }: Parameters<typeof GoatAppsMode>[0] & { readonly mode: keyof typeof FRAME_MODE_TITLES }) {
+  return mode === "apps" ? <GoatAppsRoute {...frame} activeThreadId={activeThreadId} /> : <TerminalsRoute {...frame} />;
+}
+
 // A bot's split thread pane and worker panel sit in the bot panel slot, so they hold it with the panel's skeleton, and a
 // chunk that did not load says so in that slot with a retry instead of taking the bot screen down.
 export const SplitThreadPaneRoute = deferredSurface<Parameters<typeof SplitThreadPane>[0]>(

@@ -87,10 +87,9 @@ import { ProactiveDot, useProactiveAttention } from "../bot-home/proactiveAttent
 import { HostedFullScreenOverlay, HostedPrimaryHubOfflineBanner, HostedTempSessionCountdown, HostedTopBarActions, hostedAuthGateSnapshot, hostedFullScreenOverlayKind } from "./hostedGate.tsx";
 import { DockedSidebar, WorkspaceCardSync, WithHostCards, botRowsEqual, Disconnected, DesktopHostDownBanner } from "./workspaceParts.tsx";
 import { WorkspaceBannerRows } from "./WorkspaceBannerRows.tsx";
-import { BotChatRoute, GoatAppsRoute, SplitThreadPaneRoute, TerminalsRoute, ThreadModeRoute, WorkerPanelRoute } from "./workspaceRoutes.tsx";
-import { followInstalledApps } from "../goat-apps/appPins.tsx";
-import { onOpenGoatAppsHub } from "../goat-apps/navigation.ts";
-import { useRailAppsModel } from "../goat-apps/railApps.tsx";
+import { BotChatRoute, FRAME_MODE_TITLES, FrameModeRoute, isFrameMode, SplitThreadPaneRoute, ThreadModeRoute, WorkerPanelRoute } from "./workspaceRoutes.tsx";
+import { followInstalledApps, useRailApps } from "../goat-apps/deferredApps.ts";
+import { railSlots } from "./railSlots.ts";
 import { useModeOverlays } from "./modeOverlays.ts";
 import { HelpDocsDialog, ReportProblemDialog } from "../help/deferredHelpDialogs.ts";
 import { openHelpDocs, openReportProblem, useHelpDialogsState } from "../help/helpDialogsStore.ts";
@@ -125,17 +124,16 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   const { client, desktop, build, now, rawTransport } = useHostContext();
   // ratchet-allow react-effect-hooks -- Artifact links, the shelf and source threads navigate for the app's lifetime; saved copies are followed for as long.
   useEffect(() => {
-    const stopFollowing = followSavedArtifacts(client), stopApps = followInstalledApps(rawTransport);
+    const stopFollowing = followSavedArtifacts(client), stopApps = followInstalledApps(rawTransport, () => setUi({ mode: "apps" }));
     const open = () => setUi({ mode: "artifacts" });
     const stopLink = onOpenInArtifacts((artifact) => {
       openArtifactInThreadPanel(ARTIFACTS_PAGE_PANEL_ID, artifactPanelTab(artifact));
       open();
     });
     const stopShelf = onOpenArtifactsStudio(open);
-    const stopAppsHub = onOpenGoatAppsHub(() => setUi({ mode: "apps" }));
     // A source thread opens on the machine that owns it.
     const stopSource = onOpenArtifactSourceThread((id, machine) => setUi(sourceThreadPatch(id, machine)));
-    return () => { stopLink(); stopShelf(); stopAppsHub(); stopSource(); stopFollowing(); stopApps(); };
+    return () => { stopLink(); stopShelf(); stopSource(); stopFollowing(); stopApps(); };
   }, [setUi, client, rawTransport]);
   // ratchet-allow react-effect-hooks -- Apply a revision request to the composer before navigating to its thread.
   useEffect(() => onRequestArtifactRevision((id, machine, prompt) => { appendArtifactRevisionDraft(id, prompt); setUi(sourceThreadPatch(id, machine)); }), [setUi]);
@@ -378,7 +376,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   const resolvedRailDestinations = resolveGoat2RailDestinations(ui.railPrefs, { pullRequestsSupported: forgeEnabled, artifactsAvailable }).map((item) =>
     item.id === "scheduled" && !explicitlyHiddenScheduled ? { ...item, shown: true } : item,
   );
-  const railApps = useRailAppsModel(ui, setUi);
+  const railApps = useRailApps(ui, setUi);
   const railOrder = workspaceRailOrder(ui.railBots, ui.railPrefs?.order, railApps.pinnedIds);
   const defaultOrder = workspaceRailOrder(ui.railBots, [], railApps.pinnedIds);
   const knownIcons = new Set(defaultOrder);
@@ -401,21 +399,13 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   const railJumpLabels = useRailJumpShortcutLabels();
   const railExtraRows = ui.railBots.map((id) => rows.find((r) => r.botId === id)).filter((r): r is BotRowData => !!r && r.role !== "main");
   const shownRailDestinations = resolvedRailDestinations.filter((item) => item.shown);
-  const jumpableIds = new Set<string>([
+  const railSlot = railSlots(railOrder, [
     ...(main ? [MAIN_RAIL_ICON] : []),
     ...railExtraRows.map((r) => botRailIcon(r.botId)),
     THREADS_RAIL_ICON,
     ...shownRailDestinations.map((item) => item.id),
     ...railApps.pinnedIconIds,
-  ]);
-  const railSlotIndex = new Map<string, number>();
-  for (const id of railOrder) {
-    if (jumpableIds.has(id)) railSlotIndex.set(id, railSlotIndex.size);
-  }
-  const railSlot = (id: string, name: string) => {
-    const index = railSlotIndex.get(id) ?? 0;
-    return { index, name, shortcut: railJumpLabels[index] ?? null };
-  };
+  ], railJumpLabels);
   const mainProactive = proactiveAttention && !main?.card?.machine;
   const railIcons = new Map<string, ReactNode>();
   if (main) {
@@ -798,11 +788,8 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
         now={now}
       /><LazyRouteLoaded route="artifacts-content" /></Suspense></LazyRouteBoundary>
     );
-  } else if (ui.mode === "terminals") {
-    // Lane T2: the dedicated Terminals workspace (no chat timeline, composer or drawer), its own chunk.
-    screen = <TerminalsRoute top={renderTopBar(<TopBarTitle>{webT("nav.terminals")}</TopBarTitle>, stamp)} rail={rail} wrapSidebar={responsiveSidebar.effectiveOpen ? wrapFrameSidebar : null} setUi={setUi} />;
-  } else if (ui.mode === "apps") {
-    screen = <GoatAppsRoute top={renderTopBar(<TopBarTitle>{webT("nav.apps")}</TopBarTitle>, stamp)} rail={rail} wrapSidebar={responsiveSidebar.effectiveOpen ? wrapFrameSidebar : null} activeThreadId={ui.threadId} setUi={setUi} />;
+  } else if (isFrameMode(ui.mode)) {
+    screen = <FrameModeRoute mode={ui.mode} top={renderTopBar(<TopBarTitle>{webT(FRAME_MODE_TITLES[ui.mode])}</TopBarTitle>, stamp)} rail={rail} wrapSidebar={responsiveSidebar.effectiveOpen ? wrapFrameSidebar : null} activeThreadId={ui.threadId} setUi={setUi} />;
   } else if (ui.mode === "media") {
     const mediaTop = renderTopBar(<TopBarTitle>{webT("mediaGen.nav")}</TopBarTitle>, stamp);
     screen = (

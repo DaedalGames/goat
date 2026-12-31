@@ -6,6 +6,7 @@ import {
 import type { BridgeChange, GoatAppPermissions, SidebarItem, InstalledGoatApp, LocalRemixResult, PublishPrepareResult } from "./types.ts";
 import { sidebarDeclaration, sidebarItems } from "./sidebarItems.ts";
 import { isLevel2Runtime } from "./types.ts";
+import "../i18n/groups/railMore.ts";
 import { webT } from "../i18n/index.ts";
 
 type InstalledResult = AppsApiResult<InstalledGoatApp>;
