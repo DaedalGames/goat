@@ -69,8 +69,10 @@ class GoatAppsStore {
           if (next.selection?.appId === app.manifest.id) next.selection = undefined;
           return app;
         }
-        return prior.sidebarItems && app.sidebarItems === undefined && sidebarDeclaration(app)
-          ? { ...app, sidebarItems: prior.sidebarItems } : app;
+        if (!prior.sidebarItems || app.sidebarItems !== undefined || !sidebarDeclaration(app)) return app;
+        const withRows = { ...app, sidebarItems: prior.sidebarItems };
+        if (this.agreed.has(app)) this.agreed.add(withRows);
+        return withRows;
       });
       const visible = new Set(patch.installed.filter(a => a.manifest.ui).map(a => a.manifest.id));
       next.openTabIds = next.openTabIds.filter(id => visible.has(id));
@@ -119,19 +121,21 @@ class GoatAppsStore {
     });
   }
 
-  private replace(app: InstalledGoatApp, agreed = false) {
-    if (agreed) this.agreed.add(app);
+  private replace(app: InstalledGoatApp) {
     if (this.loadingPromise) this.changed.set(app.manifest.id, app);
     this.set({ error: null, installed: this.snapshot.installed.map(a => a.manifest.id === app.manifest.id ? app : a) });
   }
 
-  private async update(appId: string, request: Promise<InstalledResult>, sensitive = false): Promise<InstalledResult> {
+  /** `agreed` only when the person was asked about an open page before the request. */
+  private async update(appId: string, request: Promise<InstalledResult>, sensitive = false, agreed = false): Promise<InstalledResult> {
     const generation = this.owner;
     const res = await request;
     if (generation !== this.owner) return stale;
     if (res.ok && res.value.manifest?.id !== appId) return stale;
-    if (res.ok) this.replace(res.value, sensitive);
-    else if (sensitive) return { ...res, message: webT("rail.more.sidebar.error") };
+    if (res.ok) {
+      if (agreed) this.agreed.add(res.value);
+      this.replace(res.value);
+    } else if (sensitive) return { ...res, message: webT("rail.more.sidebar.error") };
     else this.set({ error: res.message });
     return res;
   }
@@ -140,11 +144,11 @@ class GoatAppsStore {
     return this.update(appId, getGoatApp(appId, transport));
   }
 
-  configure(appId: string, { method, ...params }: BridgeChange) {
+  configure(appId: string, { method, ...params }: BridgeChange, agreed = false) {
     return this.update(appId, callAppsRpc(method, { appId, ...params }, json => {
       const app = json.app as InstalledGoatApp | undefined;
       return app?.manifest?.id === appId && app.permissions && app.source ? app : undefined;
-    }), true);
+    }), true, agreed);
   }
 
   hostEvent(input: unknown) {
@@ -212,11 +216,11 @@ class GoatAppsStore {
     if (!input.bundleId || input.bundleId !== app.bundleId) {
       return { ok: false, code: "bundle_changed", message: webT("rail.more.sidebar.error") };
     }
-    return this.approveSidecarConsent(app.manifest.id, input.bundleId, transport);
+    return this.approveSidecarConsent(app.manifest.id, input.bundleId, false, transport);
   }
 
-  approveSidecarConsent(appId: string, bundleId?: string, transport?: AppsHttpTransport | null) {
-    return this.update(appId, setAppPermissions(appId, { sidecarConsent: true, bundleId }, transport), true);
+  approveSidecarConsent(appId: string, bundleId: string | undefined, agreed: boolean, transport?: AppsHttpTransport | null) {
+    return this.update(appId, setAppPermissions(appId, { sidecarConsent: true, bundleId }, transport), true, agreed);
   }
 
   async updateSha(
@@ -231,7 +235,7 @@ class GoatAppsStore {
       this.set({ error: res.message });
       return res;
     }
-    this.replace(res.value, true);
+    this.replace(res.value);
     return res;
   }
 
@@ -250,9 +254,10 @@ class GoatAppsStore {
   async updatePermissions(
     appId: string,
     permissions: Partial<Pick<GoatAppPermissions, "localAgent" | "bots" | "externalAcp" | "network">>,
+    agreed: boolean,
     transport?: AppsHttpTransport | null,
   ): Promise<AppsApiResult<InstalledGoatApp>> {
-    return this.update(appId, setAppPermissions(appId, { permissions }, transport), true);
+    return this.update(appId, setAppPermissions(appId, { permissions }, transport), true, agreed);
   }
 
   async toggleRemix(
@@ -264,7 +269,7 @@ class GoatAppsStore {
     const res = await remixLocalApp(appId, action, transport);
     if (generation !== this.owner) return stale;
     if (!res.ok) this.set({ error: res.message });
-    else if (res.value.app) this.replace(res.value.app, true);
+    else if (res.value.app) this.replace(res.value.app);
     else await this.refresh(transport);
     return generation === this.owner ? res : stale;
   }

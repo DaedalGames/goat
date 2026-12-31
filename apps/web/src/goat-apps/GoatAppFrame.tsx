@@ -32,8 +32,8 @@ export interface GoatAppFrameProps {
   readonly onChipAttached?: ((chip: ComposerAppChip) => void) | undefined;
 }
 
-/** The addresses that a page may reach for as long as it is loaded. */
-const reachOf = ({ manifest, permissions: { network } }: InstalledGoatApp) => JSON.stringify(network && manifest.network?.allowlist);
+/** What a page may reach for as long as it is loaded: the network at all, and the addresses there. */
+const reachOf = ({ manifest, permissions: { network } }: InstalledGoatApp) => network ? ["network", ...manifest.network?.allowlist ?? []] : [];
 
 /** The version and the rights that a page was loaded with. The host ends the page when one of them changes. */
 const pageKey = (app: InstalledGoatApp) => JSON.stringify([app.manifest.id, app.bundleId, app.source.commitSha,
@@ -44,7 +44,8 @@ export function GoatAppFrame(props: GoatAppFrameProps) {
   const [page, setPage] = useState(app);
   const changed = pageKey(page) !== pageKey(app);
   // Someone else's change leaves the page and what was typed there on screen. A page that lost an address goes at once.
-  const reload = changed && (goatAppsStore.isAgreed(app) || page.manifest.id !== app.manifest.id || reachOf(page) !== reachOf(app));
+  const reload = changed && (goatAppsStore.isAgreed(app) || page.manifest.id !== app.manifest.id
+    || reachOf(page).some((address) => !reachOf(app).includes(address)));
   if (reload) setPage(app);
   if (!app.manifest.ui) return null;
   return <AppSession key={pageKey(page) + slot} {...props} app={changed && !reload ? page : app}
