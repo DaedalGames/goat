@@ -8,7 +8,7 @@ import type {
 import { detectHtml5DragSource, executeDragSequence, parseDragTarget } from "./ScreenTabDrag.ts";
 import { clickTargetBlocked, scrollClearOfSticky } from "./ScreenTabClickTarget.ts";
 import { focusLost, readNodeCenter, resolveFieldNode, type LandingBlock, type TargetPoint } from "./ScreenTabInputLanding.ts";
-import { refuseWhileCovered, resolveObservedElementForChecked, resolveTargetNodeUntil, targetWaitEnd } from "./ScreenTabTargetWait.ts";
+import { refuseSeveral, refuseWhileCovered, resolveObservedElementForChecked, resolveTargetNodeUntil, targetWaitEnd } from "./ScreenTabTargetWait.ts";
 import { serveEmulateOp } from "./ScreenTabEmulate.ts";
 import { settleCheckedClick } from "./ScreenTabCheckedClick.ts";
 import { dispatchRichTextSteps, normalizeInputText } from "./ScreenTabRichInput.ts";
@@ -127,13 +127,6 @@ const failStep = (state: StepState, reason: string): ScreenTabOutcome =>
 /** null is not a number of steps. */
 const parseDragSteps = (raw: unknown): number | null | undefined =>
   raw === undefined || (typeof raw === "number" && Number.isSafeInteger(raw) && raw >= 1 && raw <= MAX_DRAG_POINTS) ? raw : null;
-
-// A drag end that fits several elements is refused before the start is scrolled into view. The end itself is looked up after
-// that, because the page may draw other things into its elements while it scrolls.
-async function refuseSeveral(port: AutomationPort, tabRef: AgentTabRef, target: ScreenTabTarget): Promise<ScreenTabOutcome | null> {
-  const found = target.kind === "selector" ? await resolveTargetNode(port, tabRef, target) : null;
-  return found && "kind" in found && found.kind === "refused" && found.reason === "target_ambiguous" ? found : null;
-}
 
 async function resolveTargetPoint(
   port: AutomationPort,

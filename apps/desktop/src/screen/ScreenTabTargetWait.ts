@@ -32,6 +32,13 @@ export async function resolveTargetNodeUntil(
   });
 }
 
+// A drag end that fits several elements is refused before the start is scrolled into view. The end itself is looked up after
+// that, because the page may draw other things into its elements while it scrolls.
+export async function refuseSeveral(port: AutomationPort, tabRef: AgentTabRef, target: ScreenTabTarget): Promise<ScreenTabOutcome | null> {
+  const found = target.kind === "selector" ? await resolveTargetNode(port, tabRef, target) : null;
+  return found && "kind" in found && found.kind === "refused" && found.reason === "target_ambiguous" ? found : null;
+}
+
 export async function resolveObservedElementForChecked(
   port: AutomationPort,
   tabRef: AgentTabRef,
