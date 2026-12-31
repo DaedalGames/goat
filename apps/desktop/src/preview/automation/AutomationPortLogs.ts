@@ -63,6 +63,7 @@ function createConsoleSwitch(session: { send(method: string, params: object): Pr
   let enabling: Promise<void> | undefined;
   let leaving: Promise<unknown> | undefined;
   let replayedUntil = collector.consoleSeenAt;
+  let isStopped = false;
   // On only after off: then V8 repeats all the page logged, and what arrived before is known.
   const turnOn = async (): Promise<void> => {
     await leaving;
@@ -72,7 +73,7 @@ function createConsoleSwitch(session: { send(method: string, params: object): Pr
   };
   const read = async (isAwaited: () => boolean) => {
     // Twice, because the tab may go to another site meanwhile, and the reader wants what that page logged.
-    for (let tries = 0; tries === 0 || (tries < 2 && isAwaited()); tries += 1) {
+    for (let tries = 0; !isStopped && (tries === 0 || (tries < 2 && isAwaited())); tries += 1) {
       collector.consoleWanted = true;
       const asked = (enabling ??= turnOn());
       // A failed enable is asked again by the next reader.
@@ -91,6 +92,8 @@ function createConsoleSwitch(session: { send(method: string, params: object): Pr
     if (enabling) leaving = session.send("Runtime.disable", {}).catch(() => undefined);
     enabling = undefined;
   };
+  /** For good, also for a reader who still waits. */
+  const stop = () => { isStopped = true; turnOff(); };
   const originOf = (url: string) => (URL.canParse(url) ? new URL(url).origin : "null");
   const showsPage = (url: string) => {
     const origin = originOf(url);
@@ -105,7 +108,7 @@ function createConsoleSwitch(session: { send(method: string, params: object): Pr
     if (enabling) collector.origin = originOf(url);
     else showsPage(url);
   };
-  return { enable, turnOff, showsPage, startsAt, isReplay: (loggedAt: number) => loggedAt <= replayedUntil };
+  return { enable, stop, showsPage, startsAt, isReplay: (loggedAt: number) => loggedAt <= replayedUntil };
 }
 
 export const LOG_TIMESTAMP_THRESHOLD_MS = 1_000_000_000_000;
@@ -207,7 +210,7 @@ export function createLogCollectors(deps: {
       offEvent();
       offDetach();
       // A tab given back to the person keeps its session.
-      page.turnOff();
+      page.stop();
     };
     tab.logs = collector;
     void session.send("Page.enable", {}).catch(() => undefined);
