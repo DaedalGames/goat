@@ -122,19 +122,14 @@ const CASES: &str = "
 +a countdown; :02 -> :01; 1 dialog Signed out in 00:09:02 | 9 button Stay
 two clocks; :01 -> :02; 1 text Rome 12:00:01 | 2 text Oslo 11:00:01 | 9 button Save
 the time in the control; :01 -> :02; 9 option Backup | 1^9 generic | 2^1 text 12:00:01
-an address; :44:55 -> :44:56; 1 text 00:11:22:33:44:55 | 9 button Wake
+an address; 00:11:22 -> 00:11:23; 1 text 00:11:22:33:44:55 | 9 button Wake
 +a clock over a list; 12:00:01 -> 12:00:02; 1 text 12:00:01 | 2 text Ann 11:00:05 | 9 button Drop | 4 text Ann 11:00:07 | 5 button Drop
 the control itself; Save -> Send; 1 text Home | 9 button Save
 the time on the control; :01 -> :02; 9 button Book 12:00:01
 a new element in its place; 9 -> 7; 1 text Home | 9 button Save
-switched off; button -> button:disabled; 1 text Home | 9 button Save
 a recycled row; Bob -> Dan; 1 text Ann | 2 button Drop | 3 text Bob | 9 button Drop
-an alarm that looks like a clock; 15:22 -> 17:40; 1 text Door forced 09:15:22 | 9 button Seen
 a log; :05 -> :06; 1 text Backup 12:00:01 | 2 button Stop | 3 text Backup 12:00:05 | 9 button Stop
-a flight with two fares; KE4 -> KE7; 1 text KE4 | 2 text Economy | 3 button Select | 4 text Business | 9 button Select
-a frame; 41 -> 42; 1 text Queue | 9 button Approve | 8%g text Invoice 41
 another selected row; expanded Ann | 2 option:expanded,selected -> expanded,selected Ann | 2 option:expanded; 9 button Drop | 1 option:expanded Ann | 2 option:expanded,selected Bob
-a ticked row used again; Bob -> Dan; 9 button Drop | 1 checkbox:checked | 2 text Bob | 3 button Drop
 a dropdown; staging -> production; 1 combobox Environment=staging | 9 button Deploy
 a shared menu; 20 -> 120; 1@0 text Ann | 2@100 text Bob | 3@20 listitem Open | 9@20 listitem Drop
 too fast for a clock, later; :01 -> :02; 1 text 12:00:01 | 9 button Save

@@ -580,13 +580,14 @@ const FILES: &str = r##"<!doctype html><p id="clock"></p><time id="react"></time
 aria-selected="true"><span>Ann</span><li id="bob" role="option"><span>Bob</span></ul><input id="note" value="yes">
 <div id="photo" style="width:200px;height:200px;background:red"></div><input id="send" type="button" value="Approve">
 <div><b>12:00:03 Check</b> <button>Drop</button></div><div><b>12:00:01 Check</b> <button>Drop</button></div><script>
-let ticks = 0;
 const node = react.appendChild(document.createTextNode(''));
-const show = (ahead) => { clock.textContent = node.data = new Date(Date.now() + ahead).toTimeString().slice(0, 8); };
-show(0); setInterval(() => { show(0); ticks += 1; }, 1000);
-const nextEntry = () => document.querySelectorAll('b').forEach((b) => {
-  b.textContent = b.textContent.replace(/[0-9](?= )/, (s) => +s + 1);
-});
+const show = (ahead, who = '') => {
+  clock.textContent = node.data = who + new Date(Date.now() + ahead).toTimeString().slice(0, 8);
+};
+show(0); setInterval(() => { show(0); dispatchEvent(new Event('tick')); }, 1000);
+const afterTick = (change) => new Promise((done) => addEventListener('tick', () => setTimeout(() => done(change())), { once: true }));
+const later = (text) => text.replace(/[0-9](?= )/, (s) => +s + 1);
+const nextEntry = () => document.querySelectorAll('b').forEach((b) => { b.textContent = later(b.textContent); });
 const hurry = async () => { for (const s of [1, 2, 3, 4, 5]) { show(s * 1000); await 0; } };
 </script>"##;
 
@@ -595,16 +596,14 @@ async fn a_ref_outlives_a_ticking_clock_and_no_other_change() {
     let Some(rig) = Rig::page(FILES).await else {
         return;
     };
-    let code = r#"const tick = (change) =>
-            t.waitForFunction('(window.at ??= ticks) < ticks && delete window.at && (' + change + ', true)');
-        const click = async (change, read = { interactiveOnly: true }) => {
+    let code = r#"const tick = (change) => t.evaluate('afterTick(() => { ' + change + ' })');
+        const click = async (change, send = 2, read = { interactiveOnly: true }) => {
             await tick('1');
             const seen = await t.observe(read);
-            const button = seen.ref(Number(/\[(\d+)\] button/.exec(seen.text)[1]));
             await tick(change);
-            return t.click(button).then(() => 'clicked', (e) => e.code);
+            return t.click(seen.ref(send)).then(() => 'clicked', (e) => e.code);
         };
-        const held = [await click('1', {}), await click('1')];
+        const held = [await click('1', 6, {}), await click('1')];
         const changed = [];
         for (const change of [
             'ann.ariaSelected = null, bob.ariaSelected = true',
@@ -615,12 +614,14 @@ async fn a_ref_outlives_a_ticking_clock_and_no_other_change() {
             'nextEntry()',
             'hurry()',
             'clock.textContent = "01:02:03"',
+            'show(1000, "Bob ")',
         ]) changed.push(await click(change));
+        await tick('1');
         held.push(await click('1'));
         await t.evaluate('ann.append(clock)');
         changed.push(await click('1'));
         return { held, changed };"#;
     let (out, _) = rig.cell((800, 600, 1, false), code).await;
-    let (held, changed) = (["clicked"; 3], ["stale_ref"; 9]);
+    let (held, changed) = (["clicked"; 3], ["stale_ref"; 10]);
     assert_eq!(out, json!({"held": held, "changed": changed}));
 }
