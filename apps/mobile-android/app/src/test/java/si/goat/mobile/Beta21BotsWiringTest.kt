@@ -1,5 +1,9 @@
 package si.goat.mobile
 
+import si.goat.mobile.navigation.WorkspaceTab
+import si.goat.mobile.navigation.LocalGoatNavigator
+import androidx.compose.runtime.CompositionLocalProvider
+import si.goat.mobile.core.ffi.QuotedMessage
 import android.app.Application
 import android.content.ClipData
 import android.content.ClipDescription
@@ -82,6 +86,8 @@ class Beta21BotsWiringTest {
     private lateinit var client: LiveGoatCoreClient
     private lateinit var viewModel: GoatBotFullViewModel
     private var controller: ActivityController<ComponentActivity>? = null
+    private val navigator = GoatNavigator(GoatNavigationState(), GoatDestinationRegistry(), onUnregisteredRoute = {})
+    private val dock get() = navigator.state.dockDraft
 
     @Before
     fun setUp() {
@@ -108,7 +114,7 @@ class Beta21BotsWiringTest {
         }
         walk(controller!!.get().window.decorView)
         ShadowDialog.getShownDialogs().filter { it.isShowing }.mapNotNull { it.window?.decorView }.forEach(::walk)
-        return roots.flatMap { it.semanticsOwner.getAllSemanticsNodes(mergingEnabled = false) }
+        return roots.onEach { it.measureAndLayoutForTest() }.flatMap { it.semanticsOwner.getAllSemanticsNodes(mergingEnabled = false) }
     }
 
     private fun texts(): List<String> = nodes().flatMap { node ->
@@ -210,9 +216,8 @@ class Beta21BotsWiringTest {
         emit(JSONObject().put("type", "cards_caught_up").put("subId", "cards-1"))
         viewModel = GoatBotFullViewModel(service = client.goatBotFull("goat", "env-1"))
         val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().also { controller = it }.get()
-        val navigator = GoatNavigator(GoatNavigationState(), GoatDestinationRegistry(), onUnregisteredRoute = {})
         activity.setContent {
-            GoatNativeTheme {
+            GoatNativeTheme { CompositionLocalProvider(LocalGoatNavigator provides navigator) {
                 GoatBotChatScreen(
                     viewModel = viewModel,
                     onBack = {},
@@ -221,8 +226,9 @@ class Beta21BotsWiringTest {
                     onOpenThread = { _, _ -> },
                     richContentScope = goatBotRichContentScope(client, null, navigator, viewModel),
                     approvalAuthorizer = authorizer,
+                    useAmbientNavigator = true,
                 )
-            }
+            } }
         }
         idle(20)
     }
@@ -426,6 +432,53 @@ class Beta21BotsWiringTest {
         val content = InputContentInfoCompat(imageUri(), ClipDescription("shot", arrayOf("image/png")), null)
         assertTrue(InputConnectionCompat.commitContent(connection!!, info, content, 0, null))
         awaitAttachment()
+    }
+
+    // ---- a message typed in the dock ----
+
+    private fun handOver(text: String) {
+        dock[WorkspaceTab.BOTS] = text
+        dock.hand(WorkspaceTab.BOTS, sends = true)
+    }
+
+    @Test
+    fun theDocksMessageIsSentOnceByTheChatItOpens() {
+        handOver("ship it")
+        dock.keep()
+        assertEquals("Coming back loses nothing", "ship it", dock[WorkspaceTab.BOTS])
+        handOver("ship it")
+        openChat()
+        assertEquals(1, bridge.sentRpcs.count { "ship it" in it.paramsJson })
+        assertEquals("", viewModel.uiState.value.composerText)
+        assertEquals("", dock[WorkspaceTab.BOTS])
+    }
+
+    @Test
+    fun theDocksWordsNeverAnswerAnApprovalAndNeverTakeADraftAlong() {
+        lines.put(approvalItem()).put(approvalLine())
+        handOver("yes")
+        openChat()
+        assertEquals("yes", viewModel.uiState.value.composerText)
+        handOver("ship it")
+        idle()
+        viewModel.updateComposer("half a thought")
+        assertFalse(bridge.sentRpcs.any { it.method == "send_chat_approval" || "yes" in it.paramsJson || "ship it" in it.paramsJson })
+    }
+
+    @Test
+    fun findTakesTheComposersPlaceUntilAQuoteGoesOnThere() {
+        openChat()
+        fun composerIsThere(): Boolean {
+            idle()
+            return nodes().any { "Send message" in it.labels() && it.layoutInfo.isPlaced }
+        }
+        typeInComposer("half a thought")
+        assertTrue(composerIsThere())
+        tap("Find in chat")
+        assertFalse(composerIsThere())
+        assertEquals("half a thought", viewModel.uiState.value.composerText)
+        viewModel.setQuote(QuotedMessage(excerpt = "the answer"))
+        assertTrue(composerIsThere())
     }
 
     // ---- A-24: typed chat approval ----

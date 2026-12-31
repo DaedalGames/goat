@@ -77,7 +77,8 @@ struct WorkspaceDockField: View {
         HStack(alignment: .bottom, spacing: 0) {
             Button { open(false) } label: { Self.plus(palette).goatMinTouchTarget() }
                 .accessibilityLabel(GoatBotChatCopy.addToMessage)
-            TextField(placeholder, text: $draft[tab], axis: .vertical)
+            TextField(placeholder, text: $draft[tab], prompt: Text(placeholder).foregroundStyle(palette.foregroundMuted.color), axis: .vertical)
+                .accessibilityLabel(placeholder)
                 .font(.system(size: 15))
                 .foregroundStyle(palette.foreground.color)
                 .textFieldStyle(.plain)

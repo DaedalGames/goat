@@ -1,5 +1,8 @@
 package si.goat.mobile.features.threads.newtask
 
+import si.goat.mobile.features.threads.detail.ThreadHeaderIcon
+import si.goat.mobile.features.threads.detail.ThreadHeaderAction
+import si.goat.mobile.features.threads.detail.ThreadHeaderBar
 import si.goat.mobile.navigation.WorkspaceTab
 import si.goat.mobile.navigation.DockMessageEffect
 import si.goat.mobile.features.threads.composer.rememberMentionLabels
@@ -32,7 +35,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.CallSplit
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Folder
-import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -102,8 +104,6 @@ fun NewTaskDraftScreen(
     val tr = appCopy()
     val navigator = LocalGoatNavigator.current
     val colors = GoatTheme.colors
-    // RN Thread draft canvas is clean white in Light mode and obsidian screen in Dark mode.
-    val draftCanvas = if (colors.isDark) colors.screen else colors.card
     val requestId = draft.requestId
     val store = flow.store
     val controller = flow.controller
@@ -232,68 +232,45 @@ fun NewTaskDraftScreen(
         alert = NewTaskAlert(tr("Available after the first message"), tr("This action needs a saved thread."))
     }
 
-    Column(Modifier.fillMaxSize().background(draftCanvas).navigationBarsPadding().imePadding()) {
-        NewTaskScreenHeader(
+    Column(Modifier.fillMaxSize().background(colors.screen).navigationBarsPadding().imePadding()) {
+        // The header of an open thread, so nothing moves when the first message makes this one.
+        ThreadHeaderBar(
             title = stringResource(R.string.action_new_thread),
-            containerColor = draftCanvas,
-            allowSidebarToggle = true,
-            onBack = { if (!state.submitting) navigator.goBack() },
-            trailing = if (project != null) {
-                {
-                    NewTaskHeaderActionPill(
-                        actions = listOf(
-                            NewTaskHeaderPillItem(
-                                icon = Icons.Outlined.Terminal,
-                                label = stringResource(R.string.terminal_title),
-                                enabled = !state.submitting,
-                                muted = true,
-                                onClick = requiresSavedThread,
-                            ),
-                            NewTaskHeaderPillItem(
-                                icon = Icons.Outlined.Folder,
-                                label = stringResource(R.string.library_rn_cba3e832ece50257),
-                                enabled = !state.submitting && canOpenFiles,
-                                muted = !canOpenFiles,
-                                onClick = {
-                                    val cwd = draftCwd ?: return@NewTaskHeaderPillItem
-                                    if (canOpenThreadFiles) {
-                                        navigator.navigate(
-                                            GoatRoute.ThreadFiles(
-                                                GoatFilesScope(
-                                                    environmentId = project.environmentId,
-                                                    projectId = project.id,
-                                                    cwd = cwd,
-                                                    projectName = project.title,
-                                                ),
-                                            ),
-                                        )
-                                    } else if (canOpenProjectFiles) {
-                                        navigator.navigate(GoatRoute.ProjectFiles(project.environmentId, project.id))
-                                    }
-                                },
-                            ),
-                            NewTaskHeaderPillItem(
-                                icon = Icons.AutoMirrored.Rounded.CallSplit,
-                                label = "Git",
-                                enabled = !state.submitting,
-                                muted = false,
-                                onClick = {
-                                    if (state.workspaceMode == NewTaskWorkspaceMode.WORKTREE) {
-                                        alert = NewTaskAlert(
-                                            tr("Available after the first message"),
-                                            tr("Start the worktree thread before changing Git."),
-                                        )
-                                    } else {
-                                        requiresSavedThread()
-                                    }
-                                },
-                            ),
-                        ),
-                    )
-                }
-            } else {
-                null
-            },
+            subtitle = project?.let { if (it.isScratch) stringResource(R.string.threads_no_project) else it.title },
+            onNavigateBack = { if (!state.submitting) navigator.goBack() },
+            directActions = if (project == null) emptyList() else listOf(
+                ThreadHeaderAction(
+                    "terminal", stringResource(R.string.terminal_title), ThreadHeaderIcon.TERMINAL, requiresSavedThread, disabled = state.submitting,
+                ),
+                ThreadHeaderAction(
+                    "files", stringResource(R.string.library_rn_cba3e832ece50257), ThreadHeaderIcon.FILES, disabled = !canOpenFiles || state.submitting,
+                    onClick = headerAction@{
+                        val cwd = draftCwd ?: return@headerAction
+                        if (canOpenThreadFiles) {
+                            navigator.navigate(
+                                GoatRoute.ThreadFiles(
+                                    GoatFilesScope(
+                                        environmentId = project.environmentId,
+                                        projectId = project.id,
+                                        cwd = cwd,
+                                        projectName = project.title,
+                                    ),
+                                ),
+                            )
+                        } else if (canOpenProjectFiles) {
+                            navigator.navigate(GoatRoute.ProjectFiles(project.environmentId, project.id))
+                        }
+                    },
+                ),
+                ThreadHeaderAction("git", "Git", ThreadHeaderIcon.GIT, disabled = state.submitting, onClick = {
+                    if (state.workspaceMode == NewTaskWorkspaceMode.WORKTREE) {
+                        alert = NewTaskAlert(tr("Available after the first message"), tr("Start the worktree thread before changing Git."))
+                    } else {
+                        requiresSavedThread()
+                    }
+                }),
+            ),
+            menuItems = emptyList(),
         )
         ParkedShareNotice(requestId, flow, enabled = project != null && !state.submitting)
         if (project == null) {

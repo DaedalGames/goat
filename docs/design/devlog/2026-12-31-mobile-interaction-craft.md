@@ -99,6 +99,14 @@ waits for the owner.
 - Android closes the keyboard when a finger drags into it. `imeNestedScroll` also opens the keyboard at the end of a list, so it is not used.
 - Item 6: centered title, close on the leading side, at most one action on the trailing side. Most iOS sheets already look so.
 
+- PR 2, item 1: the dock field takes text in place and opens a page only to send or for its plus. The words stay in the dock, also through
+  a restart, until the opened composer takes them. That composer sends them through its own path, so consent, key warnings, the queue and
+  the default project of New thread (approved by the coordinator) all apply. Words are only filled in, never sent, when the composer
+  already holds a draft, a quote or a file, when a GOAT approval is open, or when the screen is not ready within 10 seconds.
+- PR 2, item 1: New terminal stays a button, because it takes no words.
+- PR 2, item 2: Find takes only the place of the message bar. Open requests stay on the screen. A quote or an edited message closes Find.
+- PR 2, item 9: a new chat uses the header row and the canvas of an open thread. On Android its canvas was white and the thread's was grey.
+
 ## Proofs
 - Observed: `swift test --filter ScratchDoubleConsentTests`, 3 tests, 3 failures, on the baseline.
 - PR 1, baseline `a7112752fe9`:
@@ -133,4 +141,6 @@ waits for the owner.
 - Notification replies, the Inbox and voice calls still take the provider from the thread list first (`ThreadAIProvider.find`), so they can
   name the last provider of a thread and not the next one. Messages in the phone's queue run with the thread's model of that moment.
 - Review P2, for a later PR: the provider lookup does not follow a cancelled caller.
-- Item 1: what sending from the Threads tab does when no project was chosen.
+- For PR 3: the bot chat shows two controls that close Find, one in the header and one in the find bar.
+- Design audit P2, for a later PR: in Android Add project, switching GitHub publishing on while an ordinary add runs can start a second one
+  (`NewTaskDestinations.kt`). Lock the switch meanwhile and share one guard between both ways to submit.
