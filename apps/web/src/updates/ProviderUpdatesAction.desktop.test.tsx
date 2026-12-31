@@ -317,7 +317,7 @@ describe("desktop update rail", () => {
   });
   it("keeps a menu result separate from later ready events and the guarded restart prompt", async () => {
     const state = { enabled: true, status: "available", currentVersion: "1.0.0", availableVersion: "1.1.0", epoch: "app", seq: 1 };
-    const checkForUpdate = vi.fn(), installUpdate = vi.fn(), acknowledge = vi.fn(async () => true);
+    const checkForUpdate = vi.fn(), installUpdate = vi.fn(), acknowledge = vi.fn(async (_stage: string) => true);
     const downloadUpdate = vi.fn(async () => ({ completed: false, state: { message: "Read only" } }));
     let menu: ((result: import("../env.d.ts").UpdateMenuResult) => void) | undefined;
     let push!: (state: object) => void;
@@ -338,7 +338,7 @@ describe("desktop update rail", () => {
       acknowledge.mockClear();
       await act(async () => menu?.(message));
       expect(result()?.textContent).toContain("Network unavailable");
-      expect(acknowledge).toHaveBeenCalledOnce();
+      expect(acknowledge.mock.calls).toEqual([["claim"], ["shown"]]);
       let seq = 1;
       for (const patch of [{}, { installPolicy: "paused" }, { pendingRestartReason: "running-work" },
         { hostCore: { busyThreads: 2 } }, { errorContext: "install", message: "failed" }]) {

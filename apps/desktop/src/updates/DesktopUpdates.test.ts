@@ -94,26 +94,33 @@ test("Later in the menu never starts a download or restarts a downloaded app", a
   await later();
   assert.equal(updates.getState().status, "downloaded");
   assert.ok(!feed.calls.includes("install"));
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const restart = (elapsed: number) => checkForUpdatesFromMenu({
+    displayName: "GOAT", updates,
+    showMessageBox: async (box) => {
+      assert.equal(box.defaultId, box.cancelId);
+      now += elapsed;
+      return { response: 0 };
+    },
+  });
+  await restart(499);
+  assert.equal(feed.calls.includes("install"), false);
+  await restart(500);
+  assert.equal(feed.calls.filter((call) => call === "install").length, 1);
 });
 
 test("a healthy renderer owns the menu result without a second check or native dialog", async (t) => {
   const { feed, updates } = setup();
   t.after(() => updates.dispose());
-  let opened = 0;
+  const notices: Array<{ title: string; download?: { seq: number } }> = [];
   await checkForUpdatesFromMenu({
-    displayName: "GOAT",
-    updates,
-    showInAppUpdateWindow: async (result) => {
-      opened += 1;
-      assert.equal(result.title, "Update available");
-      assert.equal(result.download?.seq, updates.getState().seq);
-      return true;
-    },
+    displayName: "GOAT", updates,
+    showInAppUpdateWindow: async result => { notices.push(result); return true; },
     showMessageBox: async () => assert.fail("healthy renderer should own the result"),
   });
-  assert.equal(opened, 1);
-  assert.deepEqual(feed.calls.filter((call) => call === "check"), ["check"]);
-  assert.equal(feed.calls.some((call) => call === "download" || call === "install"), false);
+  assert.deepEqual(notices.map(box => [box.title, box.download?.seq]), [["Update available", updates.getState().seq]]);
+  assert.deepEqual(feed.calls.filter(call => ["check", "download", "install"].includes(call)), ["check"]);
   assert.equal(updates.getState().status, "available");
 });
 

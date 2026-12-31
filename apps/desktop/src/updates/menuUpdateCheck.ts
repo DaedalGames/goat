@@ -16,7 +16,9 @@ export interface UpdateMenuNotice {
 export interface MenuUpdateCheckDeps {
   readonly displayName: string;
   readonly translate?: DesktopTranslator;
+  readonly readySnooze?: import("./DesktopUpdaterIpc.ts").DesktopUpdaterIpcController["readySnooze"];
   readonly updates: {
+    getState?(): DesktopUpdateState;
     check(): Promise<{ checked: boolean; state: DesktopUpdateState }>;
     download(): Promise<UpdateActionResult>;
     install(): Promise<UpdateActionResult>;
@@ -35,8 +37,26 @@ function menuPresenter(deps: MenuUpdateCheckDeps, state: DesktopUpdateState) {
     };
     // The renderer owns its actions. Only native responses may continue the native flow.
     if (await deps.showInAppUpdateWindow?.(notice).catch(() => false)) return { response: -1 };
+    if (action === "ready") return nativeReady(deps, state, box);
     return deps.showMessageBox(box);
   };
+}
+
+async function nativeReady(deps: MenuUpdateCheckDeps, state: DesktopUpdateState, box: MessageBoxOptions) {
+  const version = state.stagedVersion ?? state.downloadedVersion ?? state.availableVersion;
+  const snooze = deps.readySnooze?.get();
+  const allowed = version && !state.pendingRestartReason && !state.hostCore && !state.errorContext &&
+    !state.lastInstallFailure && !state.notAppliedVersion && state.installPolicy !== "paused" &&
+    !(snooze?.version === version && snooze.untilMs > Date.now()) && deps.updates.getState?.() === state;
+  if (!allowed) {
+    await deps.showMessageBox({ ...box, buttons: [(deps.translate ?? desktopText)("ok")], defaultId: 0, cancelId: 0 });
+    return { response: -1 };
+  }
+  const since = performance.now();
+  const { response } = await deps.showMessageBox(box);
+  if (deps.updates.getState?.() !== state || deps.readySnooze?.get() !== snooze) return { response: -1 };
+  if (response === 1) deps.readySnooze?.snooze(version);
+  return { response: performance.now() - since < 500 ? -1 : response };
 }
 
 async function presentReady(deps: MenuUpdateCheckDeps, state: DesktopUpdateState, present: ReturnType<typeof menuPresenter>) {
@@ -56,7 +76,7 @@ async function presentReady(deps: MenuUpdateCheckDeps, state: DesktopUpdateState
     message: readyVersion === null ? t("updateReadyGeneric", { name: displayName }) : t("updateReadyVersion", { name: displayName, version: readyVersion }),
     detail: t("updateRestartWarning", { name: displayName }),
     buttons: [t("restart"), t("later")],
-    defaultId: 0,
+    defaultId: 1,
     cancelId: 1,
   }, "ready");
   if (response !== 0) return;

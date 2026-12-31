@@ -4,9 +4,13 @@ type IpcRendererLike = Pick<Electron.IpcRenderer, "invoke" | "on" | "removeListe
 
 export function readySnoozeBridge(ipc: IpcRendererLike) {
   return {
-    onUpdateMenu: (listener: (result: UpdateMenuNotice & { acknowledge(): Promise<boolean> }) => void) => {
-      const receive = (_event: Electron.IpcRendererEvent, { id, notice }: { id: number; notice: UpdateMenuNotice }) => {
-        listener({ ...notice, acknowledge: () => ipc.invoke("goat2:update-menu-shown", id) });
+    onUpdateMenu: (listener: (result: UpdateMenuNotice & { acknowledge(stage: "claim" | "shown"): Promise<boolean> }) => void) => {
+      const receive = (_event: Electron.IpcRendererEvent, { id, notice, deadline }: { id: number; notice: UpdateMenuNotice; deadline: number }) => {
+        if (Date.now() >= deadline) return;
+        listener({ ...notice, acknowledge: async (stage) => {
+          const accepted = await ipc.invoke("goat2:update-menu-shown", id, stage);
+          return accepted === true && (stage === "shown" || Date.now() < deadline);
+        } });
       };
       ipc.on("goat2:update-menu", receive);
       return () => ipc.removeListener("goat2:update-menu", receive);

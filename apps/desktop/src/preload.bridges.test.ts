@@ -21,7 +21,7 @@ interface ExposedPasskeysBridge {
 }
 
 interface ExposedUpdatesBridge {
-  onUpdateMenu(listener: (result: { acknowledge(): Promise<boolean> }) => void): () => void;
+  onUpdateMenu(listener: (result: { acknowledge(stage: "claim" | "shown"): Promise<boolean> }) => void): () => void;
   readonly getUpdateState?: () => Promise<DesktopUpdateState>;
   readonly setUpdateChannel?: (channel: string) => Promise<DesktopUpdateState>;
   readonly setInstallPolicy?: (policy: string) => Promise<DesktopUpdateState>;
@@ -102,11 +102,11 @@ const listenForUpdates = () => {
 describe("preload desktop updater bridge", () => {
   it("acknowledges only the menu result the page accepted", async () => {
     const { desktop, listeners, invokes } = loadPreload();
-    let acknowledge!: () => Promise<boolean>;
+    let acknowledge!: (stage: "claim" | "shown") => Promise<boolean>;
     const off = desktop.onUpdateMenu(result => { acknowledge = result.acknowledge; });
-    listeners.get(IPC_CHANNELS.UPDATE_MENU)?.({}, { id: 3, notice: { title: "Update" } });
-    assert.equal(await acknowledge(), true);
-    assert.deepEqual(invokes.at(-1), { channel: IPC_CHANNELS.UPDATE_MENU_SHOWN, args: [3] });
+    listeners.get(IPC_CHANNELS.UPDATE_MENU)?.({}, { id: 3, deadline: Date.now() + 2000, notice: { title: "Update" } });
+    assert.equal(await acknowledge("shown"), true);
+    assert.deepEqual(invokes.at(-1), { channel: IPC_CHANNELS.UPDATE_MENU_SHOWN, args: [3, "shown"] });
     off();
     assert.equal(listeners.has(IPC_CHANNELS.UPDATE_MENU), false);
   });

@@ -16,12 +16,12 @@ menu check alone in both themes. The revised tests failed for missing result dat
 download details on desktop, and for a missing check result in both web projects.
 
 - `apps/desktop/src/mainReady.ts` captures the existing window before activation can create one.
-  `apps/desktop/src/updates/DesktopUpdaterIpc.ts` accepts one trusted response from that window.
+  `apps/desktop/src/updates/DesktopUpdaterIpc.ts` binds each request to the trusted top frame of that window.
   Loss, navigation, failed delivery or a two-second timeout returns the result to the system dialog.
 - `apps/desktop/src/updates/menuUpdateCheck.ts` supplies the check's localized result, including
   the version, installation restrictions and failures. A download belongs to its updater snapshot.
 - `apps/web/src/updates/UpdateButton.tsx` uses the existing non-modal popover. Only the mounted
-  rail accepts a menu request. A pending result stays hidden until main accepts its ticket.
+  rail accepts a menu request. Main grants a live ticket and watches for a visible mount before dropping the fallback.
   The ready prompt still requires a button press. The existing snooze, half-second guard, active
   work confirmation and main and popout draft checks remain in the restart path.
 - The service version in `apps/desktop/src/hostSupervisor.ts:243-244` belongs to a different owner.
@@ -36,3 +36,12 @@ after ready and available results. The PR records final-head checks, review and 
 
 NOT RUN: live installation, packaged relaunch and real host shutdown. The test feed and demo
 exercise the UI without replacing an app or interrupting running work.
+
+
+## Independent review
+
+Review of `74ee132145e52be861fb280aa974517e690c19a1` identified two restart and delivery risks.
+Closing the window between accepting a request and rendering it must still produce a native result.
+The IPC test now closes, navigates and crashes after the claim. The native fallback defaults to Later
+and verifies the same snapshot, deferral and half-second guard before installing. A mock clock checks
+499 and 500 ms without restarting a real app.

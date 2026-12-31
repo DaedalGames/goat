@@ -63,6 +63,7 @@ export interface InstallDesktopUpdaterIpcOptions<TEvent extends UpdaterIpcEvent 
 }
 
 export interface DesktopUpdaterIpcController {
+  readonly readySnooze: Pick<ReturnType<typeof createReadySnooze>, "get" | "snooze">;
   presentMenuResult(win: BrowserWindow | undefined, notice: UpdateMenuNotice): Promise<boolean>;
   /** Sends the current update state snapshot to a newly loaded renderer target. */
   syncTarget(target: UpdaterBroadcastTarget): void;
@@ -132,12 +133,17 @@ function menuDelivery<TEvent extends UpdaterIpcEvent>(
 ) {
   let disposed = false;
   let nextMenuId = 0;
-  let pending: { id: number; target: Electron.WebContents; win: BrowserWindow; finish(shown: boolean): void } | undefined;
-  ipcMain.handle(IPC_CHANNELS.UPDATE_MENU_SHOWN, (event, id) => {
+  let pending: { id: number; target: Electron.WebContents; win: BrowserWindow; claimed: boolean; finish(shown: boolean): void } | undefined;
+  ipcMain.handle(IPC_CHANNELS.UPDATE_MENU_SHOWN, (event, id, stage) => {
     assertTrusted(event);
     if (!pending || event.sender !== pending.target || pending.id !== id) return false;
     const { win, target } = pending;
     const live = !win.isDestroyed() && win.isVisible() && !target.isDestroyed() && !target.isCrashed() && !target.isLoadingMainFrame();
+    if (stage === "claim" && live && !pending.claimed) {
+      pending.claimed = true;
+      return true;
+    }
+    if (stage !== "shown" || !pending.claimed) return false;
     pending.finish(live);
     return live;
   });
@@ -161,13 +167,14 @@ function menuDelivery<TEvent extends UpdaterIpcEvent>(
           resolve(shown);
         };
         const failed = () => finish(false);
+        const deadline = Date.now() + 2000;
         const timer = setTimeout(failed, 2000);
-        pending = { target, win, id, finish };
+        pending = { target, win, id, claimed: false, finish };
         target.once("destroyed", failed);
         target.once("render-process-gone", failed);
         target.once("did-navigate", failed);
         target.once("unresponsive", failed);
-        try { target.send(IPC_CHANNELS.UPDATE_MENU, { id, notice }); }
+        try { target.send(IPC_CHANNELS.UPDATE_MENU, { id, notice, deadline }); }
         catch { failed(); }
       });
     },
@@ -363,6 +370,7 @@ export function installDesktopUpdaterIpc<TEvent extends UpdaterIpcEvent = Update
   });
 
   return {
+    readySnooze,
     presentMenuResult: menu.presentMenuResult,
     syncTarget(target: UpdaterBroadcastTarget): void {
       if (disposed) return;

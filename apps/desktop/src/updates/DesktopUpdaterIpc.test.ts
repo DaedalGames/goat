@@ -69,13 +69,13 @@ describe("DesktopUpdaterIpc", () => {
         assert.equal(channel, IPC_CHANNELS.UPDATE_MENU);
         if (state === "send failed") throw new Error("closed");
         id++;
-        assert.deepEqual(payload, { id, notice });
+        assert.partialDeepStrictEqual(payload, { id, notice });
       },
     });
     const win = { webContents: target, isDestroyed: () => state === "closed", isVisible: () => state !== "hidden" } as unknown as Electron.BrowserWindow;
     const { controller, ipcMain } = setup({ getBroadcastTargets: () => state === "foreign" ? [] : [target] }, "1.0.0", () => true);
     t.after(() => controller.dispose());
-    const claim = (sender: unknown, ticket: number) => ipcMain.invoke(IPC_CHANNELS.UPDATE_MENU_SHOWN, { sender, senderFrame: {} }, ticket);
+    const claim = (sender: unknown, ticket: number, stage = "claim") => ipcMain.invoke(IPC_CHANNELS.UPDATE_MENU_SHOWN, { sender, senderFrame: {} }, ticket, stage);
     assert.equal(await controller.presentMenuResult(undefined, notice), false);
     for (state of ["closed", "hidden", "destroyed", "crashed", "loading", "foreign"]) {
       assert.equal(await controller.presentMenuResult(win, notice), false);
@@ -85,7 +85,11 @@ describe("DesktopUpdaterIpc", () => {
     for (const event of ["unresponsive", "render-process-gone", "did-navigate", "destroyed", "timeout"]) {
       const pending = controller.presentMenuResult(win, notice);
       if (event === "timeout") t.mock.timers.tick(2000);
-      else target.emit(event);
+      else {
+        assert.equal(await claim(target, id), true);
+        target.emit(event);
+        assert.equal(await claim(target, id, "shown"), false);
+      }
       assert.equal(await pending, false);
       assert.equal(await claim(target, id), false);
       assert.deepEqual(target.eventNames(), []);
@@ -94,6 +98,7 @@ describe("DesktopUpdaterIpc", () => {
     assert.equal(await claim({}, id), false);
     assert.equal(await claim(target, id - 1), false);
     assert.equal(await claim(target, id), true);
+    assert.equal(await claim(target, id, "shown"), true);
     assert.equal(await current, true);
     assert.equal(await claim(target, id), false);
     state = "send failed";

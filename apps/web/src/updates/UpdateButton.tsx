@@ -18,7 +18,7 @@ function readyVersion(state: ReturnType<DesktopUpdatesStore["getSnapshot"]>, inR
   return state.stagedVersion ?? state.downloadedVersion ?? state.availableVersion;
 }
 
-type Notice = Omit<UpdateMenuResult, "acknowledge"> & { claim?: (element: HTMLElement | null) => void };
+type Notice = Omit<UpdateMenuResult, "acknowledge"> & { mounted?: (element: HTMLElement | null) => void };
 
 function useUpdateNotice(inRail: boolean, store: DesktopUpdatesStore, focus: () => void) {
   const t = useWebT();
@@ -27,16 +27,19 @@ function useUpdateNotice(inRail: boolean, store: DesktopUpdatesStore, focus: () 
     if (!inRail || !button) return;
     const unsubscribe = window.goat2Desktop?.onUpdateMenu?.(({ acknowledge, ...result }) => {
       if (!button.isConnected || button.closest("[inert]") || document.hidden || button.checkVisibility?.() === false) return;
-      // Claim only after the popup mounts. Main rejects late claims after showing the native fallback.
-      let claimed = false;
-      const pending: Notice = { ...result, claim(element) {
-        if (!element || claimed) return;
-        claimed = true;
-        void acknowledge().catch(() => false).then((accepted) => {
-          setMenu((current) => current === pending ? (accepted ? result : null) : current);
-        });
-      } };
-      setMenu(pending);
+      // A late claim belongs to the native dialog. Main keeps watching the window until the visible result mounts.
+      void acknowledge("claim").then((accepted) => {
+        if (!accepted || !button.isConnected) return;
+        let reported = false;
+        const notice: Notice = { ...result, mounted(element) {
+          if (!element || reported) return;
+          reported = true;
+          void acknowledge("shown").catch(() => false).then((shown) => {
+            if (!shown) setMenu((current) => current === notice ? null : current);
+          });
+        } };
+        setMenu(notice);
+      }).catch(() => { /* Main still owns delivery. */ });
     });
     return unsubscribe;
   };
@@ -63,7 +66,7 @@ function useUpdateNotice(inRail: boolean, store: DesktopUpdatesStore, focus: () 
     const next = result?.completed ? null : failure(result?.state.message ?? result?.state.installationNotice ?? store.getStoreSnapshot().actionError);
     setMenu((current) => current === pending ? next : current);
   };
-  return { attach, menu, dismiss, restart, download, pending: !!menu?.claim };
+  return { attach, menu, dismiss, restart, download };
 }
 
 function MenuContent({ notice, state, store }: {
@@ -77,7 +80,7 @@ function MenuContent({ notice, state, store }: {
   const offer = menu.download;
   const canDownload = offer && state?.epoch === offer.epoch && state.seq === offer.seq && state.status === "available";
   return <>
-    <PopoverTitle ref={(node) => menu.claim?.(node)}>{menu.title}</PopoverTitle>
+    <PopoverTitle ref={(node) => menu.mounted?.(node)}>{menu.title}</PopoverTitle>
     <div role={menu.warning ? "alert" : "status"} className="mt-1 text-xs leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">
       <p>{menu.message}</p>
       {menu.detail && <p className="mt-1 whitespace-pre-line">{menu.detail}</p>}
@@ -176,7 +179,6 @@ export function UpdateButton({ fleet, side = "right", store = sharedDesktopUpdat
         <PopoverTrigger render={button} />
       </HintTooltip>
       <PopoverPopup side={side} align="end" width="sm" contentGrows finalFocus={trigger}
-        style={notice.pending ? { visibility: "hidden" } : undefined}
         data-update-ready-popover={menu ? undefined : ""} data-update-menu-popover={menu ? "" : undefined}>
         {menu ? <MenuContent notice={notice} state={state} store={store} /> : ready ? <>
           <PopoverTitle>{label}</PopoverTitle>

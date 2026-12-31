@@ -178,7 +178,7 @@ export interface UpdateMenuResult {
   readonly detail?: string;
   readonly warning: boolean;
   readonly download?: { epoch: string; seq: number };
-  acknowledge(): Promise<boolean>;
+  acknowledge(stage: "claim" | "shown"): Promise<boolean>;
 }
 
 export interface DesktopUpdateState {

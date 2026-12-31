@@ -207,6 +207,7 @@ export function desktopMenuActions(input: {
             void lazy.checkForUpdatesFromMenu({
               displayName: DISPLAY_NAME,
               updates: desktopUpdaterBackend.updates,
+              readySnooze: desktopUpdaterBackend.ipc.readySnooze,
               showInAppUpdateWindow: (result) => desktopUpdaterBackend.ipc.presentMenuResult(original, result),
               showMessageBox: (options) => {
                 const win = mainWindow();
