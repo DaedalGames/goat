@@ -151,27 +151,16 @@ async fn evaluate_names_a_failed_expression_and_says_whether_it_ran() {
     let frames = json!({"callFrames": [{"functionName": "parse"}]});
     // The frames as the description of an error shows them while the console is off.
     let shown = json!({"className": "SyntaxError", "description": "SyntaxError: bad\n    at <anonymous>:1:7"});
+    let uncaught = |exception: &Value| json!({"text": "Uncaught", "exception": exception});
+    let mut ran = uncaught(&syntax);
+    ran["stackTrace"] = frames;
+    let promise = json!({"text": "Uncaught (in promise)", "exception": syntax});
     for (details, expected) in [
-        (
-            json!({"text": "Uncaught", "exception": syntax}),
-            refusal("evaluation_failed"),
-        ),
-        (
-            json!({"text": "Uncaught", "exception": syntax, "stackTrace": frames}),
-            threw.clone(),
-        ),
-        (
-            json!({"text": "Uncaught (in promise)", "exception": syntax}),
-            threw.clone(),
-        ),
-        (
-            json!({"text": "Uncaught", "exception": shown}),
-            threw.clone(),
-        ),
-        (
-            json!({"text": "Uncaught", "exception": {"className": "TypeError"}}),
-            threw.clone(),
-        ),
+        (uncaught(&syntax), refusal("evaluation_failed")),
+        (ran, threw.clone()),
+        (promise, threw.clone()),
+        (uncaught(&shown), threw.clone()),
+        (uncaught(&json!({"className": "TypeError"})), threw.clone()),
         (json!({"text": "Uncaught"}), threw.clone()),
     ] {
         for page_hides_frames in [false, true] {
@@ -264,6 +253,7 @@ async fn screenshot_points_without_a_screenshot_are_stale() {
     let shot =
         json!({"kind": "point", "point": {"x": 40, "y": 20, "coordinateSpace": "screenshot"}});
     let css = json!({"kind": "point", "point": {"x": 1, "y": 1}});
+    let path = json!([css["point"], shot["point"]]);
     for (op, request) in [
         ("click", json!({"target": shot})),
         ("click", json!({"target": shot, "timeoutMs": 200})),
@@ -273,18 +263,12 @@ async fn screenshot_points_without_a_screenshot_are_stale() {
         ("set_value", json!({"target": shot, "text": "a"})),
         ("drag", json!({"from": shot, "to": css})),
         ("drag", json!({"from": css, "to": shot})),
-        (
-            "drag",
-            json!({"path": [css["point"].clone(), shot["point"].clone()]}),
-        ),
+        ("drag", json!({"path": path})),
         ("verify_state", json!({"condition": {"target": shot}})),
         ("wait_for", json!({"condition": {"target": shot}})),
     ] {
-        assert_eq!(
-            fixture.op(op, request.clone()).await,
-            refusal("stale_reference"),
-            "{op} {request}"
-        );
+        let pointed = fixture.op(op, request.clone()).await;
+        assert_eq!(pointed, refusal("stale_reference"), "{op} {request}");
     }
     assert_eq!(fixture.transport.inputs(), 0);
 
@@ -294,14 +278,10 @@ async fn screenshot_points_without_a_screenshot_are_stale() {
         .with_tab(|t| t.screenshot_scale = Some((0.5, 0.5, 0.0, 0.0)));
     let clicked = fixture.op("click", json!({"target": shot})).await;
     assert_eq!(clicked["kind"], "ok", "{clicked}");
-    let pressed: Vec<Value> = fixture
-        .transport
-        .sent("Input.dispatchMouseEvent")
-        .into_iter()
-        .filter(|p| p["type"] == "mousePressed")
-        .map(|p| json!([p["x"], p["y"]]))
-        .collect();
-    assert_eq!(pressed, [json!([20.0, 10.0])]);
+    let mut pressed = fixture.transport.sent("Input.dispatchMouseEvent");
+    pressed.retain(|p| p["type"] == "mousePressed");
+    assert_eq!(pressed.len(), 1);
+    assert_eq!([&pressed[0]["x"], &pressed[0]["y"]], [20.0, 10.0]);
 }
 
 /// Clearing a field releases both keys it presses, and shortcuts carry their editing command.
@@ -494,12 +474,8 @@ async fn uploads_without_file_access_go_in_parts() {
 #[tokio::test]
 async fn fetch_checks_the_host_policy_before_the_page_runs() {
     let fixture = Fixture::new(&["bank.example"], |_, _| None).await;
-    let outcome = fixture
-        .op(
-            "fetch",
-            json!({"url": "https://www.bank.example/statement"}),
-        )
-        .await;
+    let request = json!({"url": "https://www.bank.example/statement"});
+    let outcome = fixture.op("fetch", request).await;
     assert_eq!(outcome, refusal("blocked_host"));
     assert!(fixture.transport.sent("Runtime.callFunctionOn").is_empty());
 }
@@ -511,16 +487,13 @@ async fn an_open_names_a_page_that_did_not_load() {
     let lost = json!({"kind": "unknown", "reason": "lost_channel"});
     let failed = json!({"kind": "unknown", "reason": "navigation_failed"});
     let url = "http://127.0.0.1:43123/app";
+    let blocked = refusal("params_not_allowed");
     for (error, download, expected) in [
         ("net::ERR_CONNECTION_REFUSED", false, &failed),
         ("net::ERR_NAME_NOT_RESOLVED", false, &failed),
         ("net::ERR_ABORTED", false, &lost),
         ("net::ERR_FAILED", true, &lost),
-        (
-            "net::ERR_BLOCKED_BY_CLIENT",
-            false,
-            &refusal("params_not_allowed"),
-        ),
+        ("net::ERR_BLOCKED_BY_CLIENT", false, &blocked),
     ] {
         let fixture = Fixture::new(&[], move |method, _| {
             (method == "Page.navigate").then(|| {
@@ -549,12 +522,8 @@ async fn answering_a_dialog_that_is_not_open_says_so() {
     assert!(fixture.transport.sent(ANSWER).is_empty());
 
     let fixture = Fixture::new(&[], |method, _| {
-        (method == ANSWER).then(|| {
-            Err(CdpError::Protocol {
-                code: -32602,
-                message: "No dialog is showing".to_owned(),
-            })
-        })
+        let (code, message) = (-32602, "No dialog is showing".to_owned());
+        (method == ANSWER).then_some(Err(CdpError::Protocol { code, message }))
     })
     .await;
     super::events::handle_transport_event(
@@ -576,17 +545,12 @@ async fn answering_a_dialog_that_is_not_open_says_so() {
 /// only when it landed.
 #[tokio::test]
 async fn loopback_grants_follow_the_navigation() {
-    let url = "http://127.0.0.1:43123/app";
+    let (url, host) = ("http://127.0.0.1:43123/app", "127.0.0.1");
+    let failed = |error| Ok(json!({"frameId": "main-frame-1", "errorText": error}));
     for (answer, lands) in [
         (Ok(json!({"frameId": "main-frame-1"})), true),
-        (
-            Ok(json!({"frameId": "main-frame-1", "errorText": "net::ERR_CONNECTION_REFUSED"})),
-            false,
-        ),
-        (
-            Ok(json!({"frameId": "main-frame-1", "errorText": "net::ERR_BLOCKED_BY_CLIENT"})),
-            false,
-        ),
+        (failed("net::ERR_CONNECTION_REFUSED"), false),
+        (failed("net::ERR_BLOCKED_BY_CLIENT"), false),
         (Err(CdpError::Timeout), false),
         (Err(CdpError::Closed), false),
     ] {
@@ -596,8 +560,8 @@ async fn loopback_grants_follow_the_navigation() {
         let fixture = Fixture::new(&[], move |method, _| {
             (method == "Page.navigate").then(|| {
                 let grants = &during.get().expect("context").grants;
-                assert!(grants.allows_endpoint("127.0.0.1", 43123));
-                assert!(!grants.allows_endpoint("127.0.0.1", 43124));
+                assert!(grants.allows_endpoint(host, 43123));
+                assert!(!grants.allows_endpoint(host, 43124));
                 reply.clone()
             })
         })
@@ -605,12 +569,9 @@ async fn loopback_grants_follow_the_navigation() {
         assert!(context.set(fixture.context.clone()).is_ok());
         fixture.op("navigate", json!({"url": url})).await;
         assert_eq!(fixture.transport.sent("Page.navigate").len(), 1);
-        assert_eq!(fixture.context.grants.allows(url), lands, "{answer:?}");
-        assert_eq!(
-            fixture.context.grants.allows_endpoint("127.0.0.1", 43123),
-            lands,
-            "{answer:?}"
-        );
+        let grants = &fixture.context.grants;
+        assert_eq!(grants.allows(url), lands, "{answer:?}");
+        assert_eq!(grants.allows_endpoint(host, 43123), lands, "{answer:?}");
     }
 }
 
@@ -631,9 +592,8 @@ async fn cookies_are_judged_by_name_and_value() {
         _ => None,
     })
     .await;
-    let outcome = fixture
-        .op("evaluate", json!({"expression": "page()"}))
-        .await;
+    let request = json!({"expression": "page()"});
+    let outcome = fixture.op("evaluate", request).await;
     assert_eq!(
         outcome["value"]["result"],
         "dark theme, yes 1 en-US, session [REDACTED], view [REDACTED]"
