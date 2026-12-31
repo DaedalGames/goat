@@ -198,23 +198,7 @@ async fn remote_control_dynamic_catalog_cwd_binding_suspension_and_mid_session_u
     let _ = client
         .call("initialize", json!({ "protocolVersion": 1 }))
         .await;
-    let (new_resp, _) = client
-        .call(
-            "session/new",
-            json!({ "cwd": proj_dir.to_string_lossy(), "mcpServers": [] }),
-        )
-        .await;
-    let sid = new_resp["result"]["sessionId"]
-        .as_str()
-        .expect("sid")
-        .to_owned();
-    let cfg_opts = new_resp["result"]["configOptions"]
-        .as_array()
-        .expect("configOptions");
-    let model_opt = cfg_opts
-        .iter()
-        .find(|o| o["id"] == "model")
-        .expect("model opt");
+    let (sid, model_opt) = client.open_session(&proj_dir).await;
     assert_eq!(model_opt["_meta"]["transport"], "remote_control");
     let sources = &model_opt["_meta"]["providerSources"];
     assert_eq!(sources[0]["label"], "Opencodex");
@@ -266,12 +250,8 @@ async fn remote_control_dynamic_catalog_cwd_binding_suspension_and_mid_session_u
     assert_eq!(resolved[0]["response"]["account"], false);
 
     // Mid-session switch updates the SAME Aside session in-place via sessions.update.
-    let (upd_resp, _) = client
-        .call(
-            "session/set_config_option",
-            json!({ "sessionId": sid, "configId": "model", "value": "aside/normal" }),
-        )
-        .await;
+    let normal = json!({ "sessionId": sid, "configId": "model", "value": "aside/normal" });
+    let (upd_resp, _) = client.call("session/set_config_option", normal).await;
     assert!(upd_resp.get("error").is_none());
     let updated = updates_sent(&state, 1).await;
     assert_eq!(updated.len(), 1);
@@ -297,12 +277,7 @@ async fn remote_control_payment_required_falls_back_gracefully_to_cli() {
     let _ = client
         .call("initialize", json!({ "protocolVersion": 1 }))
         .await;
-    let (new_resp, _) = client.call("session/new", json!({ "cwd": "" })).await;
-    assert!(new_resp.get("error").is_none());
-    let model_opt = new_resp["result"]["configOptions"]
-        .as_array()
-        .and_then(|a| a.iter().find(|o| o["id"] == "model"))
-        .expect("model opt");
+    let (_, model_opt) = client.open_session("".as_ref()).await;
     assert_eq!(model_opt["_meta"]["transport"], "cli_fallback");
 
     // Unknown session/resume must error instead of silently creating an empty session.
@@ -313,12 +288,8 @@ async fn remote_control_payment_required_falls_back_gracefully_to_cli() {
 
     // Invalid modeId must error instead of silently mapping to full-access.
     let valid_sid = client.new_session().await;
-    let (bad_mode, _) = client
-        .call(
-            "session/set_mode",
-            json!({ "sessionId": valid_sid, "modeId": "unknown-bogus-mode" }),
-        )
-        .await;
+    let bogus = json!({ "sessionId": valid_sid, "modeId": "unknown-bogus-mode" });
+    let (bad_mode, _) = client.call("session/set_mode", bogus).await;
     assert!(bad_mode["error"].is_object(), "{bad_mode}");
 
     client.shutdown().await;

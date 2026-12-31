@@ -125,19 +125,7 @@ speeds = ["standard", "fast", "ultrafast"]
 
     let work_dir = dir.path().join("project-alpha");
     std::fs::create_dir_all(&work_dir).expect("mkdir");
-    let new = json!({ "cwd": work_dir.to_string_lossy(), "mcpServers": [] });
-    let (new_resp, _) = client.call("session/new", new).await;
-    let sid = new_resp["result"]["sessionId"]
-        .as_str()
-        .expect("sessionId")
-        .to_owned();
-    let cfg_opts = new_resp["result"]["configOptions"]
-        .as_array()
-        .expect("configOptions");
-    let model_opt = cfg_opts
-        .iter()
-        .find(|o| o["id"] == "model")
-        .expect("model opt");
+    let (sid, model_opt) = client.open_session(&work_dir).await;
     let sources = &model_opt["_meta"]["providerSources"];
     assert_eq!(sources[0]["label"], "Opencodex");
     assert_eq!(sources[1]["label"], "Aside Free");
@@ -209,21 +197,12 @@ speeds = ["standard", "fast", "ultrafast"]
     }
 
     // Turn 4: cancellation (wait for started marker file, then send session/cancel).
-    let (new_cancel_resp, _) = client
-        .call("session/new", json!({ "cwd": work_dir.to_string_lossy() }))
-        .await;
-    let cancel_sid = new_cancel_resp["result"]["sessionId"]
-        .as_str()
-        .expect("cancel sid")
-        .to_owned();
+    let (cancel_sid, _) = client.open_session(&work_dir).await;
     let prompt_id = client
         .send_request("session/prompt", say(&cancel_sid, "HANG_PLEASE"))
         .await;
     // Wait until fake child proves startup via marker file (bounded polling, no fixed sleep).
-    let mut waited = 0u32;
-    while !started_flag.exists() && waited < 400 {
-        tokio::task::yield_now().await;
-        waited += 1;
+    for _ in 0..1000 {
         if !started_flag.exists() {
             // discipline-allow: test-fixed-sleep bounded readiness poll waiting on fake child start marker
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
