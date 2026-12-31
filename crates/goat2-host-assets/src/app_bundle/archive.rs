@@ -1,44 +1,30 @@
 //! Repository archives (`git archive` zip files) of GOAT apps. An archive is written by a stranger: its
 //! names, sizes and links are checked before a byte is kept, and nothing is unpacked onto the disk.
 
-use std::collections::HashSet;
 use std::io::{Cursor, Read as _, Write as _};
 
-use goat2_contracts::goat_app::{
-    GOAT_APP_MANIFEST_FILE, GOAT_APP_MAX_FILES, GOAT_APP_MAX_MANIFEST_BYTES, GoatAppInvalid,
-    GoatAppManifest, goat_app_mime, goat_app_path_ok,
-};
+use goat2_contracts::goat_app::{GOAT_APP_MANIFEST_FILE, GoatAppInvalid};
 use goat2_host_store::apps::AppFile;
 use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
 
-/// Entries a repository archive may list, the ones an app does not use included.
-const MAX_ENTRIES: usize = 20_000;
-/// Files named to the person as left out.
-const MAX_SKIPPED: usize = 20;
-
-#[derive(Debug)]
-pub struct Unpacked {
-    pub manifest: GoatAppManifest,
-    /// The manifest as its author wrote it, with fields this build does not know.
-    pub manifest_text: String,
-    pub files: Vec<AppFile>,
-    /// The first files of the app's folder that are of no kind an app may hold.
-    pub skipped: Vec<String>,
-}
-
-fn invalid(message: impl Into<String>) -> GoatAppInvalid {
-    GoatAppInvalid(message.into())
-}
+use super::collect::{MAX_ENTRIES, Place, Unpacked, collect, invalid};
 
 fn damaged<E>(_: E) -> GoatAppInvalid {
     invalid("the archive is damaged")
 }
 
+/// The files under the one folder of an archive, `<repo>-<sha>/`.
+struct Repository<'a> {
+    archive: ZipArchive<Cursor<&'a [u8]>>,
+    root: String,
+    names: Vec<String>,
+}
+
 /// The app in the archive of `commit_sha`. git writes the commit an archive was made of into its
 /// comment, so an archive of another commit is refused.
 pub fn unpack(bytes: &[u8], commit_sha: &str) -> Result<Unpacked, GoatAppInvalid> {
-    let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(damaged)?;
+    let archive = ZipArchive::new(Cursor::new(bytes)).map_err(damaged)?;
     if archive.comment() != commit_sha.as_bytes() {
         return Err(invalid("the archive is not of the pinned commit"));
     }
@@ -61,81 +47,38 @@ pub fn unpack(bytes: &[u8], commit_sha: &str) -> Result<Unpacked, GoatAppInvalid
         .and_then(|name| name.split_once('/'))
         .map(|(root, _)| format!("{root}/"))
         .ok_or_else(|| invalid("the archive is empty"))?;
-    let manifest = read(
-        &mut archive,
-        &format!("{root}{GOAT_APP_MANIFEST_FILE}"),
-        GOAT_APP_MAX_MANIFEST_BYTES as u64,
-    )
-    .map_err(|_| invalid("the repository has no readable goat-app.json at its root"))?;
-    let manifest_text = String::from_utf8(manifest).map_err(damaged)?;
-    let manifest = GoatAppManifest::parse(manifest_text.as_bytes())?;
-
-    // A web app is the folder of its page. A program gets its whole repository.
-    let entry = manifest.runtime.entry.as_deref().unwrap_or_default();
-    let folder = match entry.rsplit_once('/') {
-        Some((folder, _)) if manifest.level == 1 => format!("{folder}/"),
-        _ => String::new(),
-    };
-    let mut seen = HashSet::new();
-    let mut files = Vec::new();
-    let mut skipped = Vec::new();
-    let mut left = manifest.runtime.bundle_max_bytes;
-    for name in names {
-        let of_app = |path: &&str| path.starts_with(&folder) && !path.ends_with('/');
-        let Some(path) = name.strip_prefix(&root).filter(of_app) else {
-            continue;
-        };
-        if goat_app_mime(path).is_none() || !goat_app_path_ok(path) {
-            if skipped.len() < MAX_SKIPPED && path != GOAT_APP_MANIFEST_FILE {
-                skipped.push(path.to_owned());
-            }
-            continue;
-        }
-        // One file on a Mac or on Windows, two in the archive.
-        if !seen.insert(path.to_lowercase()) {
-            return Err(invalid("two files differ only in upper and lower case"));
-        }
-        if files.len() == GOAT_APP_MAX_FILES {
-            return Err(invalid(format!(
-                "an app has at most {GOAT_APP_MAX_FILES} files"
-            )));
-        }
-        let bytes = read(&mut archive, &name, left)?;
-        left -= bytes.len() as u64;
-        files.push(AppFile {
-            path: path.to_owned(),
-            bytes,
-        });
-    }
-    if !entry.is_empty() && !files.iter().any(|file| file.path == entry) {
-        return Err(invalid(format!("runtime.entry {entry} is missing")));
-    }
-    Ok(Unpacked {
-        manifest,
-        manifest_text,
-        files,
-        skipped,
+    collect(&mut Repository {
+        archive,
+        root,
+        names,
     })
 }
 
-/// One regular file of at most `most` bytes. What the archive says about its size is not believed.
-fn read(
-    archive: &mut ZipArchive<Cursor<&[u8]>>,
-    name: &str,
-    most: u64,
-) -> Result<Vec<u8>, GoatAppInvalid> {
-    let file = archive.by_name(name).map_err(damaged)?;
-    if !file.is_file() || file.is_symlink() {
-        return Err(invalid("an app may not hold links"));
+impl Place for Repository<'_> {
+    fn names(&mut self, folders: &[String]) -> Result<Vec<String>, GoatAppInvalid> {
+        let of_app = |path: &&str| {
+            !path.ends_with('/') && folders.iter().any(|folder| path.starts_with(folder))
+        };
+        let paths = (self.names.iter()).filter_map(|name| name.strip_prefix(&self.root));
+        Ok(paths.filter(of_app).map(str::to_owned).collect())
     }
-    let mut bytes = Vec::new();
-    file.take(most + 1)
-        .read_to_end(&mut bytes)
-        .map_err(damaged)?;
-    if bytes.len() as u64 > most {
-        return Err(invalid("the app is larger than its limit"));
+
+    /// What the archive says about the size of a file is not believed.
+    fn read(&mut self, path: &str, most: u64) -> Result<Vec<u8>, GoatAppInvalid> {
+        let name = format!("{}{path}", self.root);
+        let file = self.archive.by_name(&name).map_err(damaged)?;
+        if !file.is_file() || file.is_symlink() {
+            return Err(invalid("an app may not hold links"));
+        }
+        let mut bytes = Vec::new();
+        file.take(most + 1)
+            .read_to_end(&mut bytes)
+            .map_err(damaged)?;
+        if bytes.len() as u64 > most {
+            return Err(invalid("the app is larger than its limit"));
+        }
+        Ok(bytes)
     }
-    Ok(bytes)
 }
 
 /// The app as the files of a repository: its manifest and its code, nothing else.

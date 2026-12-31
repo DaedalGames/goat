@@ -25,7 +25,11 @@ fn fixture() -> Fixture {
     let manifest = json!({
         "schemaVersion": 1, "id": "canvas", "slug": "canvas", "name": "Canvas", "level": 1,
         "runtime": {"entry": "index.html", "wasm": true},
-        "ui": {"slots": ["tab"], "defaultSlot": "tab"},
+        "ui": {
+            "slots": ["tab"], "defaultSlot": "tab",
+            "sidebar": {"mode": "micro_frame", "entry": "panel.html", "height": 400}
+        },
+        "network": {"allowlist": ["https://api.example.com"]},
         "permissions": {"storage": true, "composerChip": true},
         "mcp": {"namespace": "app.canvas", "tools": [{"name": "read"}]}
     });
@@ -34,11 +38,12 @@ fn fixture() -> Fixture {
         repo: "canvas".into(),
         commit_sha: "a".repeat(40),
     };
-    let page = AppFile {
-        path: "index.html".into(),
-        bytes: PAGE.into(),
+    let page = |path: &str, text: &str| AppFile {
+        path: path.into(),
+        bytes: text.into(),
     };
-    apps.install(&manifest.to_string(), &source, &[page])
+    let pages = [page("index.html", PAGE), page("panel.html", "<p>panel</p>")];
+    apps.install(&manifest.to_string(), &source.into(), &pages)
         .unwrap();
     let svc = Arc::new(ArtifactRenderService::new(store, false));
     svc.set_apps(apps.clone());
@@ -50,12 +55,24 @@ fn fixture() -> Fixture {
 }
 
 impl Fixture {
-    fn open(&self) -> AppRender {
+    fn open_in(&self, sidebar: bool) -> AppRender {
         let shell = ArtifactRenderShell {
             kind: ArtifactShellKind::Desktop,
             origin: Some("goat2://app".into()),
         };
-        self.svc.open_app("canvas", &shell).unwrap()
+        self.svc.open_app("canvas", &shell, sidebar).unwrap()
+    }
+
+    fn open(&self) -> AppRender {
+        self.open_in(false)
+    }
+
+    fn policy(&self, frame: &AppRender) -> String {
+        let mut headers = frame_headers(&FrameAncestor::Origin("goat2://app".into()));
+        self.svc.app_policy(token(frame), &mut headers);
+        assert!(headers.contains(&("x-dns-prefetch-control", "off".into())));
+        let policy = |(name, value)| (name == "content-security-policy").then_some(value);
+        headers.into_iter().find_map(policy).unwrap()
     }
 
     fn call(&self, frame: &AppRender, op: &str, mut body: Value) -> Result<Value, StorageRefusal> {
@@ -78,13 +95,17 @@ fn handle(frame: &AppRender) -> Option<&str> {
     frame.render.bridge_handle.as_deref()
 }
 
+fn token(frame: &AppRender) -> &str {
+    frame.render.render_url.split('/').nth(4).unwrap()
+}
+
 #[test]
 fn an_app_frame_keeps_its_own_storage_until_the_app_changes() {
     let f = fixture();
     let (one, two) = (f.open(), f.open());
     assert!(one.composer_chip && one.tools);
-    let token = one.render.render_url.split('/').nth(4).unwrap();
-    let (html, _) = f.svc.serve(token, RENDER_SLUG).unwrap();
+    let token = token(&one);
+    let (html, _) = f.svc.serve(token, RENDER_SLUG, false).unwrap();
     // The app's page lies whole inside the page that keeps it from going elsewhere.
     let (seal, page) = html.split_once(" srcdoc=\"").unwrap();
     assert!(seal.contains("parent.postMessage(ev.data,\"goat2://app\",ev.ports)"));
@@ -99,7 +120,6 @@ fn an_app_frame_keeps_its_own_storage_until_the_app_changes() {
     assert!(page.contains("bridges:[\"storage\",\"composer\",\"tools\"]"));
     assert!(page.contains("__goatSandboxEgressLocked"));
     assert!(page.ends_with("<p>canvas</p>"));
-    assert!(f.svc.runs_wasm(token));
 
     let set = |frame, value: &str, rev: u64, keep: bool| {
         let body = json!({"key": "doc", "value": value, "expectedRev": rev, "keepConflict": keep});
@@ -122,10 +142,68 @@ fn an_app_frame_keeps_its_own_storage_until_the_app_changes() {
     // Changed code ends the frames of the old code.
     let remix = Remix::from([("index.html".into(), Some(b"<p>mine</p>".to_vec()))]);
     f.apps.remix("canvas", Some(&remix)).unwrap();
-    assert_eq!(f.svc.serve(token, RENDER_SLUG), Err(RenderError::NotFound));
+    let gone = f.svc.serve(token, RENDER_SLUG, false);
+    assert_eq!(gone, Err(RenderError::NotFound));
     f.svc.end_app("canvas");
     assert_eq!(set(&one, "c", 1, false), Err(StorageRefusal::FORBIDDEN));
     assert!(f.svc.state().generations.is_empty());
+}
+
+/// The panel shows another page of the app and can do nothing but show it. Its shell reads it as text, without the
+/// sealing page, whose child frame the shell's own frame page would remove.
+#[test]
+fn a_sidebar_panel_has_no_bridge_and_closes_by_its_number() {
+    let f = fixture();
+    let (page, panel) = (f.open(), f.open_in(true));
+    assert_eq!(handle(&panel), None);
+    assert!(!panel.tools && !panel.composer_chip && !panel.render.capabilities.storage);
+    let numbers = [&page, &panel].map(|frame| frame.render.frame_generation);
+    assert!(numbers[0] < numbers[1] && numbers[1] < 1 << 53);
+
+    let shell = |origin| f.svc.is_shell_of_app(token(&panel), origin);
+    assert!(shell(Some("goat2://app")) && !shell(Some("https://evil.example")) && !shell(None));
+    let (text, _) = f.svc.serve(token(&panel), RENDER_SLUG, true).unwrap();
+    assert!(text.ends_with("<p>panel</p>") && !text.contains("<iframe"));
+    assert!(text.contains("__goatSandboxEgressLocked") && !text.contains("goat.bridge.hello"));
+    let (text, _) = f.svc.serve(token(&page), RENDER_SLUG, true).unwrap();
+    assert!(text.contains("var shell=\"goat2://app\"") && !text.contains("<iframe"));
+
+    let close = |app: &str, frame: &AppRender| {
+        f.svc.close_app_frame(app, frame.render.frame_generation);
+        let open = [&page, &panel].map(|f_| f.svc.serve(token(f_), RENDER_SLUG, false).is_ok());
+        (open[0], open[1])
+    };
+    assert_eq!(close("other", &panel), (true, true));
+    assert_eq!(close("canvas", &panel), (true, false));
+    f.svc.close_app_frame("canvas", u64::MAX);
+    assert!(f.call(&page, "keys", json!({})).is_ok());
+    assert_eq!(close("canvas", &page), (false, false));
+    assert_eq!(
+        f.call(&page, "keys", json!({})),
+        Err(StorageRefusal::FORBIDDEN)
+    );
+}
+
+/// Only the owner opens a page to the network, only to the named origins, and the page itself goes nowhere.
+#[test]
+fn an_allowed_origin_widens_connect_src_and_nothing_else() {
+    let f = fixture();
+    let closed = f.policy(&f.open());
+    assert!(closed.contains("; connect-src blob: data:; "), "{closed}");
+    assert!(closed.contains("; script-src 'wasm-unsafe-eval' 'unsafe-inline'; "));
+    let allow = |app: &mut goat2_host_store::apps::AppRecord| {
+        app.permissions.network = true;
+        Ok(())
+    };
+    f.apps.configure("canvas", allow).unwrap();
+    let frame = f.open();
+    let open = f.policy(&frame);
+    let widened = "connect-src https://api.example.com blob: data:";
+    assert_eq!(open, closed.replace("connect-src blob: data:", widened));
+    assert!(open.contains("; frame-src 'none'; ") && open.contains("; form-action 'none'; "));
+    let (html, _) = f.svc.serve(token(&frame), RENDER_SLUG, true).unwrap();
+    let own_fetch = html.find("origins=[\"https://api.example.com\"]").unwrap();
+    assert!(own_fetch < html.find("__goatSandboxEgressLocked").unwrap());
 }
 
 #[tokio::test]
@@ -196,7 +274,7 @@ async fn a_tool_call_goes_to_the_newest_open_frame_and_only_an_answer_ends_it_we
 
     let closing = async {
         tokio::task::yield_now().await;
-        f.svc.close_app_frame(handle(&newest).unwrap());
+        (f.svc).close_app_frame("canvas", newest.render.frame_generation);
     };
     let (answer, ()) = tokio::join!(call(5_000), closing);
     assert_eq!(answer, Err(RelayError::NotOpen));

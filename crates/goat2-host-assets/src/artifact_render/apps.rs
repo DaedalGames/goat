@@ -7,8 +7,9 @@ use std::time::Duration;
 
 use goat2_contracts::{
     ARTIFACT_RENDER_TTL_MS, ArtifactRender, ArtifactRenderShell, ArtifactVersionId,
+    goat_app::GoatAppSlot,
 };
-use goat2_host_store::apps::{AppStore, AppStoreError, storage_id};
+use goat2_host_store::apps::{AppRecord, AppStore, AppStoreError, Runner, storage_id};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -20,7 +21,10 @@ use crate::app_bundle::document::{AppPage, Bundle, app_page};
 
 /// Frames opened over HTTP have no socket whose number they could use. Every open is a session of its
 /// own, above every socket's number, so two windows of one app do not end each other.
-static SESSIONS: AtomicU64 = AtomicU64::new(1 << 63);
+const SESSIONS: u64 = 1 << 63;
+/// The number of each frame within [SESSIONS]. It is also the generation its shell closes it by, which a browser
+/// reads exactly only while it is small.
+static FRAMES: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -28,19 +32,13 @@ pub struct AppRender {
     #[serde(flatten)]
     pub render: ArtifactRender,
     pub app_id: String,
+    /// Where the frame is, when it is not the app's own page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub slot: Option<GoatAppSlot>,
     /// The frame may put a chip into the composer.
     pub composer_chip: bool,
     /// The frame answers the app's tool calls, so its shell has to wait on the event feed.
     pub tools: bool,
-}
-
-/// Lets a page compile the WebAssembly its bundle holds. Nothing else changes.
-pub(super) fn allow_wasm(headers: &mut [(&'static str, String)]) {
-    for (name, value) in headers {
-        if *name == "content-security-policy" {
-            *value = value.replacen("script-src ", "script-src 'wasm-unsafe-eval' ", 1);
-        }
-    }
 }
 
 /// The app's page inside a page of GOAT's. A sandboxed page may still send itself anywhere, with data in the
@@ -64,32 +62,43 @@ impl ArtifactRenderService {
         let _ = self.apps.set(apps);
     }
 
-    /// A frame of the app as it is installed now (blocking: reads the store).
+    /// A frame of the app as it is installed now (blocking: reads the store). The one in the sidebar shows another page
+    /// and gets no bridge.
     pub fn open_app(
         &self,
         app_id: &str,
         shell: &ArtifactRenderShell,
+        sidebar: bool,
     ) -> Result<AppRender, RenderError> {
         let ancestor = shell_ancestor(shell, self.allow_dev_origins)?;
         let apps = self.apps.get().ok_or(RenderError::NotFound)?;
         let app = apps.get(app_id).map_err(|_| RenderError::NotFound)?;
-        if app.manifest.runtime.entry.is_none() {
-            return Err(RenderError::NotRenderable);
-        }
-        let granted = FrameBridges {
-            storage: app.permissions.storage,
-            ai: false,
-            composer: app.permissions.composer_chip,
-            tools: app.manifest.level == 1 && !app.manifest.tools().is_empty(),
+        let page = if sidebar {
+            app.manifest.sidebar_page()
+        } else {
+            app.manifest.runtime.entry.as_deref()
         };
+        let page = page.ok_or(RenderError::NotRenderable)?.to_owned();
+        let granted = if sidebar {
+            FrameBridges::default()
+        } else {
+            FrameBridges {
+                storage: app.permissions.storage,
+                ai: false,
+                composer: app.permissions.composer_chip,
+                tools: app.runner() == Runner::Page && !app.manifest.tools().is_empty(),
+            }
+        };
+        let frame = FRAMES.fetch_add(1, Ordering::Relaxed);
         let render = self.mint(Mint {
             owner: OwnerSession {
-                conn_id: SESSIONS.fetch_add(1, Ordering::Relaxed),
+                conn_id: SESSIONS + frame,
                 alive: Arc::new(AtomicBool::new(true)),
             },
             ancestor,
-            asked: true,
+            asked: !sidebar,
             granted,
+            earlier: frame - 1,
             version: 1,
             version_id: ArtifactVersionId::new(format!(
                 "{}{}",
@@ -101,6 +110,7 @@ impl ArtifactRenderService {
             source: Source::App {
                 app_id: app_id.to_owned(),
                 bundle_id: app.bundle_id,
+                page,
             },
         });
         self.forget_ended_apps();
@@ -112,35 +122,53 @@ impl ArtifactRenderService {
             tools: granted.tools && render.bridge_handle.is_some(),
             render,
             app_id: app_id.to_owned(),
+            slot: sidebar.then_some(GoatAppSlot::Sidebar),
         })
     }
 
-    pub(super) fn app_page(&self, app_id: &str, bundle_id: &str) -> Result<AppPage, RenderError> {
+    pub(super) fn app_page(
+        &self,
+        app_id: &str,
+        bundle_id: &str,
+        page: &str,
+    ) -> Result<AppPage, RenderError> {
         let apps = self.apps.get().ok_or(RenderError::NotFound)?;
         let app = apps.get(app_id).map_err(|_| RenderError::NotFound)?;
-        let Some(entry) =
-            (app.manifest.runtime.entry.as_ref()).filter(|_| app.bundle_id == bundle_id)
-        else {
+        if app.bundle_id != bundle_id {
             return Err(RenderError::NotFound);
-        };
+        }
         let bundle = (app.files.iter())
             .map(|(path, file)| Ok((path.clone(), apps.read_file(file)?)))
             .collect::<Result<Bundle, AppStoreError>>()
             .map_err(|_| RenderError::NotRenderable)?;
-        app_page(entry, &bundle).map_err(|_| RenderError::NotRenderable)
+        app_page(page, &bundle, &app.origins()).map_err(|_| RenderError::NotRenderable)
     }
 
-    pub(super) fn runs_wasm(&self, token: &str) -> bool {
-        let source = self
-            .state()
-            .claims
-            .get(token)
-            .map(|claim| claim.source.clone());
+    /// Whether `origin` is the shell that an app's frame was opened for. It reads the page as text when it writes it
+    /// into a frame page of its own.
+    pub(super) fn is_shell_of_app(&self, token: &str, origin: Option<&str>) -> bool {
+        let state = self.state();
+        state.claims.get(token).is_some_and(|claim| {
+            let shell = claim.ancestor.origin();
+            matches!(claim.source, Source::App { .. }) && shell.is_some() && shell == origin
+        })
+    }
+
+    /// What the frame of an app may do beyond an artifact's: compile the WebAssembly of its bundle and reach the origins
+    /// its owner allowed. Where it may go itself does not change.
+    pub(super) fn app_policy(&self, token: &str, headers: &mut Vec<(&'static str, String)>) {
+        let source = self.state().claims.get(token).map(|c| c.source.clone());
         let Some(Source::App { app_id, .. }) = source else {
-            return false;
+            return;
         };
-        let app = self.apps.get().and_then(|apps| apps.get(&app_id).ok());
-        app.is_some_and(|app| app.manifest.runtime.wasm)
+        let Some(app) = self.apps.get().and_then(|apps| apps.get(&app_id).ok()) else {
+            return;
+        };
+        let policy = (headers.iter_mut()).find(|(name, _)| *name == "content-security-policy");
+        if let Some((_, policy)) = policy {
+            allow(&app, policy);
+        }
+        headers.push(("x-dns-prefetch-control", "off".into()));
     }
 
     /// An app frame lives as long as its shell waits on the feed, not one fixed hour.
@@ -153,9 +181,19 @@ impl ArtifactRenderService {
         }
     }
 
-    /// The person closed one frame.
-    pub fn close_app_frame(&self, handle: &str) {
-        self.state().handles.remove(handle);
+    /// The person closed one frame of an app.
+    pub fn close_app_frame(&self, app_id: &str, generation: u64) {
+        let Some(session) = SESSIONS.checked_add(generation) else {
+            return;
+        };
+        let mut state = self.state();
+        let of_app = |claimed: Option<&str>| claimed == Some(app_id);
+        (state.handles).retain(|_, h| h.owner.conn_id != session || !of_app(h.app_id.as_deref()));
+        state.claims.retain(|_, claim| match &claim.source {
+            Source::App { app_id, .. } => claim.conn_id != session || !of_app(Some(app_id)),
+            _ => true,
+        });
+        drop(state);
         self.forget_ended_apps();
     }
 
@@ -177,7 +215,7 @@ impl ArtifactRenderService {
         let sessions: std::collections::HashSet<u64> =
             state.handles.values().map(|h| h.owner.conn_id).collect();
         (state.generations)
-            .retain(|(session, _), _| *session < 1 << 63 || sessions.contains(session));
+            .retain(|(session, _), _| *session < SESSIONS || sessions.contains(session));
         // Still under the lock, so that a frame opened right now is not taken for an ended one.
         self.relay
             .retain(|handle| state.handles.contains_key(handle));
@@ -200,5 +238,15 @@ impl ArtifactRenderService {
 
     pub fn answer_app_tool(&self, call_id: &str, answer: ToolAnswer) -> bool {
         self.relay.answer(call_id, answer)
+    }
+}
+
+fn allow(app: &AppRecord, policy: &mut String) {
+    if app.manifest.runtime.wasm {
+        *policy = policy.replacen("script-src ", "script-src 'wasm-unsafe-eval' ", 1);
+    }
+    // Checked when they were set: `https://` and a plain host name each, so none can end the directive.
+    for origin in app.origins() {
+        *policy = policy.replacen("connect-src ", &format!("connect-src {origin} "), 1);
     }
 }

@@ -1,6 +1,7 @@
 //! An app's bundle as one HTML document. A sandboxed frame has no origin of its own, so it can load no
 //! file from the host: the scripts and styles the page names are written into it, and `fetch` answers for
-//! the other files of the bundle from data the page carries. Nothing goes over the network.
+//! the other files of the bundle from data the page carries. Over the network it reaches only the origins the
+//! owner allowed.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -20,7 +21,7 @@ const BUNDLE_URL: &str = "goat-app://bundle/";
 #[derive(Debug, PartialEq, Eq)]
 pub struct AppPage {
     pub html: String,
-    /// Runs before the egress lockdown, which locks the `fetch` it finds.
+    /// Runs before the egress lockdown, which cannot replace the `fetch` this locks.
     pub prelude: String,
 }
 
@@ -31,10 +32,15 @@ fn invalid<T>(message: impl Into<String>) -> Result<T, GoatAppInvalid> {
 /// What a page has to be before it is installed: it names only files the bundle holds, and no script
 /// loads another script file, which the frame could not do.
 pub fn check_page(entry: &str, bundle: &Bundle) -> Result<(), GoatAppInvalid> {
-    app_page(entry, bundle).map(|_| ())
+    app_page(entry, bundle, &[]).map(|_| ())
 }
 
-pub fn app_page(entry: &str, bundle: &Bundle) -> Result<AppPage, GoatAppInvalid> {
+/// The page `entry`, whose `fetch` reaches `origins`.
+pub fn app_page(
+    entry: &str,
+    bundle: &Bundle,
+    origins: &[String],
+) -> Result<AppPage, GoatAppInvalid> {
     let patterns = PATTERNS.as_ref().or_else(|e| invalid(e.to_string()))?;
     let page = text(entry, bundle)?;
     let mut written = Inliner {
@@ -50,13 +56,14 @@ pub fn app_page(entry: &str, bundle: &Bundle) -> Result<AppPage, GoatAppInvalid>
     let files: serde_json::Map<_, _> = bundle
         .iter()
         .filter(|(path, _)| !written.used.contains(path))
-        .map(|(path, bytes)| {
+        .filter_map(|(path, bytes)| {
+            // None: a file of the program beside the page.
+            let mime = goat_app_mime(path)?;
             let data = base64::engine::general_purpose::STANDARD.encode(bytes);
-            let mime = goat_app_mime(path).unwrap_or("application/octet-stream");
-            (path.clone(), serde_json::json!([mime, data]))
+            Some((path.clone(), serde_json::json!([mime, data])))
         })
         .collect();
-    if files.is_empty() {
+    if files.is_empty() && origins.is_empty() {
         return Ok(AppPage {
             html,
             prelude: String::new(),
@@ -64,26 +71,34 @@ pub fn app_page(entry: &str, bundle: &Bundle) -> Result<AppPage, GoatAppInvalid>
     }
     let files = serde_json::Value::Object(files).to_string();
     let base = serde_json::json!(format!("{BUNDLE_URL}{}/", written.folder)).to_string();
-    let [before, between, after] = BUNDLE_FETCH;
+    let [files_at, base_at, origins_at, rest] = BUNDLE_FETCH;
     let prelude = format!(
-        "{before}{}{between}{}{after}",
+        "{files_at}{}{base_at}{}{origins_at}{}{rest}",
         escape_script(patterns, &files),
-        escape_script(patterns, &base)
+        escape_script(patterns, &base),
+        serde_json::json!(origins),
     );
     Ok(AppPage { html, prelude })
 }
 
-/// `fetch` for the files of the bundle: before the files, before the base, and the rest.
-const BUNDLE_FETCH: [&str; 3] = [
+/// `fetch` for the files of the bundle and the allowed origins: before the files, before the base, before the
+/// origins, and the rest. A shell that writes the page into a frame page of its own has locked `fetch` there
+/// already. Then this changes nothing and must not fail.
+const BUNDLE_FETCH: [&str; 4] = [
     "<script>(function(){\"use strict\";var files=",
     ",base=",
+    ",origins=",
     ",root=\"goat-app://bundle/\",real=window.fetch,run=Reflect.apply;\
-window.fetch=function(input){var u=typeof input===\"string\"?input:input&&typeof input.url===\"string\"?input.url:String(input);\
-if(/^[a-z][a-z0-9+.-]*:|^\\/\\//i.test(u)&&u.indexOf(root)!==0)return run(real,this,arguments);\
+function bundled(input,init){var u=typeof input===\"string\"?input:input&&typeof input.url===\"string\"?input.url:String(input);\
+if(/^[a-z][a-z0-9+.-]*:|^\\/\\//i.test(u)&&u.indexOf(root)!==0){\
+var asked,to;try{asked=new Request(input,init);to=new URL(asked.url);}catch(e){return Promise.reject(e);}\
+if(to.protocol===\"blob:\"||to.protocol===\"data:\"||origins.indexOf(to.origin)>=0)return run(real,window,[asked]);\
+return Promise.reject(new TypeError(\"Sandbox network egress blocked\"));}\
 var path;try{path=decodeURIComponent(new URL(u,base).pathname).replace(/^\\/+/,\"\");}catch(e){return Promise.reject(e);}\
 if(!Object.prototype.hasOwnProperty.call(files,path))return Promise.resolve(new Response(null,{status:404}));\
 var raw=atob(files[path][1]),bytes=new Uint8Array(raw.length);for(var i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i);\
-return Promise.resolve(new Response(bytes,{headers:{\"content-type\":files[path][0]}}));};})();</script>",
+return Promise.resolve(new Response(bytes,{headers:{\"content-type\":files[path][0]}}));}\
+try{Object.defineProperty(window,\"fetch\",{value:bundled,writable:false,configurable:false});}catch(_){}})();</script>",
 ];
 
 fn text<'a>(path: &str, bundle: &'a Bundle) -> Result<&'a str, GoatAppInvalid> {
@@ -332,8 +347,10 @@ mod tests {
             ("dist/assets/engine.wasm", "\0asm"),
             ("dist/late.js", "late()"),
             ("dist/logo.png", "png"),
+            ("server.py", "run()"),
         ]);
-        let written = app_page("dist/index.html", &app).unwrap();
+        let origin = "https://api.example.com".to_owned();
+        let written = app_page("dist/index.html", &app, &[origin]).unwrap();
         let html = &written.html;
         for part in [
             r#"<script type="module">const s="\x3C/script>\x3C!--";load(new URL("engine.wasm","goat-app://bundle/dist/assets/index.js"))</script>"#,
@@ -353,6 +370,12 @@ mod tests {
                 .contains(r#""dist/assets/engine.wasm":["application/wasm""#)
         );
         assert!(!written.prelude.contains("late.js"));
+        assert!(!written.prelude.contains("server.py"));
+        assert!(
+            written
+                .prelude
+                .contains(r#"origins=["https://api.example.com"]"#)
+        );
         assert_eq!(written.prelude.matches("</script").count(), 1);
     }
 

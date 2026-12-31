@@ -195,8 +195,12 @@ enum Source {
     Local { version: u32 },
     /// Text another machine served and this host verified against its SHA-256 (C3).
     Verified { text: Arc<str> },
-    /// The page of an installed app, while it is still this bundle.
-    App { app_id: String, bundle_id: String },
+    /// A page of an installed app, while it is still this bundle.
+    App {
+        app_id: String,
+        bundle_id: String,
+        page: String,
+    },
 }
 
 #[derive(Clone)]
@@ -218,6 +222,8 @@ struct Mint {
     /// The shell asked for a bridge, so it gets a handle even when none was granted.
     asked: bool,
     granted: FrameBridges,
+    /// The generation before this one, when its session is new.
+    earlier: u64,
     version: u32,
     version_id: ArtifactVersionId,
     content_sha256: String,
@@ -392,6 +398,7 @@ impl ArtifactRenderService {
             ancestor,
             asked: req.capabilities.storage || req.capabilities.ai,
             granted: granted.into(),
+            earlier: 0,
             version: content.version.version,
             version_id: content.version.version_id,
             content_sha256: content.version.content_sha256,
@@ -419,6 +426,7 @@ impl ArtifactRenderService {
             ancestor,
             asked: false,
             granted: FrameBridges::default(),
+            earlier: 0,
             version: verified.version,
             version_id: verified.version_id,
             content_sha256: verified.content_sha256,
@@ -435,6 +443,7 @@ impl ArtifactRenderService {
             ancestor,
             asked,
             granted,
+            earlier,
             version,
             version_id,
             content_sha256,
@@ -454,7 +463,7 @@ impl ArtifactRenderService {
             let g = state
                 .generations
                 .entry((owner.conn_id, artifact_id.clone()))
-                .or_insert(0);
+                .or_insert(earlier);
             *g += 1;
             *g
         };
@@ -569,8 +578,14 @@ impl ArtifactRenderService {
     }
 
     /// The document a render URL serves and who may embed it (blocking: a local version is read
-    /// again, so a version pruned since is gone).
-    pub fn serve(&self, token: &str, slug: &str) -> Result<(String, FrameAncestor), RenderError> {
+    /// again, so a version pruned since is gone). `as_text`: the shell of an app writes it into a frame page of its
+    /// own ([Self::is_shell_of_app]).
+    pub fn serve(
+        &self,
+        token: &str,
+        slug: &str,
+        as_text: bool,
+    ) -> Result<(String, FrameAncestor), RenderError> {
         if !plain_token(token) || slug != RENDER_SLUG {
             return Err(RenderError::NotFound);
         }
@@ -586,8 +601,12 @@ impl ArtifactRenderService {
         };
         let mut prelude = String::new();
         let text = match &claim.source {
-            Source::App { app_id, bundle_id } => {
-                let page = self.app_page(app_id, bundle_id)?;
+            Source::App {
+                app_id,
+                bundle_id,
+                page,
+            } => {
+                let page = self.app_page(app_id, bundle_id, page)?;
                 prelude = page.prelude;
                 page.html
             }
@@ -603,7 +622,7 @@ impl ArtifactRenderService {
         let text = neutralize_declarative_shadow(&text);
         let lockdown = egress_lockdown_bootstrap();
         let html = match &claim.bootstrap {
-            bridges if matches!(claim.source, Source::App { .. }) => {
+            bridges if matches!(claim.source, Source::App { .. }) && !as_text => {
                 // The parent of the app's page is the sealing page, whose origin has no name.
                 let bridges = bridges.as_ref().map(|(shell, granted)| (shell, *granted));
                 let bridge = bridges.map(|(_, granted)| bridge_bootstrap("*", granted));
@@ -613,9 +632,9 @@ impl ArtifactRenderService {
             }
             Some((origin, granted)) => with_bootstrap(
                 &text,
-                &format!("{lockdown}{}", bridge_bootstrap(origin, *granted)),
+                &format!("{prelude}{lockdown}{}", bridge_bootstrap(origin, *granted)),
             ),
-            None => with_bootstrap(&text, lockdown),
+            None => with_bootstrap(&text, &format!("{prelude}{lockdown}")),
         };
         Ok((html, claim.ancestor))
     }
@@ -678,16 +697,18 @@ pub fn router(svc: Option<Arc<ArtifactRenderService>>) -> axum::Router {
         State(svc): State<Svc>,
         method: Method,
         UrlPath((token, slug)): UrlPath<(String, String)>,
+        headers: HeaderMap,
     ) -> Response {
         let Some(svc) = svc else {
             return refusal(StatusCode::NOT_FOUND);
         };
+        let origin = headers.get("origin").and_then(|v| v.to_str().ok());
+        let shell = origin.filter(|origin| svc.is_shell_of_app(&token, Some(origin)));
+        let as_text = shell.is_some();
         let served = tokio::task::spawn_blocking(move || {
-            let (html, ancestor) = svc.serve(&token, &slug)?;
+            let (html, ancestor) = svc.serve(&token, &slug, as_text)?;
             let mut headers = frame_headers(&ancestor);
-            if svc.runs_wasm(&token) {
-                apps::allow_wasm(&mut headers);
-            }
+            svc.app_policy(&token, &mut headers);
             Ok((html, headers))
         });
         match served.await {
@@ -702,6 +723,9 @@ pub fn router(svc: Option<Arc<ArtifactRenderService>>) -> axum::Router {
                     if let Ok(value) = HeaderValue::from_str(&value) {
                         headers.insert(name, value);
                     }
+                }
+                if let Some(shell) = shell {
+                    cors(&mut response, shell);
                 }
                 response
             }
