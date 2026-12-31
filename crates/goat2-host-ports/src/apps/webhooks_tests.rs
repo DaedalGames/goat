@@ -3,7 +3,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, watch};
 
 use super::super::manage::tests::*;
 use super::WebhookRefusal::{TooLarge, TooOften, Unavailable, Unknown, Unproven, UsedElsewhere};
@@ -16,6 +16,8 @@ const BODY: &str = r#"{"type":"message","id":"m1"}"#;
 pub(in crate::apps) struct Wakes {
     heard: Mutex<Vec<(String, String)>>,
     refuses: Mutex<bool>,
+    begun: watch::Sender<()>,
+    /// A wake that has begun goes on with one of these.
     go: Semaphore,
 }
 
@@ -24,6 +26,7 @@ impl Default for Wakes {
         Self {
             heard: Mutex::default(),
             refuses: Mutex::default(),
+            begun: watch::Sender::new(()),
             go: Semaphore::new(1000),
         }
     }
@@ -42,6 +45,7 @@ impl AppWaker for Wakes {
         key: String,
     ) -> Result<(), String> {
         assert!(key.starts_with("app-webhook:"), "{key}");
+        self.begun.send_replace(());
         self.go.acquire().await.unwrap().forget();
         if *self.refuses.lock().unwrap() {
             return Err("busy".into());
@@ -167,9 +171,12 @@ async fn a_signed_webhook_wakes_whom_the_owner_chose_once() {
     let last = || signed("in", KEY, now, r#"{"id":"m3"}"#);
     let permits = r.wakes.go.available_permits();
     r.wakes.go.forget_permits(permits);
-    let twice = async { tokio::join!(ask(last()), ask(last())) };
-    let hung_up = tokio::time::timeout(Duration::from_millis(300), twice).await;
-    assert!(hung_up.is_err());
+    let mut begun = r.wakes.begun.subscribe();
+    let begun = tokio::time::timeout(Duration::from_secs(20), begun.changed());
+    tokio::select! {
+        answers = async { tokio::join!(ask(last()), ask(last())) } => panic!("{answers:?}"),
+        begun = begun => begun.unwrap().unwrap(),
+    }
     r.wakes.go.add_permits(permits);
     assert_eq!(ask(last()).await, Ok(Before));
     assert_eq!(r.heard().len(), 2);

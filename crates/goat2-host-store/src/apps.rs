@@ -18,7 +18,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use crate::artifacts::{Clock, blobs, kv, sqlite};
 pub use files::AppFile;
 use files::Files;
-pub use record::{AppRecord, StoredFile, bundle_id, storage_id};
+pub use record::{AppRecord, StoredFile, bundle_id, folders, storage_id};
 use record::{check_bundle, check_kind, checked, json, load};
 pub use settings::{AppSettings, PinSlot, Runner};
 
@@ -272,10 +272,17 @@ impl AppStore {
     /// Lays `remix` over the person's earlier changes; `None` drops all of them. The pin stays.
     pub fn remix(&self, app_id: &str, remix: Option<&Remix>) -> Result<AppRecord, AppStoreError> {
         let manifest = self.get(app_id)?.manifest;
+        let folders = folders(&manifest);
         let mut files = Vec::new();
         let mut removed = Vec::new();
         for (path, bytes) in remix.into_iter().flatten() {
             check_kind(&manifest, path)?;
+            // An import leaves every other file out, so a published copy would come back without this one.
+            if !folders.iter().any(|folder| path.starts_with(folder)) {
+                return invalid(
+                    "an app without a program holds files only in the folders of its pages",
+                );
+            }
             match bytes {
                 Some(bytes) => files.push(AppFile {
                     path: path.clone(),

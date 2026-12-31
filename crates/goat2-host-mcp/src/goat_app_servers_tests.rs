@@ -58,6 +58,8 @@ async fn handle(State(fake): State<Arc<Fake>>, headers: HeaderMap, body: String)
         (_, "forget") if session != "s-1" => axum::Json(answer(json!({}))).into_response(),
         (_, "forget" | "gone") => StatusCode::NOT_FOUND.into_response(),
         (_, "forgotten") => StatusCode::BAD_REQUEST.into_response(),
+        (_, "empty") => axum::Json(json!({"jsonrpc": "2.0", "id": asked["id"]})).into_response(),
+        (_, "word") => axum::Json(answer(json!("done"))).into_response(),
         (_, "lost") => stream("data: {}\n\n".into()).into_response(),
         (_, "away") => {
             let to = [("location", fake.away.clone())];
@@ -116,7 +118,7 @@ async fn an_app_talks_to_its_server_in_one_session() {
     assert_eq!(fake.asked(), asked);
 
     // The last one is how many servers answer about a session they have forgotten.
-    for tool in ["lost", "busy", "away", "forgotten"] {
+    for tool in ["empty", "word", "lost", "busy", "away", "forgotten"] {
         let failed = call(BEARER, tool).await.unwrap_err();
         assert!(matches!(failed, RemoteError::Protocol(_)), "{failed:?}");
         assert_eq!(fake.asked(), format!("{tool} s-3"));

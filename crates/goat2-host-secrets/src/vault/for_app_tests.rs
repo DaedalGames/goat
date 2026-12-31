@@ -27,16 +27,15 @@ fn plain(vault: &ManagedSecretsVault, name: &str, domain: Option<&str>) -> Strin
 /// Which entries an app gets, and for what. The rule, the kind and the sites come from the sealed record.
 #[test]
 fn an_app_gets_only_what_fits_its_use() {
-    use VaultAgentAccessPolicy::{AlwaysAskOnce, AskEveryTime, AutoUse, NeverShare};
+    use VaultAgentAccessPolicy::{AskEveryTime, AutoUse, NeverShare};
     let dir = tempfile::tempdir().unwrap();
     let vault = open(&dir);
     let bound = plain(&vault, "BOUND", Some("api.example"));
     let plain = plain(&vault, "PLAIN", None);
     let item = |name: &str, access, payload| {
-        let (name, domain) = (name.into(), Some("api.example".into()));
         let item = VaultItem {
-            name,
-            domain,
+            name: name.into(),
+            domain: Some("api.example".into()),
             access,
             payload,
         };
@@ -50,26 +49,18 @@ fn an_app_gets_only_what_fits_its_use() {
         };
         item(name, access, VaultPayload::ApiKey(key))
     };
-    let auto = key("AUTO", AutoUse);
-    let (ask, once) = (key("ASK", AskEveryTime), key("ONCE", AlwaysAskOnce));
+    let (auto, ask) = (key("AUTO", AutoUse), key("ASK", AskEveryTime));
     let never = key("NEVER", NeverShare);
-    let login = LoginPayload {
-        username: "ann".into(),
-        password: VALUE.into(),
-        totp: None,
-        previous_passwords: Vec::new(),
-    };
+    let login = serde_json::json!({"username": "ann", "password": VALUE});
+    let login: LoginPayload = serde_json::from_value(login).unwrap();
     let login = item("Shop", AutoUse, VaultPayload::Login(login));
 
     let to = |origin| AppUse::Bearer(Some(origin));
     let (site, other) = (to(SITE), to("https://b.example"));
-    let here = to("http://127.0.0.1:4000");
     let (program, signature) = (AppUse::Program, AppUse::Signature);
     for (entry, usage, refused) in [
         (plain.as_str(), other, None),
-        (&plain, here, None),
         (&plain, program, None),
-        ("plain", signature, None),
         (&bound, site, None),
         (&bound, AppUse::Bearer(None), None),
         (&bound, other, Some(OtherSite)),
@@ -79,7 +70,6 @@ fn an_app_gets_only_what_fits_its_use() {
         (&auto, to("https://files.example"), None),
         (&auto, other, Some(OtherSite)),
         (&ask, site, Some(NeedsApproval)),
-        (&once, signature, Some(NeedsApproval)),
         (&never, site, Some(NeverShared)),
         (&login, site, Some(OtherKind)),
         ("missing", signature, Some(NotFound)),

@@ -67,6 +67,9 @@ impl SidecarRunner for Programs {
             self.log.lock().unwrap().push(ended);
         }
     }
+    async fn close(&self) {
+        self.log.lock().unwrap().push("close".into());
+    }
 }
 
 #[async_trait]
@@ -145,7 +148,7 @@ pub(in crate::apps) fn hub(
         sidecars: programs.clone(),
         servers: servers.clone(),
         source,
-        vault: AppVault::new(dir, Arc::new(SettingsStore::open(dir))),
+        vault: AppVault::with_secrets(dir, Arc::new(SettingsStore::open(dir))),
         waker: wakes.clone(),
     };
     let store = AppStore::open(dir, Arc::new(now_ms)).unwrap();
@@ -208,6 +211,11 @@ async fn publishing_exports_the_code_and_none_of_the_storage() {
     let ready = r.rpc("publish_prepare", publish);
     let ready = ready.await.unwrap()["publish"].clone();
     assert_eq!(ready["files"], json!(["goat-app.json", "dist/index.html"]));
+    // Whoever imports the published code would not get this one.
+    let elsewhere = json!([{"path": "other/more.js", "text": "more()"}]);
+    let elsewhere = json!({"appId": "goat-canvas", "files": elsewhere});
+    let refused = r.rpc("remix_local", elsewhere).await;
+    assert_eq!(refused, Err("invalid_app".into()));
     assert_eq!(ready["excludedUserDataKeys"], 1);
     assert_eq!(ready["visibility"], "private");
     let zip = r.hub.export("goat-canvas".into()).await.unwrap();

@@ -11,6 +11,7 @@ use goat2_host_store::apps::{
 use serde_json::{Value, json};
 
 use super::requests::*;
+use super::secrets::AppVault;
 use super::{Agreed, AppsHub, invalid, refusal, store_refusal};
 use crate::api::{ErrorCode, SurfaceError};
 
@@ -24,7 +25,14 @@ pub(super) struct Fetched {
 
 impl Fetched {
     /// Refused here when it could not run once it is installed.
-    fn new(source: GoatAppOrigin, app: Unpacked) -> Result<Self, Box<SurfaceError>> {
+    fn new(
+        vault: &AppVault,
+        source: GoatAppOrigin,
+        app: Unpacked,
+    ) -> Result<Self, Box<SurfaceError>> {
+        if !(app.manifest.secrets.is_empty() && app.manifest.webhooks.is_empty()) {
+            vault.refuse_closed()?;
+        }
         if !app.manifest.runs_on(&goat2_host_kit::build_info::version()) {
             let needed = app.manifest.min_goat_version.as_deref().unwrap_or_default();
             let message = format!("This app needs GOAT {needed} or newer.");
@@ -77,9 +85,9 @@ impl Fetched {
 impl AppsHub {
     async fn fetch(self: &Arc<Self>, source: GoatAppSource) -> Result<Fetched, Box<SurfaceError>> {
         let archive = self.parts.source.archive(&source).await?;
-        self.blocking(move |_| {
+        self.blocking(move |hub| {
             let app = app_bundle::unpack(&archive, &source.commit_sha).map_err(invalid)?;
-            Fetched::new(source.into(), app)
+            Fetched::new(&hub.parts.vault, source.into(), app)
         })
         .await
     }
@@ -88,9 +96,9 @@ impl AppsHub {
         self: &Arc<Self>,
         path: String,
     ) -> Result<Fetched, Box<SurfaceError>> {
-        self.blocking(move |_| {
+        self.blocking(move |hub| {
             let (source, app) = app_bundle::read_folder(&path).map_err(invalid)?;
-            Fetched::new(source, app)
+            Fetched::new(&hub.parts.vault, source, app)
         })
         .await
     }

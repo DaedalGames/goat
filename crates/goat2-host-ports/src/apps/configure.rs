@@ -97,6 +97,7 @@ impl AppsHub {
         request: BindSecret,
         agreed: Option<&Agreed>,
     ) -> Result<Value, Box<SurfaceError>> {
+        self.parts.vault.refuse_closed()?;
         let BindSecret {
             app_id,
             slot,
@@ -122,6 +123,7 @@ impl AppsHub {
         request: BindWebhook,
         agreed: Option<&Agreed>,
     ) -> Result<Value, Box<SurfaceError>> {
+        self.parts.vault.refuse_closed()?;
         let BindWebhook {
             app_id,
             hook_id,

@@ -16,6 +16,7 @@ use goat2_host_ports::apps::sidecar::{
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
+use crate::goat_app_servers::outcome;
 use crate::stdio_pool::{
     PooledStdioLease, SharedMcpStdioPool, StdioPoolConfig, StdioPoolError, StdioServerSpec,
     TrustPartition,
@@ -23,6 +24,9 @@ use crate::stdio_pool::{
 
 /// The MCP version offered in the handshake.
 const PROTOCOL: &str = "2025-06-18";
+/// A whole call, with the start of the program. The pool limits only the wait for an answer, and a program that reads
+/// nothing any more holds a call before that.
+const PATIENCE: Duration = Duration::from_secs(60);
 
 /// The program of one bundle. The pool's idle time is one for the whole pool, so every app has its own.
 struct Program {
@@ -45,8 +49,15 @@ struct Start {
 }
 
 #[derive(Default)]
+struct Programs {
+    by_app: HashMap<String, Arc<Program>>,
+    /// The host is ending.
+    closed: bool,
+}
+
+#[derive(Default)]
 pub struct GoatAppSidecars {
-    programs: Mutex<HashMap<String, Arc<Program>>>,
+    programs: Mutex<Programs>,
 }
 
 fn failed(error: StdioPoolError) -> SidecarError {
@@ -63,14 +74,9 @@ async fn request(
     params: Value,
 ) -> Result<Value, SidecarError> {
     let message = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
-    let mut answer = lease.forward_jsonrpc(message).await.map_err(failed)?;
-    match answer.get("error") {
-        Some(error) => {
-            let message = error["message"].as_str().unwrap_or("no message");
-            Err(SidecarError::Refused(message.to_owned()))
-        }
-        None => Ok(answer["result"].take()),
-    }
+    let answer = lease.forward_jsonrpc(message).await.map_err(failed)?;
+    let outcome = outcome(answer).map_err(|why| SidecarError::Unavailable(why.into()))?;
+    outcome.map_err(SidecarError::Refused)
 }
 
 impl Program {
@@ -164,7 +170,8 @@ impl Program {
 #[async_trait]
 impl Sidecar for Program {
     async fn call(&self, tool: &str, args: Value) -> Result<Value, SidecarError> {
-        match self.ask(tool, args).await {
+        let asked = tokio::time::timeout(PATIENCE, self.ask(tool, args)).await;
+        match asked.unwrap_or(Err(SidecarError::Timeout)) {
             Ok(result) => Ok(self.scrubs.json(result)),
             Err(SidecarError::Refused(why)) => Err(SidecarError::Refused(self.scrubs.text(&why))),
             Err(SidecarError::Unavailable(why)) => {
@@ -183,7 +190,10 @@ impl SidecarRunner for GoatAppSidecars {
         unpack: Unpack,
     ) -> Result<Arc<dyn Sidecar>, SidecarError> {
         let mut programs = self.programs.lock().await;
-        let old = programs.get(&spec.app_id);
+        if programs.closed {
+            return Err(SidecarError::Unavailable("GOAT is closing".into()));
+        }
+        let old = programs.by_app.get(&spec.app_id);
         if let Some(same) = old.filter(|old| old.spec == spec) {
             return Ok(same.clone());
         }
@@ -192,7 +202,7 @@ impl SidecarRunner for GoatAppSidecars {
         }
         let config = StdioPoolConfig {
             idle_ttl: spec.idle_timeout,
-            request_timeout: Duration::from_secs(60),
+            request_timeout: PATIENCE,
             max_pooled_servers: 1,
             ..StdioPoolConfig::default()
         };
@@ -204,12 +214,12 @@ impl SidecarRunner for GoatAppSidecars {
             stopped: AtomicBool::new(false),
             spec: spec.clone(),
         });
-        programs.insert(spec.app_id, program.clone());
+        programs.by_app.insert(spec.app_id, program.clone());
         Ok(program)
     }
 
     async fn stop(&self, app_id: &str) {
-        let program = self.programs.lock().await.remove(app_id);
+        let program = self.programs.lock().await.by_app.remove(app_id);
         if let Some(program) = program {
             program.stop().await;
         }
@@ -217,11 +227,16 @@ impl SidecarRunner for GoatAppSidecars {
 
     async fn stop_where(&self, ends: Which) {
         let mut programs = self.programs.lock().await;
-        let ending = programs.extract_if(|_, program| ends(&program.spec));
+        let ending = (programs.by_app).extract_if(|_, program| ends(&program.spec));
         let ending: Vec<_> = ending.collect();
         drop(programs);
         let stopping = ending.iter().map(|(_, program)| program.stop());
         futures_util::future::join_all(stopping).await;
+    }
+
+    async fn close(&self) {
+        self.programs.lock().await.closed = true;
+        self.stop_where(|_| true).await;
     }
 }
 

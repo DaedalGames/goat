@@ -13,7 +13,8 @@ use goat2_contracts::{
 
 use super::{
     CuaProvenanceHost, DeskEvents, DispatchedInputRef, approval_app,
-    is_full_access_cua_run_with_views, log_reads::parse_child_wake_run_id, person_facing_thread,
+    is_full_access_cua_run_with_views, is_person_authored_input,
+    log_reads::parse_child_wake_run_id, person_facing_thread,
     provenance::resolve_durable_creation_sender_run, revoked_app,
 };
 use crate::cua::approvals::is_ephemeral_pid_key;
@@ -39,17 +40,44 @@ pub(super) fn is_late_input(input: &goat2_contracts::InputAccepted) -> bool {
 }
 const MAX_CLEAN_RUNS: usize = 8192;
 
-/// Keys of the wakes that an earlier run of the same thread arranged.
-const OWN_WAKES: [&str; 4] = [
+/// Keys of the messages in which the host goes on with what an earlier run of the same thread arranged, asked or left
+/// open. Not of those that carry the words of another thread, such as `held-results:`.
+const OWN_WAKES: [&str; 8] = [
+    "answer:",
     "background-wait:",
+    "bgproc:",
     "bot-wait:",
     "continuation:",
+    "guard:fake-async-promise:",
     "pr-watch:",
+    "reply-owed:",
 ];
+/// The host goes on with a run whose log it could not write. It is logged as if the person had said it.
+const RESUMED_PREFIX: &str = "persistence-resume:";
+/// The webhook of an app. The hub has checked who sent it, and the owner chose whom it wakes.
+const APP_WEBHOOK_PREFIX: &str = "app-webhook:";
 
 pub(super) fn is_own_wake(input: &goat2_contracts::InputAccepted) -> bool {
     let key = &input.client_request_id;
-    input.from == InputSource::System && OWN_WAKES.iter().any(|prefix| key.starts_with(prefix))
+    let is_wake = || OWN_WAKES.iter().any(|prefix| key.starts_with(prefix));
+    key.starts_with(RESUMED_PREFIX) || input.from == InputSource::System && is_wake()
+}
+
+pub(super) fn is_app_webhook(input: &goat2_contracts::InputAccepted) -> bool {
+    input.from == InputSource::System && input.client_request_id.starts_with(APP_WEBHOOK_PREFIX)
+}
+
+/// Whether the log says who an input is from. It does not for a scheduled task, a routine, a notice of the board or an
+/// event of a connector, and anybody may have written those.
+fn names_sender(input: &goat2_contracts::InputAccepted) -> bool {
+    if input.sender_thread_id.is_some() || is_unsent_agent_input(input) {
+        return true;
+    }
+    match input.from {
+        InputSource::User => is_person_authored_input(input),
+        InputSource::System => false,
+        _ => true,
+    }
 }
 
 /// What the walk is for.
@@ -57,9 +85,9 @@ pub(super) fn is_own_wake(input: &goat2_contracts::InputAccepted) -> bool {
 enum Asks {
     /// The per-app card of computer use. A wake is the host's own, and a run without an input is refused.
     Card,
-    /// What only the owner's threads may do, in any mode. The thread of an outside client stays outside, and
-    /// a run that nobody sent anything into, such as a wake or a goal that a person resumes, goes on with the
-    /// run before it.
+    /// What only the owner's threads may do, in any mode. The thread of an outside client stays outside, a run with
+    /// nothing but wakes, or with no input like a goal that goes on, counts as the run before it, and an input that does
+    /// not say who it is from is refused.
     Owner,
 }
 
@@ -318,7 +346,12 @@ fn run_senders<'a>(
                 return Err(false);
             }
         }
-        goes_on &= is_own_wake(input);
+        let is_wake = is_own_wake(input);
+        goes_on &= is_wake;
+        let is_known = is_wake || is_app_webhook(input) || is_late_input(input);
+        if asks == Asks::Owner && !is_known && !names_sender(input) {
+            return Err(false);
+        }
         if let Some(sender) = &input.sender_thread_id {
             senders.agents.push(DispatchedInputRef {
                 input_id: input.input_id.clone(),

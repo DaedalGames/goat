@@ -28,6 +28,18 @@ its server wakes the bot or the thread the owner chose. This entry covers the ho
 
 The plan was audited three times by a reviewer who did not write it (3 P1, then 1 P1, then PASS). What decides:
 
+- **Secrets and webhooks are off for now.** The owner has not decided yet who may use a bound secret without being asked.
+  Until then one gate, `AppVault::refuse_closed`, refuses everything apps do with them, for people and agents alike and
+  also for what was bound before.
+  - `bind_secret` and `bind_webhook` answer `app_secrets_not_available`. So do the preview and the install of an app that
+    declares a secret or a webhook.
+  - Every read of a value refuses, and the webhook route answers 404 before it opens the Vault.
+  - No setting and no variable turns it on. The constructor that does, `AppVault::with_secrets`, is compiled for tests
+    only, so the tests of the feature still run. One test puts the hub that a GOAT starts with on the same store, Vault
+    and bindings and expects each of these refusals.
+  - Every call to the server of an app carries a secret, so no app reaches a server of its own until then.
+
+  The decisions below describe the feature as it is behind the gate.
 - **The author's manifest never changes.** The owner's settings lie over it in what a window sees: the endpoint and the
   list of origins (`set_bridge`), pins, rows and bindings. They are in a table of their own, so an older build still
   opens the file. What protects a secret is checked when the secret is used, because such a build updates an app
@@ -55,9 +67,15 @@ The plan was audited three times by a reviewer who did not write it (3 P1, then 
     external jobs opens or not, and it goes along when a launch has no link or a link is cut.
   - A run that somebody outside has a part in: a message of an outside client or a guest of a channel, directly or
     through any number of other threads. The host already had this walk for the per-app card of computer use
-    (`app_admission.rs`), and apps now use the same one in every mode. A run that nobody sent anything into, such as a
-    wake the thread arranged or a goal that goes on, counts as the run before it. When the owner speaks in that thread
-    again, the run is the owner's. For computer use the walk answers as before.
+    (`app_admission.rs`), and apps now use the same one in every mode. When the owner speaks in that thread again, the run
+    is the owner's. For computer use the walk answers as before.
+  - A run in which somebody speaks whom the log does not name. That is a scheduled task, a routine, a notice of the board,
+    an event of a connector or a question passed on from another thread. Follow-ups in which the host goes on with the
+    thread's own work are listed one by one in `OWN_WAKES`. A run with nothing but those, or with no input like a goal that
+    goes on, counts as the run before it. A new kind of message is refused until somebody adds it.
+
+  The prompt of a side chat that an agent opens is now logged as a message of that agent. Before, it was logged as if the
+  person had written it, for every rule that looks for the person.
 
   Two outsiders were let in by the owner before, and stay so. A bot API key that acts as the owner has the owner's
   rights for apps too. A key without that right starts sessions that have no GOAT tools at all.
@@ -69,6 +87,11 @@ The plan was audited three times by a reviewer who did not write it (3 P1, then 
   entry is authenticated with its ciphertext.
 - **What an app says is scrubbed.** The values it was given are taken out of results, errors, sidebar rows and the bodies
   of webhooks, raw, escaped, URL-encoded, hex and base64, before anything is cut to length, stored or shown.
+- **A call ends.** Program and server have 60 seconds for a whole call, the start included. An answer without a result
+  counts as a failure, because nobody can tell then whether the work was done. Once the host is ending no program starts
+  any more, also none for a call that is still on its way.
+- **A page has an end.** A page may name one file again and again, and it is written into the page each time. All of it
+  together may have 64 MiB, twice the largest app, and each file is counted before it is encoded.
 - **One session for each app.** The client keeps the MCP session of a server until the server ends it or the address or
   the secret changes. It sends a request twice only when the server says with 404 that the session is gone, because then
   nobody looked at it. After a 400 the next call opens a new session. A call whose answer got lost may have run and is
@@ -79,8 +102,8 @@ The plan was audited three times by a reviewer who did not write it (3 P1, then 
 - **What was agreed to is what happens.** The change is described again under the lock of the app. When the words are not
   the same any more, nothing changes and the call is refused with `app_changed`. That also holds for a call that nobody
   was asked about because it changed nothing, such as an install of the version that is there. A folder counts in the
-  version it has when it is described. The words name the server, every origin, the slot whose secret goes there and the
-  whole command of a program.
+  version it has when it is described. The words name the server, every origin, the slot whose secret goes there or is
+  unbound, the whole command of a program, and what an update takes away.
 - **An unknown field is refused.** An agent that names another machine or misspells a list would else change something it
   did not mean.
 
@@ -127,6 +150,18 @@ The plan was audited three times by a reviewer who did not write it (3 P1, then 
 
 NOT RUN: everything, the work has just started.
 
+## Before secrets and webhooks are turned on
+
+These are P1. The gate keeps them out of reach.
+
+1. App tools use a bound secret without asking the person outside full access, and in runs that nobody watches
+   (`apps/remote.rs`, `registry.rs`). The owner has to decide when a card is needed.
+2. An agent can bind an entry that has no saved site and send its value to a server the agent names
+   (`vault/for_app.rs`).
+3. A webhook opens the Vault, and once `goat2` has its history of uses also writes to it, before the signature is checked
+   (`apps/webhooks.rs`, `prove`).
+4. `resolve_for_app` has to write its line into that history (gap 10).
+
 ## Open Gaps
 
 1. The pull request will be over the 500-line limit, as Wave 1 was.
@@ -155,8 +190,16 @@ Follow-ups of low priority, from the reviews:
 
 - The comments of `OriginClient` and `ThreadCard.origin_client` in the contracts still say "display only". They are in ten
   generated schemas, so they wait for the next change of that contract.
-- The log does not say which run asked for a goal or a wake, so such a run counts as the one right before it. A note on a
-  board wakes its owner without a sender in the log and counts as the host's own.
+- The log does not say which run asked for a goal or a wake, so such a run counts as the one right before it. An answer to
+  a question that another agent gave names that agent only in its text, and counts the same way.
+- A scheduled task cannot use apps, also not the owner's. The task would have to keep who made or changed it.
+- A program that crashes between its handshake and a call is not tried again. The caller is told so.
+- Calls by the name `goat_apps.<action>` are not offered in code cells (`code_run/port.rs`). `goat_apps.manage` is.
+- The unpacked folder of a program stays on disk over a restart until the app starts or goes.
+- The store cleans up unused files at its start and holds the start up meanwhile.
+- The kept session of an app's server stays in memory after the app is gone.
+- An uninstall deletes the stored data before the registry change commits, so that no app installed later finds it. Should
+  the commit fail, the person gets an error, the app is still listed without its data, and removing it again works.
 - A message from another machine counts as the owner's only when that machine vouches for it, which it does for runs in
   full access. A message a person approved after its run ended counts as from outside.
 - A fork whose original was deleted no longer says who started it, so its agent has no apps.

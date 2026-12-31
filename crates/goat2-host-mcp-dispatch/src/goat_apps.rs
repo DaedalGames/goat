@@ -63,7 +63,7 @@ async fn owner_only(host: &Host, caller: &Caller) -> Result<(), Box<SurfaceError
         return Ok(());
     }
     let why = format!(
-        "{ACTION} needs a conversation that this machine's owner started here, in a run without a message of a client or a channel outside GOAT."
+        "{ACTION} needs a run that this machine's owner, or an agent of theirs here, asked for. A message from outside GOAT in it closes it, and a scheduled task or a notice of the board does not count."
     );
     Err(refusal(ErrorCode::PermissionDenied, "not_allowed", &why))
 }

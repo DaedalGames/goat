@@ -26,7 +26,12 @@ async fn an_agent_manages_apps_without_a_window() {
         (
             "set_bridge",
             bridge(there),
-            r#"connect the GOAT app "Bridge" (bridge). Its server is "https://b.example.com/mcp". Its pages may reach "https://b.example.com"."#,
+            r#"connect the GOAT app "Bridge" (bridge). Its server is "https://b.example.com/mcp". Its pages may reach "https://b.example.com". The secret of its slot "token" was for another server and is unbound."#,
+        ),
+        (
+            "open",
+            json!({"appId": "bridge", "slot": "sidebar"}),
+            r#"open the window of the GOAT app "Bridge" (bridge) in its slot "sidebar"."#,
         ),
         (
             "set_bridge",

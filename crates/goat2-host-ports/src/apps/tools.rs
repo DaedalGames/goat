@@ -300,7 +300,7 @@ impl AppsHub {
             SidecarError::Unavailable(why) => refusal(
                 ErrorCode::Unavailable,
                 "app_tool_unavailable",
-                &format!("The app's program is not running: {why}"),
+                &format!("The app's program gave no answer: {why}"),
             ),
             SidecarError::Timeout => refusal(
                 ErrorCode::Timeout,

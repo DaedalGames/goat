@@ -603,7 +603,8 @@ async fn an_outsiders_request_relayed_through_an_owners_thread_still_asks() {
 }
 
 /// What only the owner may do asks for the outsider alone, in any mode. A run that nobody sent anything into, such as a
-/// goal that goes on or a wake, counts as the run before it.
+/// goal that goes on or a follow-up of the host, counts as the run before it. One that does not say who is behind it, such
+/// as a scheduled task, is nobody's.
 #[tokio::test]
 async fn an_outsider_is_found_in_any_mode_and_behind_what_a_run_arranged() {
     let h = Harness::open().await;
@@ -611,16 +612,18 @@ async fn an_outsider_is_found_in_any_mode_and_behind_what_a_run_arranged() {
     for is_inside in [true, false] {
         let thread = asks("first");
         if is_inside {
-            h.input(&thread, "k", InputSource::System, None).await;
+            h.person_says(&thread, "k", "go", "followup").await;
         } else {
             h.remote_agent_send(&thread, "mcp:client:send:k", None).await;
         }
         let first = h.caller(&thread, None).await;
-        let relayed = h.relays(&first, &asks("next")).await;
+        let mut runs = vec![h.relays(&first, &asks("next")).await];
         h.finish(&thread, &first).await;
-        h.pr_watch_wake(&thread, "background-wait:k", None).await;
-        let woken = h.caller(&thread, None).await;
-        h.finish(&thread, &woken).await;
+        for key in ["background-wait:k", "guard:fake-async-promise:k"] {
+            let woken = h.input(&thread, key, InputSource::System, None).await;
+            h.finish(&thread, &woken).await;
+            runs.push(woken);
+        }
         // Last, because the host ends a run that it did not start itself as soon as the thread hears anything.
         let goal = Caller { run_id: RunId::new("run_goal"), ..first.clone() };
         let start = goat2_contracts::RunStarted {
@@ -630,10 +633,21 @@ async fn an_outsider_is_found_in_any_mode_and_behind_what_a_run_arranged() {
             engine_ref: None,
         };
         h.host.append(&thread, vec![LogEvent::RunStarted(start)]).unwrap();
-        for run in [first, relayed, woken, goal] {
+        runs.extend([first, goal]);
+        for run in runs {
             let found = crate::cua::desk::is_inside_run(&h.host, &run.thread_id, &run.run_id);
             assert_eq!(found.await, is_inside, "{run:?}");
         }
+    }
+    let thread = asks("scheduled");
+    h.person_says(&thread, "mine", "go", "followup").await;
+    let mine = h.caller(&thread, None).await;
+    h.finish(&thread, &mine).await;
+    for key in ["fire_k", "decision-route:k"] {
+        let fired = h.input(&thread, key, InputSource::System, None).await;
+        let found = crate::cua::desk::is_inside_run(&h.host, &thread, &fired.run_id).await;
+        assert!(!found, "{key}");
+        h.finish(&thread, &fired).await;
     }
 }
 

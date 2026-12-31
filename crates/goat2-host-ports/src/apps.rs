@@ -157,7 +157,7 @@ impl AppsHub {
     /// Ends every program of the hub of `data_dir`, before the host itself ends.
     pub async fn stop(data_dir: &Path) {
         if let Some(hub) = Self::of(data_dir) {
-            hub.parts.sidecars.stop_where(|_| true).await;
+            hub.parts.sidecars.close().await;
         }
     }
 

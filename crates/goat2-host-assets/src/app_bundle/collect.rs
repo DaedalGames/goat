@@ -7,7 +7,7 @@ use goat2_contracts::goat_app::{
     GOAT_APP_MANIFEST_FILE, GOAT_APP_MAX_FILES, GOAT_APP_MAX_MANIFEST_BYTES, GoatAppInvalid,
     GoatAppManifest,
 };
-use goat2_host_store::apps::AppFile;
+use goat2_host_store::apps::{AppFile, folders};
 
 /// Files a place may list, the ones an app does not use included.
 pub(super) const MAX_ENTRIES: usize = 20_000;
@@ -34,19 +34,6 @@ pub(super) trait Place {
     fn names(&mut self, folders: &[String]) -> Result<Vec<String>, GoatAppInvalid>;
     /// One regular file of at most `most` bytes, never the target of a link.
     fn read(&mut self, path: &str, most: u64) -> Result<Vec<u8>, GoatAppInvalid>;
-}
-
-/// The folders an app consists of. A program gets everything, a web app the folders of its pages, and an app that
-/// only connects to something nothing.
-fn folders(manifest: &GoatAppManifest) -> Vec<String> {
-    if manifest.runtime.sidecar.is_some() {
-        return vec![String::new()];
-    }
-    let folder = |page: &str| {
-        let folder = page.rsplit_once('/');
-        folder.map_or(String::new(), |(folder, _)| format!("{folder}/"))
-    };
-    manifest.pages().map(folder).collect()
 }
 
 pub(super) fn collect(place: &mut impl Place) -> Result<Unpacked, GoatAppInvalid> {

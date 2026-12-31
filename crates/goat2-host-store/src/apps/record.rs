@@ -113,6 +113,19 @@ fn parsed<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, AppStoreError
     serde_json::from_str(text).map_err(|_| AppStoreError::Corrupt)
 }
 
+/// The folders an app consists of, each with a `/` at its end, or an empty name for all of them. A program gets everything,
+/// a web app the folders of its pages, and an app that only connects to something nothing.
+pub fn folders(manifest: &GoatAppManifest) -> Vec<String> {
+    if manifest.runtime.sidecar.is_some() {
+        return vec![String::new()];
+    }
+    let folder = |page: &str| {
+        let folder = page.rsplit_once('/');
+        folder.map_or(String::new(), |(folder, _)| format!("{folder}/"))
+    };
+    manifest.pages().map(folder).collect()
+}
+
 pub(super) fn check_kind(manifest: &GoatAppManifest, path: &str) -> Result<(), AppStoreError> {
     if manifest.may_hold(path) {
         return Ok(());

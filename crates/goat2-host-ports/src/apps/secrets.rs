@@ -21,6 +21,9 @@ use crate::api::{ErrorCode, SurfaceError};
 pub struct AppVault {
     dir: PathBuf,
     pub(super) settings: Arc<SettingsStore>,
+    /// Whether apps have secrets and webhooks at all. Off in every GOAT that somebody runs, and no setting turns it on:
+    /// the owner has not decided yet who may use a bound secret without being asked.
+    is_open: bool,
 }
 
 fn refused(error: AppValueError) -> Box<SurfaceError> {
@@ -45,7 +48,31 @@ impl AppVault {
         Self {
             dir: data_dir.join("secrets"),
             settings,
+            is_open: false,
         }
+    }
+
+    /// With secrets and webhooks, for the tests of what apps do with them.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_secrets(data_dir: &Path, settings: Arc<SettingsStore>) -> Self {
+        Self {
+            is_open: true,
+            ..Self::new(data_dir, settings)
+        }
+    }
+
+    /// The one gate before everything apps do with secrets and webhooks. It holds for people and agents alike, and for
+    /// what was bound before.
+    pub(super) fn refuse_closed(&self) -> Result<(), Box<SurfaceError>> {
+        if self.is_open {
+            return Ok(());
+        }
+        let message = "This app needs a Vault secret or a webhook, and GOAT does not support either for apps yet.";
+        Err(refusal(
+            ErrorCode::FailedPrecondition,
+            "app_secrets_not_available",
+            message,
+        ))
     }
 
     /// Whether the owner keeps the Vault closed. Settings that cannot be read may say so, too.
@@ -68,6 +95,7 @@ impl AppVault {
         key: &str,
         usage: AppUse<'_>,
     ) -> Result<AppValue, Box<SurfaceError>> {
+        self.refuse_closed()?;
         self.refuse_fenced()?;
         let vault = ManagedSecretsVault::open(&self.dir, system_clock());
         let vault = vault.map_err(|error| refused(error.into()))?;
@@ -226,6 +254,10 @@ mod tests {
         assert_eq!(r.programs(), ["stop sheets"]);
         let with_key = format!("open node API_KEY={KEY}");
         assert_eq!(run().await, (true, vec![with_key]));
+        // The Vault as a GOAT starts with it gives the same app nothing.
+        let closed = AppVault::new(r.dir.path(), r.hub.parts.vault.settings.clone());
+        let refused = closed.of_program(&r.hub.store.get("sheets").unwrap());
+        assert_eq!(refused.unwrap_err().reason, "app_secrets_not_available");
 
         r.fence(true);
         let ends = async |app: &str| {
@@ -257,5 +289,8 @@ mod tests {
         assert_eq!(r.programs.running.lock().unwrap().len(), 1);
         r.rpc("bind_secret", bind(Value::Null)).await.unwrap();
         assert_eq!(run().await, (true, vec!["open node".into()]));
+        r.hub.serve(r.dir.path());
+        crate::apps::AppsHub::stop(r.dir.path()).await;
+        assert_eq!(r.programs(), ["close"]);
     }
 }

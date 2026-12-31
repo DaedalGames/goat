@@ -332,15 +332,7 @@ impl ArtifactKv {
             return Ok(None);
         };
         revisions::ensure(&mut conn)?;
-        let value = conn
-            .query_row("SELECT value FROM kv WHERE key = ?1", [key], |row| {
-                row.get(0)
-            })
-            .optional()
-            .map_err(sql)?;
-        value
-            .map(|value| Ok((value, revisions::current(&conn, key)?)))
-            .transpose()
+        revisions::entry(&conn, key)
     }
 
     /// The store's free-space floor before a write, failing closed when the volume's free space

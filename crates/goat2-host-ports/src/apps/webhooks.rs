@@ -106,6 +106,9 @@ impl AppsHub {
         self: &Arc<Self>,
         request: WebhookRequest,
     ) -> Result<WebhookTaken, WebhookRefusal> {
+        if self.parts.vault.refuse_closed().is_err() {
+            return Err(WebhookRefusal::Unknown);
+        }
         let WebhookRequest {
             app_id,
             hook_id,

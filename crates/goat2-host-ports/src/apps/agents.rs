@@ -16,7 +16,7 @@ use crate::mcp::goat_apps::{ACTIONS, ListArgs, ManageArgs};
 
 /// Most changed files that a question names one by one.
 const NAMED: usize = 8;
-const KEEPS: &str = "It keeps what it stored and what it was allowed.";
+const KEEPS: &str = "It keeps what it stored. New or changed tools close it to agents, bots and outside clients, another address turns its network off, and its program has to be allowed again.";
 
 /// A call of an agent, and what it changes in the words that somebody agreed to. None: nobody was asked, because it
 /// changed nothing.
@@ -94,7 +94,15 @@ fn connection(app: &AppRecord, bridge: GoatAppBridge) -> Result<String, Box<Surf
     if then.bridge().is_empty() {
         return Ok(format!("disconnect {name} from everything outside."));
     }
-    Ok(format!("connect {name}.{}", reach(&then)))
+    let mut change = format!("connect {name}.{}", reach(&then));
+    let slots = app.manifest.secrets.iter().map(|secret| &secret.slot);
+    let has_key = |app: &AppRecord, slot: &str| app.vault_key(slot).is_some();
+    for slot in slots.filter(|slot| has_key(app, slot) && !has_key(&then, slot)) {
+        change.push_str(&format!(
+            " The secret of its slot {slot:?} was for another server and is unbound."
+        ));
+    }
+    Ok(change)
 }
 
 impl AppsHub {
@@ -268,6 +276,7 @@ impl AppsHub {
                 connection(&app, request.bridge()?)?
             }
             "bind_secret" => {
+                self.parts.vault.refuse_closed()?;
                 let request: BindSecret = read(args)?;
                 let app = self.record(&request.app_id).await?;
                 let (name, slot) = (name(&app), &request.slot);
@@ -295,6 +304,7 @@ impl AppsHub {
                 format!("use the Vault entry {label:?} for the slot {slot:?} of {name}. {use_}")
             }
             "bind_webhook" => {
+                self.parts.vault.refuse_closed()?;
                 let request: BindWebhook = read(args)?;
                 let name = name(&self.record(&request.app_id).await?);
                 let hook = &request.hook_id;
@@ -347,7 +357,10 @@ impl AppsHub {
             action @ ("open" | "close") => {
                 let request: AskWindow = read(args)?;
                 let name = name(&self.record(&request.app_id).await?);
-                format!("{action} the window of {name}.")
+                let slot = request
+                    .slot
+                    .map(|slot| format!(" in its slot {}", json!(slot)));
+                format!("{action} the window of {name}{}.", slot.unwrap_or_default())
             }
             _ => return Err(unknown_action()),
         }))
