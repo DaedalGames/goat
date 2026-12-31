@@ -33,7 +33,7 @@ use crate::store::{read_value, write_verified};
 
 mod generation;
 
-use generation::ItemMark;
+use generation::{ItemMark, strictness};
 
 pub(crate) const STATE_FILE: &str = "vault-state.json";
 const LOCK_FILE: &str = "vault.lock";
@@ -756,6 +756,14 @@ impl<'a> Unlocked<'a> {
         undo: impl FnOnce(),
     ) -> Result<(), VaultError> {
         let previous = self.sealed_bytes(&record.name)?;
+        let rule = match format {
+            Format::Value => None,
+            Format::Item => {
+                let item: VaultItem =
+                    serde_json::from_slice(plain).map_err(|_| VaultError::Storage)?;
+                Some((record.name.as_str(), strictness(item.access.as_ref())))
+            }
+        };
         let mut described = false;
         let result = self
             .seal_record(format, record, plain)
@@ -765,7 +773,7 @@ impl<'a> Unlocked<'a> {
                 described = true;
                 then()
             })
-            .and_then(|()| self.commit_change(Some(record)));
+            .and_then(|()| self.commit_change(rule));
         if result.is_err() {
             // The new generation already says that the raw value is an item now, so the raw one would never open again.
             // Everything is on disk and only the counter is behind, as after a crash.

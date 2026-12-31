@@ -1,4 +1,4 @@
-//! Waits longer after each answer of a locked or busy system keychain, so that a waiting agent does not ask it, and the
+//! Waits longer after each answer of a locked or busy system keychain and each prompt a person cancelled, so that a waiting agent does not ask it, and the
 //! person, again and again.
 
 use std::sync::{Mutex, PoisonError};
@@ -36,7 +36,10 @@ impl Backoff {
             .filter(|failure| {
                 matches!(
                     failure,
-                    Failure::KeychainLocked | Failure::InteractionNotAllowed | Failure::Timeout
+                    Failure::KeychainLocked
+                        | Failure::InteractionNotAllowed
+                        | Failure::BiometricAuthRequired
+                        | Failure::Timeout
                 )
             });
         let mut pause = self.0.lock().unwrap_or_else(PoisonError::into_inner);

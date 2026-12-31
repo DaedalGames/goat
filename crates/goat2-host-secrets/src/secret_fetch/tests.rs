@@ -468,16 +468,12 @@ async fn a_redirect_is_followed_only_to_a_place_the_secret_may_go() {
     let to_user =
         b"HTTP/1.1 302 Found\r\nLocation: https://u@files.example/a\r\nContent-Length: 0\r\n\r\n";
     let nowhere = b"HTTP/1.1 304 Not Modified\r\nLocation: /next\r\n\r\n";
+    let five = [vec![TO_SELF; 5], vec![DONE]].concat();
     // How often a name is looked up, and whether the last hop answers. Everything else is refused.
     for (case, responses, lookups, answered) in [
         ("same site", vec![TO_SELF, DONE], 2, true),
         ("listed host", vec![to_listed, DONE], 2, true),
-        (
-            "five times",
-            [vec![TO_SELF; 5], vec![DONE]].concat(),
-            6,
-            true,
-        ),
+        ("five times", five, 6, true),
         ("six times", vec![TO_SELF; 6], 6, false),
         ("private address", vec![to_listed], 2, false),
         ("other host", vec![to_other], 1, false),
