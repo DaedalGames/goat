@@ -1,6 +1,6 @@
 # Browser reads that keep a page's layout, and how they stay masked
 
-Status: direct engine landed or in review, Desktop reader still to come.
+Status: direct engine landed or in review, Desktop reader in its own PR.
 
 ## What changed
 
@@ -16,6 +16,12 @@ A page can split a secret with a link, a line break or a box. Read as separate r
 - A search also starts again inside a word and at a header name, because rules only match at the start of one.
 - What a rule hid is found by matching the kept parts back to the text. Where that is not certain, more is hidden.
 - The answer of one page is bounded as it is sent. The browser connection ends at 64 MiB and takes all tabs with it.
+
+## Desktop
+
+Desktop has no page script for this. It works out the same places from the browser's snapshot, which already lists slotted content where it is shown. The search is a smaller version of the direct engine's: it hides whole texts where the direct engine hides parts of them. It runs on the raw texts. A first version ran after each text had been masked alone, and half of a random set of split secrets stayed readable, because a marker in one half keeps a rule from matching both.
+
+Chrome needs about 30 seconds to list a code block of 80,000 lines on Desktop, with or without this change.
 
 ## Lessons
 
