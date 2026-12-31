@@ -83,6 +83,8 @@ pub(crate) struct ServerContext {
     pub(crate) open_prompts: OpenPrompts,
     /// When Aside was last seen with GOAT's tools.
     pub(crate) goat_tools_found: Mutex<Option<std::time::Instant>>,
+    /// Until when nobody asks for the size of a context, after a question took too long.
+    pub(crate) context_pause: std::sync::Mutex<Option<tokio::time::Instant>>,
 }
 
 impl ServerContext {
@@ -101,6 +103,15 @@ impl ServerContext {
             writer_tx,
             open_prompts: OpenPrompts::default(),
             goat_tools_found: Mutex::default(),
+            context_pause: std::sync::Mutex::default(),
+        }
+    }
+
+    /// Removes an ended turn. The session's next turn may run already.
+    pub(crate) async fn forget_turn(&self, session_id: &str, prompts: &Arc<TurnPrompts>) {
+        let mut active = self.active_turns.lock().await;
+        if (active.get(session_id)).is_some_and(|turn| Arc::ptr_eq(&turn.prompts, prompts)) {
+            active.remove(session_id);
         }
     }
 
@@ -540,16 +551,23 @@ async fn admit_and_spawn_prompt(ctx: &Arc<ServerContext>, id: Option<Value>, par
     let (prompts, cancel_rx, done_tx) = {
         let mut active = ctx.active_turns.lock().await;
         if let Some(turn) = active.get(&session_id) {
-            let ending = *turn.cancel_tx.borrow() || !turn.prompts.push(id.clone(), params);
-            if ending && let Some(req_id) = id {
-                ctx.send_error(
-                    req_id,
-                    &AsideError::invalid_selection(
-                        "The running prompt of this session is ending; send this again after it.",
-                    ),
-                );
+            if turn.prompts.is_closed() {
+                // Its answer is complete. What it still asks Aside about ends for the new turn.
+                let _ = turn.cancel_tx.send(true);
+            } else {
+                let cancelled = *turn.cancel_tx.borrow();
+                if !cancelled {
+                    turn.prompts.push(id, params);
+                } else if let Some(req_id) = id {
+                    ctx.send_error(
+                        req_id,
+                        &AsideError::invalid_selection(
+                            "The running prompt of this session is ending; send this again after it.",
+                        ),
+                    );
+                }
+                return;
             }
-            return;
         }
         let (cancel_tx, cancel_rx) = watch::channel(false);
         let (done_tx, done_rx) = watch::channel(false);
