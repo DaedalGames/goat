@@ -36,9 +36,15 @@ fn parse_pause(value: Option<&str>) -> Result<Duration, String> {
     }
 }
 
-/// Refuses a write when the cell has no time left for a pause: the last writes would go out without one.
+/// Refuses a write when the cell has no time left for a pause: the last writes would go out without one. The first
+/// call of an action needs time for the second as well, or the action would stop halfway.
 pub(super) fn before(method: TabMethod, frame: &Value, deadline: Instant) -> Option<Value> {
-    (!PAUSE.is_zero() && is_step(method, frame) && !has_time(deadline)).then(|| {
+    let need = match goes_on(frame) {
+        true => LEFT_FOR_ANSWER * 3,
+        false if is_step(method, frame) => LEFT_FOR_ANSWER,
+        false => return None,
+    };
+    (!PAUSE.is_zero() && !has_time(need, deadline)).then(|| {
         refused(
             "not_sent",
             "This host pauses after each write on a tab, and the cell has no time left for that; nothing was sent.",
@@ -47,8 +53,13 @@ pub(super) fn before(method: TabMethod, frame: &Value, deadline: Instant) -> Opt
     })
 }
 
-fn has_time(deadline: Instant) -> bool {
-    Instant::now() + LEFT_FOR_ANSWER < deadline
+fn has_time(need: Duration, deadline: Instant) -> bool {
+    Instant::now() + need < deadline
+}
+
+/// Whether the cell sends another call for the same action, such as the key after the click on its field.
+fn goes_on(frame: &Value) -> bool {
+    first_arg(frame)["continues"] == true
 }
 
 /// Waits after a call that a site saw as a step of its visitor.
@@ -68,7 +79,7 @@ pub(super) async fn after(
 /// action of two calls, such as a key for a field.
 fn is_step(method: TabMethod, frame: &Value) -> bool {
     match method {
-        _ if first_arg(frame)["continues"] == true => false,
+        _ if goes_on(frame) => false,
         TabMethod::PressKey => first_arg(frame)
             .as_object()
             .and_then(classify_tab_press_key_clipboard_chord)
@@ -134,7 +145,7 @@ mod tests {
             )
             .await;
             assert_eq!(start.elapsed().as_millis(), ended);
-            assert_eq!(has_time(deadline), ended < 700);
+            assert_eq!(has_time(LEFT_FOR_ANSWER, deadline), ended < 700);
         }
     }
 }
