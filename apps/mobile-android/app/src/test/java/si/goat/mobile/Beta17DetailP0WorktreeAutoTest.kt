@@ -315,11 +315,7 @@ class Beta17DetailP0WorktreeAutoTest {
         assertFalse(isSecretReplyValid(InboxSecretKind.LOGIN, InboxSecretReply.Login("user", "", "")))
         assertTrue(isSecretReplyValid(InboxSecretKind.LOGIN, InboxSecretReply.Login("user", "pass", "")))
 
-        val handoffJson = JSONObject()
-            .put("type", "request.opened")
-            .put("requestId", "req-ho-1")
-            .put("kind", "handoff")
-            .put("summary", "Complete 2FA in browser")
+        val handoffJson = JSONObject().put("type", "request.opened").put("requestId", "req-ho-1").put("kind", "handoff").put("summary", "Complete 2FA in browser")
             .put("handoff", JSONObject().put("title", "Finish a step in GitHub").put("location", "The agent's browser tab (GitHub)").put("need", "two_factor")
                 .put("target", JSONObject().put("kind", "browser").put("tabId", "tab-1")))
         val parsedHandoff = ThreadRequestWireParser.parseHandoffRequest(handoffJson, "env-1", "thr-1")
@@ -484,10 +480,7 @@ class Beta17DetailP0WorktreeAutoTest {
         assertEquals("docs/plan.md", validateWorkspaceRelativePath("docs/plan.md"))
 
         val parsed = LiveGoatCoreClientItemParser.parseCompletedTurnItem(
-            item = JSONObject()
-                .put("id", "plan-1")
-                .put("type", "proposed_plan")
-                .put("markdown", markdown),
+            item = JSONObject().put("id", "plan-1").put("type", "proposed_plan").put("markdown", markdown),
             seq = 12L,
             index = 0,
             timestampLabel = "now",
@@ -672,10 +665,7 @@ class Beta17DetailP0WorktreeAutoTest {
         assertEquals(older, resolveWorktreeSetupSnapshot("thr-wt", stale, older))
 
         val parsed = parseWorktreeSetupSnapshot(
-            JSONObject()
-                .put("threadId", "thr-wt")
-                .put("phase", "running")
-                .put("sequence", 3)
+            JSONObject().put("threadId", "thr-wt").put("phase", "running").put("sequence", 3)
                 .put(
                     "stages",
                     JSONArray().put(JSONObject().put("id", "checkout").put("status", "running").put("percent", 70)),
@@ -700,13 +690,8 @@ class Beta17DetailP0WorktreeAutoTest {
 
     @Test
     fun jun_automationPromptParsedAndRenderedAsCollapsibleRightAlignedBubble() {
-        val automationItemJson = JSONObject()
-            .put("id", "msg-auto-1")
-            .put("messageId", "msg-auto-1")
-            .put("type", "user_message")
-            .put("createdBy", "automation")
-            .put("scheduledTaskId", "sched-daily-1")
-            .put("text", "Run nightly diagnostics\nCheck all CI buckets and summarize.")
+        val automationItemJson = JSONObject().put("id", "msg-auto-1").put("messageId", "msg-auto-1").put("type", "user_message").put("createdBy", "automation")
+            .put("scheduledTaskId", "sched-daily-1").put("text", "Run nightly diagnostics\nCheck all CI buckets and summarize.")
 
         val parsed = LiveGoatCoreClientItemParser.parseCompletedTurnItem(
             item = automationItemJson,
@@ -724,13 +709,8 @@ class Beta17DetailP0WorktreeAutoTest {
         assertEquals("sched-daily-1", resolveAutomationScheduledTaskId(parsed))
 
         // Agent-attributed non-automation message stays internal delivery (never bare unwrapped text).
-        val agentItemJson = JSONObject()
-            .put("id", "msg-agent-1")
-            .put("messageId", "msg-agent-1")
-            .put("type", "user_message")
-            .put("createdBy", "agent")
-            .put("inputAttribution", "agent")
-            .put("text", "Please verify this build.")
+        val agentItemJson = JSONObject().put("id", "msg-agent-1").put("messageId", "msg-agent-1").put("type", "user_message").put("createdBy", "agent")
+            .put("inputAttribution", "agent").put("text", "Please verify this build.")
         val parsedAgent = LiveGoatCoreClientItemParser.parseCompletedTurnItem(
             item = agentItemJson,
             seq = 51L,
@@ -917,13 +897,8 @@ class Beta17DetailP0WorktreeAutoTest {
 
             // Finding #6: errorCode + resetAt preserved on usage-limit error, auto-resume & snooze wired.
             val usageErr = LiveGoatCoreClientItemParser.parseCompletedTurnItem(
-                item = JSONObject()
-                    .put("id", "err-ul-1")
-                    .put("type", "error")
-                    .put("errorClass", "usage_limit")
-                    .put("errorCode", "chatgpt_workspace_usage_limit")
-                    .put("resetAt", "2099-01-01T00:00:00Z")
-                    .put("message", "ChatGPT workspace limit reached."),
+                item = JSONObject().put("id", "err-ul-1").put("type", "error").put("errorClass", "usage_limit").put("errorCode", "chatgpt_workspace_usage_limit")
+                    .put("resetAt", "2099-01-01T00:00:00Z").put("message", "ChatGPT workspace limit reached."),
                 seq = 10L,
                 index = 0,
                 timestampLabel = "now",
@@ -934,12 +909,7 @@ class Beta17DetailP0WorktreeAutoTest {
             )!!
             // Finding #8: explicit checkpointTurn preserved; truncated history without explicit turn is NOT fabricated.
             val cpExplicit = LiveGoatCoreClientItemParser.parseCompletedTurnItem(
-                item = JSONObject()
-                    .put("id", "cp-7")
-                    .put("type", "checkpoint")
-                    .put("turn", 7)
-                    .put("additions", 3)
-                    .put("deletions", 1),
+                item = JSONObject().put("id", "cp-7").put("type", "checkpoint").put("turn", 7).put("additions", 3).put("deletions", 1),
                 seq = 11L,
                 index = 1,
                 timestampLabel = "now",
