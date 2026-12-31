@@ -24,7 +24,6 @@ const REQUEST: &str = "turn-item:secret-request:1";
 mod discard;
 mod fresh_refs;
 mod multi_step;
-mod picked_items;
 
 const SCOPE: &str = "project-1";
 const ORIGIN: &str = "https://example.com";

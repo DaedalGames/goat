@@ -1,3 +1,4 @@
+// discipline-allow: test-no-duplicate-sibling-file these cover items.rs, and vault/tests.rs is at its line cap
 //! Typed items, their rules and their history.
 
 use super::items::{ApiKeyPayload, LoginPayload, PaymentCardPayload, VaultItem, VaultPayload};
@@ -23,6 +24,20 @@ fn login(name: &str, domain: Option<&str>, username: &str) -> VaultItem {
         previous_passwords: Vec::new(),
     };
     item(name, domain, VaultPayload::Login(payload))
+}
+
+fn login_in(item: &mut VaultItem) -> &mut LoginPayload {
+    match &mut item.payload {
+        VaultPayload::Login(login) => login,
+        _ => panic!("a login"),
+    }
+}
+
+fn key_in(item: &mut VaultItem) -> &mut ApiKeyPayload {
+    match &mut item.payload {
+        VaultPayload::ApiKey(key) => key,
+        _ => panic!("an API key"),
+    }
 }
 
 fn api_key(name: &str, domain: &str) -> VaultItem {
@@ -268,9 +283,7 @@ fn an_item_is_checked_before_it_is_saved() {
     let long = "x".repeat(MAX_MANAGED_SECRET_VALUE_BYTES + 1);
     let with_password = |password: &str| {
         let mut item = login("Shop", None, "ann");
-        let VaultPayload::Login(login) = &mut item.payload else {
-            unreachable!()
-        };
+        let login = login_in(&mut item);
         login.password = password.into();
         item
     };
@@ -366,15 +379,11 @@ fn an_item_keeps_its_stored_form_and_refuses_a_field_it_does_not_know() {
     let setup = r#"{"secret":"JBSWY3DP","algorithm":"SHA1","digits":6,"period":30}"#;
     let totp = |json: &str| serde_json::from_str(json).unwrap();
     let mut with_code = login("Shop", Some("shop.example"), "ann");
-    let VaultPayload::Login(payload) = &mut with_code.payload else {
-        unreachable!()
-    };
+    let payload = login_in(&mut with_code);
     payload.totp = Some(totp(setup));
     payload.previous_passwords = vec!["0ld-one".into()];
     let mut with_hosts = api_key("Shop", "shop.example");
-    let VaultPayload::ApiKey(payload) = &mut with_hosts.payload else {
-        unreachable!()
-    };
+    let payload = key_in(&mut with_hosts);
     payload.allowed_hosts = vec!["files.example".into()];
     // These texts are on people's disks.
     for (item, payload) in [
@@ -476,9 +485,7 @@ fn a_login_keeps_its_last_five_passwords_and_no_one_reads_them_by_accident() {
 
     // A new login keeps no more of them than an old one.
     let mut other = login("Other", Some("shop.example"), "bob");
-    let VaultPayload::Login(payload) = &mut other.payload else {
-        unreachable!()
-    };
+    let payload = login_in(&mut other);
     payload.previous_passwords = vec!["earlier".into(); 7];
     let other = place.save(other).unwrap();
     let VaultPayload::Login(other) = place.vault.read_item(&other).unwrap().payload else {
@@ -488,9 +495,7 @@ fn a_login_keeps_its_last_five_passwords_and_no_one_reads_them_by_accident() {
 
     // A key gets its new value and keeps the rest. A card has no one value.
     let mut key = api_key("API", "api.example");
-    let VaultPayload::ApiKey(payload) = &mut key.payload else {
-        unreachable!()
-    };
+    let payload = key_in(&mut key);
     payload.allowed_hosts = vec!["files.example".into()];
     let key = place.save(key).unwrap();
     let raw = place.vault.create(secret("RAW", None)).unwrap();
@@ -513,9 +518,7 @@ fn an_allowed_host_is_one_exact_name() {
     let place = Place::new();
     let with_hosts = |name: &str, hosts: &[&str]| {
         let mut key = api_key(name, "api.example");
-        let VaultPayload::ApiKey(payload) = &mut key.payload else {
-            unreachable!()
-        };
+        let payload = key_in(&mut key);
         payload.allowed_hosts = hosts.iter().map(|host| (*host).to_owned()).collect();
         key
     };
