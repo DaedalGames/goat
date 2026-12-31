@@ -57,7 +57,9 @@ it("offers a login that worked without its password, saves it once and wipes it"
   const h = setup();
   h.submit();
   await h.page({ error: false });
-  await h.page({ fields: [PASSWORD] }, 2_000);
+  h.fire("did-stop-loading");
+  await h.page({ error: false }, 300);
+  await h.page({ fields: [PASSWORD] }, 1_700);
   await h.page({ error: false }, 2_000);
   assert.deepEqual(h.events, [], "signed in, a form drawn late, then once more signed in");
   await h.page({ fields: [PASSWORD] }, 2_000);

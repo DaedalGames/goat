@@ -171,7 +171,6 @@ describe("preload desktop updater bridge", () => {
 describe("preload desktop passkeys bridge", () => {
   it("validates onState payloads strictly and unsubscribes idempotently", () => {
     const { desktop, listeners } = loadPreload();
-
     const received: DesktopPasskeyStateSnapshot[] = [];
     const unsubscribe = desktop.passkeys?.onState?.((state) => received.push(state));
     assert.equal(typeof unsubscribe, "function");
@@ -213,7 +212,6 @@ describe("preload desktop passkeys bridge", () => {
 describe("preload preview bridges", () => {
   it("exposes session config/clear and downloads bridges on trusted pages while preserving native desktop.passkeys", async () => {
     const { desktop, invokes, listeners } = loadPreload();
-
     const preview = desktop.preview;
     assert.ok(preview, "expected preview bridge on trusted page");
     assert.ok(desktop.passkeys, "expected native desktop.passkeys bridge to remain intact");
