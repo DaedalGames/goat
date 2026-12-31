@@ -32,7 +32,7 @@ use crate::chrome_bridge::{
 const SEND_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_FAILURES_PER_MINUTE: u32 = 30;
 const PAIR: u8 = 0x10;
-/// Flag of a record that holds [WsBridge::set_route]'s JSON, or null. Frames have 0 and 1.
+/// Flag of a record that holds [WsBridge::set_route]'s JSON, null while there is none, or false when remote use is off. Frames have 0 and 1.
 const ROUTE: u8 = 2;
 const STREAM: &str = "chrome";
 const PROFILE_PREFIX: usize = 8;
@@ -78,7 +78,7 @@ impl WsBridge {
         let mut state = self.state.subscribe();
         let (epoch, run) = match &*state.borrow_and_update() {
             state if state.enabled && (state.remote || admitted.is_none()) => {
-                (state.epoch, state.run)
+                (state.epoch, state.run(admitted.is_some()))
             }
             _ => return Closed::Removed,
         };
@@ -310,7 +310,11 @@ impl WsBridge {
                     biased;
                     Ok(()) = route.changed() => {
                         let route = route.borrow_and_update().clone();
-                        let route = route.unwrap_or_else(|_| "null".into());
+                        let route = route.unwrap_or_else(|_| {
+                            // Not now, or no more.
+                            let remote = self.state.borrow().remote;
+                            if remote { "null" } else { "false" }.into()
+                        });
                         vec![[&[ROUTE], route.as_bytes()].concat()]
                     }
                     frame = frames.next() => {

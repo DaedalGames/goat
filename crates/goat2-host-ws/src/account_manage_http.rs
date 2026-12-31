@@ -385,6 +385,22 @@ pub(super) async fn handle_unbind_core(
     }
 }
 
+/// Pen took back the access of every phone and browser. This host would list its browsers there again.
+async fn remove_paired_browsers(state: &AccountHttpState) {
+    let Some(dir) = state.data_dir.clone() else {
+        return;
+    };
+    let removed = tokio::task::spawn_blocking(move || {
+        crate::chrome_bridge_ws::shared_bridge(&dir)?.remove_all()
+    });
+    if let Err(err) = removed
+        .await
+        .unwrap_or_else(|err| Err(std::io::Error::other(err)))
+    {
+        tracing::warn!(kind = ?err.kind(), "the paired browsers were not removed with the account");
+    }
+}
+
 /// Shared account-deletion handler (`POST /api/account/delete`).
 pub(super) async fn handle_delete_core(
     state: &AccountHttpState,
@@ -576,6 +592,7 @@ pub(super) async fn handle_delete_core(
 
     if !post_status.authenticated && remote_ok {
         clear_host_account_caches(state);
+        remove_paired_browsers(state).await;
         return json_response(
             StatusCode::OK,
             AccountDeleteResponsePayload {

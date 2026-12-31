@@ -4,9 +4,10 @@
 //! refusing extension origins. The port is open only while the carrier is on, and closes with the router that owns it.
 //! With a second switch, a paired browser can also come over Pen ([relay]).
 
+use std::collections::BTreeMap;
 use std::future::ready;
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
 use axum::Router;
@@ -115,6 +116,21 @@ pub(crate) fn router(
     router_on(host, data_dir, ui_token, http_guard, port)
 }
 
+static BRIDGES: Mutex<BTreeMap<PathBuf, Weak<WsBridge>>> = Mutex::new(BTreeMap::new());
+
+/// The one bridge of `data_dir`, so that whoever takes a browser's access away ends its open sessions too.
+pub(crate) fn shared_bridge(data_dir: &Path) -> std::io::Result<Arc<WsBridge>> {
+    let key = std::fs::canonicalize(data_dir).unwrap_or_else(|_| data_dir.to_owned());
+    let mut bridges = BRIDGES.lock().unwrap_or_else(PoisonError::into_inner);
+    bridges.retain(|_, bridge| bridge.strong_count() > 0);
+    if let Some(bridge) = bridges.get(&key).and_then(Weak::upgrade) {
+        return Ok(bridge);
+    }
+    let bridge = Arc::new(WsBridge::open(data_dir)?);
+    bridges.insert(key, Arc::downgrade(&bridge));
+    Ok(bridge)
+}
+
 fn router_on(
     host: Arc<dyn WsHost>,
     data_dir: PathBuf,
@@ -122,7 +138,7 @@ fn router_on(
     http_guard: HttpGuard,
     port: u16,
 ) -> Router {
-    let bridge = WsBridge::open(&data_dir).map(Arc::new).map_err(|err| {
+    let bridge = shared_bridge(&data_dir).map_err(|err| {
         tracing::warn!(kind = ?err.kind(), "chrome websocket carrier settings cannot be used");
         "chrome-bridge/ws.json in the GOAT data folder cannot be used. Delete it, restart GOAT and pair again."
     });
@@ -280,17 +296,19 @@ async fn change(
                     "Turn the connection on first, and keep at most eight paired browsers.";
                 return Ok(refuse(StatusCode::CONFLICT, "cannot_pair", message));
             }
-            Ok(())
+            Ok(true)
         }
         // Off the async threads: a durable write can take seconds.
         change => {
             let (bridge, carrier) = (bridge.clone(), carrier.clone());
             let write = move || {
                 let saved = match change {
-                    Action::Remove { id } => bridge.remove(&id).map(drop),
-                    Action::EnableRemote => bridge.set_remote(true).map(drop),
-                    Action::DisableRemote => bridge.set_remote(false).map(drop),
-                    other => bridge.set_enabled(matches!(other, Action::Enable)),
+                    Action::Remove { id } => bridge.remove(&id).map(|_| true),
+                    Action::EnableRemote => bridge.set_remote(true),
+                    Action::DisableRemote => bridge.set_remote(false),
+                    other => bridge
+                        .set_enabled(matches!(other, Action::Enable))
+                        .map(|()| true),
                 };
                 // Here, so that the port follows even when the caller went away during the write.
                 carrier.follow_setting();
@@ -300,6 +318,10 @@ async fn change(
             written.unwrap_or_else(|err| Err(std::io::Error::other(err)))
         }
     };
+    if let Ok(false) = saved {
+        let message = "Turn the connection on first, then try again.";
+        return Ok(refuse(StatusCode::CONFLICT, "cannot_change", message));
+    }
     if let Err(err) = saved {
         tracing::warn!(kind = ?err.kind(), "chrome websocket carrier settings were not saved");
         let message = "The GOAT data folder could not be written. Turning on did not happen. Turning off or removing a browser lasts until GOAT restarts.";

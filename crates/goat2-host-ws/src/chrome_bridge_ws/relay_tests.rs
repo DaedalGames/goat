@@ -243,6 +243,15 @@ async fn over_pen() {
     assert_eq!(stream.next().await, Err(4410));
     assert_eq!(node_sees.recv().await, Some(Value::Null));
     assert_eq!(served.ask("", "token", None).await.1["listening"], true);
+    served.act("disable").await;
+    let refused = served
+        .ask("", "token", Some(json!({ "action": "enableRemote" })))
+        .await;
+    assert_eq!(
+        (refused.0, &refused.1["error"]["code"]),
+        (409, &json!("cannot_change"))
+    );
+    served.act("enable").await;
     served.act("enableRemote").await;
     let registered = node_sees.recv().await.unwrap();
     node_sees.recv().await.unwrap();

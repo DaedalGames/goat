@@ -155,6 +155,14 @@ async fn delete_partial_remote_failure_returns_502_pending_then_retry_succeeds_a
     std::fs::write(&acct_state_path, r#"{"cached":true}"#).unwrap();
     let hold_path = tmp.path().join("pen").join("account-deleted.hold");
     std::fs::create_dir_all(hold_path.parent().unwrap()).unwrap();
+    let key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE";
+    let paired = json!({
+        "enabled": true, "hostKey": key,
+        "browsers": [{ "id": "b", "extensionId": "e", "noisePub": key, "instanceId": "i", "pairedAtMs": 1 }],
+    });
+    let settings = tmp.path().join("chrome-bridge").join("ws.json");
+    goat2_host_kit::durable_fs::write_json_atomic_private(&settings, &paired, false).unwrap();
+    let bridge = crate::chrome_bridge_ws::shared_bridge(tmp.path()).unwrap();
 
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum Phase {
@@ -257,6 +265,7 @@ async fn delete_partial_remote_failure_returns_502_pending_then_retry_succeeds_a
     assert_eq!(body["status"]["pendingDeletionAccountId"], "acct_99");
     assert_eq!(body["status"]["pendingDeletionEmail"], "jun@trygoat.ai");
     assert!(acct_state_path.exists());
+    assert_eq!(bridge.browsers().len(), 1, "nothing was deleted yet");
 
     // 2. While deleting==true, login, redeem, logout, and unbind MUST all return 409 account_deleting.
     for (path, payload) in [
@@ -298,6 +307,12 @@ async fn delete_partial_remote_failure_returns_502_pending_then_retry_succeeds_a
     assert_eq!(done["deletionPending"], false);
     assert_eq!(done["status"]["deletionPending"], false);
     assert_eq!(done["status"]["deletionHold"], true);
+    assert!(bridge.browsers().is_empty());
+    let kept: Value = serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
+    assert_eq!(
+        (&kept["browsers"], &kept["hostKey"]),
+        (&json!([]), &json!(key))
+    );
     assert!(!acct_state_path.exists());
     handle.abort();
 }

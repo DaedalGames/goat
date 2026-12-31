@@ -212,7 +212,7 @@ async fn a_paired_browser_reaches_the_broker_again_without_a_code() {
     assert_eq!(hello["instanceId"], INSTANCE);
 
     let route = session.recv.decrypt_record(&browser.next().await).unwrap();
-    assert_eq!(route, b"\x02null", "no remote use");
+    assert_eq!(route, b"\x02false", "no remote use");
     let large = vec![b'x'; 200_000];
     write_frame_async(&mut broker, &large, MAX_HOST_FRAME_BYTES)
         .await
