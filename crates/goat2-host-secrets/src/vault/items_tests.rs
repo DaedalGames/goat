@@ -126,9 +126,10 @@ fn items_are_sealed_whole_and_each_kind_gives_only_its_own_value() {
     // Another machine gets neither.
     let refused = ResolveSecretError::Vault(VaultError::Refused);
     for entry in [&signed_in, &paid] {
-        let sent = place
-            .vault
-            .resolve_for_origin(&entry.id, "https://shop.example");
+        let sent =
+            place
+                .vault
+                .resolve_for_origin(&entry.id, "https://shop.example", &"thr_1".into());
         assert_eq!(sent.unwrap_err(), refused);
     }
     // The password alone, without the user name beside it.
@@ -197,7 +198,12 @@ fn edited_files_neither_loosen_nor_move_a_secret() {
     assert_eq!(read("ASKED").unwrap().as_deref(), Some("api.example"));
     assert_eq!((read("NEVER"), read("SHOP")), (Ok(None), Ok(None)));
     assert_eq!(read("RAW"), Err(SecretFetchError::VaultUnavailable));
-    let resolve = |id: &str, site: &str| place.vault.resolve_for_origin(id, site).unwrap_err();
+    let resolve = |id: &str, site: &str| {
+        place
+            .vault
+            .resolve_for_origin(id, site, &"thr_1".into())
+            .unwrap_err()
+    };
     let refused = ResolveSecretError::Vault(VaultError::Refused);
     assert_eq!(resolve(&never.id, "https://api.example"), refused);
     for id in [&asked.id, &shop.id] {
@@ -541,7 +547,9 @@ fn an_allowed_host_is_one_exact_name() {
         ("https://files.example:8443", false),
         ("http://files.example", false),
     ] {
-        let resolved = place.vault.resolve_for_origin(&key.id, origin);
+        let resolved = place
+            .vault
+            .resolve_for_origin(&key.id, origin, &"thr_1".into());
         assert_eq!(resolved.is_ok(), allowed, "{origin}");
     }
     let thread = goat2_contracts::ThreadId::new("thr_1");
@@ -561,7 +569,7 @@ fn an_allowed_host_is_one_exact_name() {
     });
     let refused = place
         .vault
-        .resolve_for_origin(&key.id, "https://evil.example");
+        .resolve_for_origin(&key.id, "https://evil.example", &"thr_1".into());
     assert_eq!(refused.unwrap_err(), ResolveSecretError::OriginMismatch);
     assert_eq!(
         place
@@ -626,13 +634,19 @@ fn no_value_leaves_before_its_use_is_written_down() {
     let url = url::Url::parse("https://api.example/private?q=1").unwrap();
 
     // A refused use is not one.
-    place.vault.resolve_for_origin(&shop.id, SITE).unwrap_err();
     place
         .vault
-        .resolve_for_origin(&key.id, "https://other.example")
+        .resolve_for_origin(&shop.id, SITE, &"thr_1".into())
+        .unwrap_err();
+    place
+        .vault
+        .resolve_for_origin(&key.id, "https://other.example", &"thr_1".into())
         .unwrap_err();
     assert_eq!(history().len(), 3, "only the three that were created");
-    place.vault.resolve_for_origin(&raw.id, SITE).unwrap();
+    place
+        .vault
+        .resolve_for_origin(&raw.id, SITE, &"thr_1".into())
+        .unwrap();
     let (api, _) = adapter.read_secret_value("API").unwrap().unwrap();
     adapter.record_use(&api, &url).unwrap();
     place.vault.rotate(&raw.id, "new-value".into()).unwrap();
@@ -649,14 +663,14 @@ fn no_value_leaves_before_its_use_is_written_down() {
             ]
         })
         .collect();
-    // The site alone, without the address. Only an agent's own request names its thread.
+    // The site alone, without the address. A use names the thread it was for.
     let line = |action: &str, id: &str, thread: &str, site: &str| {
         [action, id, thread, site].map(String::from)
     };
     assert_eq!(
         lines,
         [
-            line("filled", &raw.id, "", SITE),
+            line("filled", &raw.id, "thr_1", SITE),
             line("filled", &key.id, "thr_1", SITE),
             line("changed", &raw.id, "", ""),
             line("deleted", &raw.id, "", ""),
@@ -702,7 +716,10 @@ fn no_value_leaves_before_its_use_is_written_down() {
 
     fs::remove_file(&path).unwrap();
     fs::create_dir(&path).unwrap();
-    let refused = place.vault.resolve_for_origin(&key.id, SITE).unwrap_err();
+    let refused = place
+        .vault
+        .resolve_for_origin(&key.id, SITE, &"thr_1".into())
+        .unwrap_err();
     assert_eq!(refused, ResolveSecretError::Vault(VaultError::Storage));
     assert!(adapter.record_use(&api, &url).is_err());
 }
@@ -844,7 +861,7 @@ fn a_shown_code_and_every_use_stand_in_the_history() {
     for _ in 0..120 {
         place
             .vault
-            .resolve_for_origin(&key.id, "https://api.example")
+            .resolve_for_origin(&key.id, "https://api.example", &"thr_1".into())
             .unwrap();
     }
     let (first, next) = place.vault.history(None, None).unwrap();
@@ -898,7 +915,7 @@ fn a_locked_vault_gives_nothing_until_the_right_passphrase() {
     for vault in [vault, open()] {
         assert!(vault.is_locked());
         assert_eq!(vault.list().unwrap().len(), 1);
-        let site = vault.resolve_for_origin(&raw.id, "https://api.example");
+        let site = vault.resolve_for_origin(&raw.id, "https://api.example", &"thr_1".into());
         assert_eq!(
             site.unwrap_err(),
             ResolveSecretError::Vault(VaultError::Locked)

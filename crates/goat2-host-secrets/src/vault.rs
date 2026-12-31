@@ -20,8 +20,8 @@ use std::sync::{Arc, LazyLock, Mutex};
 use goat2_contracts::{
     HostSecret, KeychainTier, MAX_MANAGED_SECRET_DESCRIPTION_UTF16,
     MAX_MANAGED_SECRET_DOMAIN_CHARS, MAX_MANAGED_SECRET_NAME_UTF16, MAX_MANAGED_SECRET_VALUE_BYTES,
-    ManagedSecretEntry, SecretPlaintext, SecretScope, SecretSourceKind, VaultAgentAccessPolicy,
-    VaultAuditAction, VaultBackendKind, VaultItemKind,
+    ManagedSecretEntry, SecretPlaintext, SecretScope, SecretSourceKind, ThreadId,
+    VaultAgentAccessPolicy, VaultAuditAction, VaultBackendKind, VaultItemKind,
 };
 use serde::{Deserialize, Serialize};
 
@@ -361,12 +361,13 @@ impl ManagedSecretsVault {
         Ok(None)
     }
 
-    /// The value of secret `id` for another machine that asks for `canonical_origin`, by the rule of
+    /// The value of secret `id` for `thread` of another machine that asks for `canonical_origin`, by the rule of
     /// [Self::pick_for_origin]. Refuses logins, cards and code generators.
     pub fn resolve_for_origin(
         &self,
         id: &str,
         canonical_origin: &str,
+        thread: &ThreadId,
     ) -> Result<HostSecret<Vec<u8>>, ResolveSecretError> {
         let value = match self.pick_for_origin(id, canonical_origin)? {
             Picked::Value(value) => value,
@@ -377,7 +378,7 @@ impl ManagedSecretsVault {
                 _ => return Err(VaultError::Refused.into()),
             },
         };
-        self.record_use(id, None, canonical_origin, false)?;
+        self.record_use(id, Some(thread), canonical_origin, false)?;
         Ok(value)
     }
 
