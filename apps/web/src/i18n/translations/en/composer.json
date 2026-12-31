@@ -284,6 +284,8 @@
   "composer.shield.pasteRedacted": "Paste redacted",
   "composer.shield.pasteTitle": "The pasted text contains a secret. Nothing is in your message yet.",
   "composer.shield.save": "Save to Vault & attach",
+  "composer.shield.saveOn": "Save to Vault on {machine} & attach",
+  "composer.shield.saveOnUnavailable": "Secrets cannot be saved on {machine} from here yet. Save this one in GOAT on {machine}.",
   "composer.shield.sendAnyway": "Send anyway",
   "composer.shield.sendRedacted": "Send redacted",
   "composer.shield.sendTitle": "Your message contains a secret. It has not been sent.",

@@ -1,4 +1,4 @@
-import { withSecretChips, type SecretChipAttrs } from "./composerSecretAtom.ts";
+import { withSecretChips, type SecretChipAttrs } from "./composerSecretRef.ts";
 import { Extension } from "@tiptap/core";
 import { Fragment, Slice, type Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { Plugin, PluginKey, type EditorState, type Transaction } from "@tiptap/pm/state";

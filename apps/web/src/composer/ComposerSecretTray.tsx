@@ -5,6 +5,7 @@ import { useWebT } from "../i18n/index.ts";
 import { CircleAlertIcon } from "../components/solar";
 import { Button } from "../components/ui/button";
 import { ComposerSecretShieldBar } from "./ComposerSecretShieldBar.tsx";
+import type { SecretDestination } from "./composerSecretScope.ts";
 import type { ShieldRelease } from "./composerSecretShield.ts";
 import { dismissSentSecretNotice, useAddSecretDialogOpen, useSentSecretNotice } from "./composerSecretUi.ts";
 
@@ -14,10 +15,11 @@ const ComposerAddSecretDialog = lazy(() => import("./ComposerAddSecretDialog.tsx
 export interface ComposerSecretTrayProps {
   readonly scopeKey: string;
   readonly disabled: boolean;
+  readonly destination: SecretDestination;
   readonly onInsertText: ShieldRelease;
 }
 
-export function ComposerSecretTray({ scopeKey, disabled, onInsertText }: ComposerSecretTrayProps) {
+export function ComposerSecretTray({ scopeKey, disabled, destination, onInsertText }: ComposerSecretTrayProps) {
   const t = useWebT();
   const notice = useSentSecretNotice(scopeKey);
   const adding = useAddSecretDialogOpen(scopeKey);
@@ -36,7 +38,7 @@ export function ComposerSecretTray({ scopeKey, disabled, onInsertText }: Compose
           </Button>
         </div>
       ) : null}
-      <ComposerSecretShieldBar scopeKey={scopeKey} disabled={disabled} onInsertText={onInsertText} />
+      <ComposerSecretShieldBar scopeKey={scopeKey} disabled={disabled} destination={destination} onInsertText={onInsertText} />
       {adding ? (
         <Suspense fallback={null}>
           <ComposerAddSecretDialog scopeKey={scopeKey} onInsertText={onInsertText} />

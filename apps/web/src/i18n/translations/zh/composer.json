@@ -284,6 +284,8 @@
   "composer.shield.pasteRedacted": "隐去后粘贴",
   "composer.shield.pasteTitle": "粘贴的文本包含密钥，尚未放入消息。",
   "composer.shield.save": "保存到 Vault 并附加",
+  "composer.shield.saveOn": "保存到 {machine} 的 Vault 并附加",
+  "composer.shield.saveOnUnavailable": "目前还不能从这里将密钥保存到 {machine}。请在 {machine} 上的 GOAT 中保存。",
   "composer.shield.sendAnyway": "仍然发送",
   "composer.shield.sendRedacted": "隐去后发送",
   "composer.shield.sendTitle": "消息包含密钥，尚未发送。",

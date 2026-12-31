@@ -1,8 +1,9 @@
 // Shown above the editor while text with a key waits: save the key to the Vault, keep it for one use, replace it, or let it
 // through. Nothing enters the message before a choice. A value is read only at the moment it is saved or held.
-import { useId, useState } from "react";
+import { useId, useState, useSyncExternalStore } from "react";
 import { threadKeyParts } from "@goat2/client";
 import type { ThreadId } from "@goat2/contracts-rs";
+import { useHostCapability } from "../host/hostCapabilityHook.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { useWebT } from "../i18n/index.ts";
 import { fillVisibleSecretCard, useVisibleSecretCard } from "../dock/secretRequestDraftStore.ts";
@@ -10,7 +11,7 @@ import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
 import { LockIcon, XIcon } from "../components/solar";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
-import { threadKeyForSecretScope } from "./composerSecretScope.ts";
+import { machineOfMessage, threadKeyForSecretScope, threadKeyOfMessage, type SecretDestination } from "./composerSecretScope.ts";
 import { dropSecretShield, releaseAround, releaseAsIs, releaseRedacted, shieldedValues, useSecretShield, type SecretShield, type ShieldRelease } from "./composerSecretShield.ts";
 import { holdShieldedKeys, saveShieldedKeys, type ShieldProblem } from "./composerSecretShieldActions.ts";
 
@@ -18,6 +19,7 @@ interface ShieldBarProps {
   readonly scopeKey: string;
   /** The composer takes no text now, for example while a card is open. The text waits until it does. */
   readonly disabled: boolean;
+  readonly destination: SecretDestination;
   readonly onInsertText: ShieldRelease;
 }
 
@@ -26,7 +28,9 @@ export function ComposerSecretShieldBar(props: ShieldBarProps) {
   return shield ? <ShieldChoices key={shield.id} shield={shield} {...props} /> : null;
 }
 
-function ShieldChoices({ scopeKey, shield, disabled, onInsertText }: ShieldBarProps & { readonly shield: SecretShield }) {
+const noSubscribe = () => () => {};
+
+function ShieldChoices({ scopeKey, shield, disabled, destination, onInsertText }: ShieldBarProps & { readonly shield: SecretShield }) {
   const t = useWebT();
   const client = useOptionalHostClient();
   const titleId = useId();
@@ -42,6 +46,13 @@ function ShieldChoices({ scopeKey, shield, disabled, onInsertText }: ShieldBarPr
   const only = shield.keys.length === 1 ? shield.keys[0] : undefined;
 
   const locked = busy || disabled;
+  // The agent reads the Vault of the machine it runs on, so a key is saved there and nowhere else.
+  const messageKey = threadKeyOfMessage(scopeKey, destination);
+  const cardMachine = useSyncExternalStore(client ? client.subscribe : noSubscribe, () => (messageKey === null ? null : (client?.getSnapshot().state.cards[messageKey]?.machine ?? null)), () => null);
+  const machine = machineOfMessage(messageKey, cardMachine, destination);
+  const remoteSecrets = useHostCapability(client, "remoteSecrets");
+  const cannotSave = machine !== null && remoteSecrets !== true;
+  const machineName = machine ? machine.name.trim() || machine.nodeId : "";
 
   const wait = (work: Promise<ShieldProblem | null>) => {
     setBusy(true);
@@ -64,8 +75,8 @@ function ShieldChoices({ scopeKey, shield, disabled, onInsertText }: ShieldBarPr
       className="mb-2 flex flex-col gap-2 rounded-md bg-(--surface-code-well) px-3 py-2 text-xs text-foreground"
       onSubmit={(event) => {
         event.preventDefault();
-        if (locked) return;
-        if (naming) wait(saveShieldedKeys(scopeKey, shield, onInsertText, client, new FormData(event.currentTarget), t("composer.secretVaultDescription")));
+        if (locked || cannotSave) return;
+        if (naming) wait(saveShieldedKeys(scopeKey, shield, onInsertText, client, machine, new FormData(event.currentTarget), t("composer.secretVaultDescription")));
         else setNaming(true);
       }}
     >
@@ -100,7 +111,7 @@ function ShieldChoices({ scopeKey, shield, disabled, onInsertText }: ShieldBarPr
       </ul>
       {problem !== null ? <p role="alert" data-shield-problem="" className="text-destructive">{problem.message || t(problem.key, { name: problem.name ?? "" })}</p> : null}
       <div className="flex flex-wrap items-center gap-1.5">
-        <Button type="submit" size="xs" disabled={locked} data-shield-action="save">{t(busy ? "composer.secretSavingToVault" : "composer.shield.save")}</Button>
+        <Button type="submit" size="xs" disabled={locked || cannotSave} data-shield-action="save" className="max-w-full shrink"><span className="truncate">{busy ? t("composer.secretSavingToVault") : machine ? t("composer.shield.saveOn", { machine: machineName }) : t("composer.shield.save")}</span></Button>
         {client !== null && holdThread !== null && holdable ? (
           <Button type="button" size="xs" variant="ghost" disabled={locked} data-shield-action="hold" onClick={() => wait(holdShieldedKeys(scopeKey, shield, onInsertText, client, holdThread))}>{t("composer.shield.hold")}</Button>
         ) : null}
@@ -129,6 +140,7 @@ function ShieldChoices({ scopeKey, shield, disabled, onInsertText }: ShieldBarPr
           {t(shield.purpose === "paste" ? "composer.shield.pasteAsIs" : "composer.shield.sendAnyway")}
         </Button>
       </div>
+      {cannotSave && remoteSecrets === false ? <p className="text-muted-foreground">{t("composer.shield.saveOnUnavailable", { machine: machineName })}</p> : null}
       {client !== null && holdThread !== null && holdable ? <p className="text-muted-foreground">{t("composer.shield.holdHint")}</p> : null}
     </form>
   );

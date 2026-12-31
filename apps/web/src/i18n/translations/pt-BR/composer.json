@@ -284,6 +284,8 @@
   "composer.shield.pasteRedacted": "Colar oculto",
   "composer.shield.pasteTitle": "O texto colado contém um segredo. Nada entrou na sua mensagem ainda.",
   "composer.shield.save": "Salvar no Vault e anexar",
+  "composer.shield.saveOn": "Salvar no Vault em {machine} e anexar",
+  "composer.shield.saveOnUnavailable": "Ainda não é possível salvar segredos em {machine} daqui. Salve este no GOAT em {machine}.",
   "composer.shield.sendAnyway": "Enviar mesmo assim",
   "composer.shield.sendRedacted": "Enviar oculto",
   "composer.shield.sendTitle": "Sua mensagem contém um segredo. Ela não foi enviada.",

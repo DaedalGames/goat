@@ -1,6 +1,6 @@
 // Adapted from GOAT v1 apps/web/src/composer-rich-text-doc.ts, composer-rich-text.ts, and composer-logic.ts
 // (@916b5ccc1b2, MIT; docs/PROVENANCE.md).
-import { withSecretChips, type SecretChipAttrs } from "./composerSecretAtom.ts";
+import { withSecretChips, type SecretChipAttrs } from "./composerSecretRef.ts";
 import type { JSONContent } from "@tiptap/core";
 import type { Mark as ProseMirrorMark, Node as ProseMirrorNode } from "@tiptap/pm/model";
 import type { EditorState } from "@tiptap/pm/state";

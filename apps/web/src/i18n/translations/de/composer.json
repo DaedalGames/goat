@@ -284,6 +284,8 @@
   "composer.shield.pasteRedacted": "Geschwärzt einfügen",
   "composer.shield.pasteTitle": "Der eingefügte Text enthält ein Geheimnis. In deiner Nachricht steht noch nichts davon.",
   "composer.shield.save": "Im Vault speichern und anhängen",
+  "composer.shield.saveOn": "Im Vault auf {machine} speichern und anhängen",
+  "composer.shield.saveOnUnavailable": "Von hier aus lassen sich auf {machine} noch keine Geheimnisse speichern. Speichere es in GOAT auf {machine}.",
   "composer.shield.sendAnyway": "Trotzdem senden",
   "composer.shield.sendRedacted": "Geschwärzt senden",
   "composer.shield.sendTitle": "Deine Nachricht enthält ein Geheimnis. Sie wurde nicht gesendet.",

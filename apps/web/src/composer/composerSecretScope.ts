@@ -1,4 +1,6 @@
 // Which composer a waiting key belongs to. The scope is the draft's key. The text ends with its editor.
+import { threadKeyParts } from "@goat2/client";
+import type { MachineRef } from "@goat2/contracts-rs";
 
 /**
  * A ComposerPromptEditor draftIdentity as a scope.
@@ -16,6 +18,23 @@ export function normalizeComposerSecretScope(draftIdentity: string | null | unde
 
 export function secretScopeForRawDraftKey(rawDraftKey: string | null | undefined): string {
   return "draft:" + (rawDraftKey ?? "new");
+}
+
+/** Who gets the message: a thread by its store key, or the machine that a new thread starts on. */
+export type SecretDestination = string | MachineRef | null | undefined;
+
+/** The store key of the thread that gets the message, or null for a new thread. A queued message that is edited has one too. */
+export function threadKeyOfMessage(scopeKey: string, destination: SecretDestination): string | null {
+  if (typeof destination === "string") return destination;
+  const edited = /^edit:(?:thread|side):(.+):[^:]*$/.exec(scopeKey);
+  return edited ? (edited[1] ?? null) : threadKeyForSecretScope(scopeKey);
+}
+
+/** The other machine whose agent reads the message, or null for the connected host. A thread's own machine always counts first. */
+export function machineOfMessage(threadKey: string | null, cardMachine: MachineRef | null, destination: SecretDestination): MachineRef | null {
+  if (threadKey === null) return typeof destination === "object" ? destination : null;
+  const nodeId = threadKeyParts(threadKey)?.nodeId;
+  return cardMachine ?? (nodeId === undefined ? null : { nodeId, name: "" });
 }
 
 /** The thread key a draft scope belongs to, or null for a new thread, a bot or an edit. */

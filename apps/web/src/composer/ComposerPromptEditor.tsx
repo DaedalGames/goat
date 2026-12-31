@@ -57,7 +57,7 @@ import { LargePasteStrip } from "./LargePasteStrip.tsx";
 import { ComposerSecretTraySlot } from "./ComposerSecretTraySlot.tsx";
 import { openAddSecretDialog } from "./composerSecretUi.ts";
 import { handleComposerEditorDrop, handleComposerEditorPaste, insertDecidedText } from "./composerPasteDispatch.ts";
-import { normalizeComposerSecretScope } from "./composerSecretScope.ts";
+import { normalizeComposerSecretScope, type SecretDestination } from "./composerSecretScope.ts";
 import { dropSecretShield, type ShieldRelease } from "./composerSecretShield.ts";
 import { acceptSuggestion, ComposerSuggestionGhost, type ComposerSuggestion } from "./ComposerSuggestionGhost.tsx";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
@@ -127,6 +127,8 @@ export interface ComposerPromptEditorProps {
   readonly className?: string;
   readonly onChange: (nextValue: string) => void;
   readonly draftIdentity?: string | null | undefined;
+  /** Who gets the message, when the draft does not name a thread: a thread by its store key, or the machine of a new one. */
+  readonly secretDestination?: SecretDestination;
   readonly draftChips?: ComposerDraftChips | undefined;
   readonly onDraftChipsChange?: ((chips: ComposerDraftChips) => void) | undefined;
   readonly onContextRecordsChange?: (records: ReadonlyArray<ComposerContextRecord>) => void;
@@ -887,6 +889,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
         <ComposerSecretTraySlot
           scopeKey={secretScopeKey}
           disabled={disabled}
+          destination={props.secretDestination}
           onInsertText={insertSecretText}
         />
         {(largePastes.length > 0 || value.length >= COMPOSER_DRAFT_NEAR_LIMIT_CHARS) && onRemoveLargePaste ? (

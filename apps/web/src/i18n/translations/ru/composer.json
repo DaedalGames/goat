@@ -284,6 +284,8 @@
   "composer.shield.pasteRedacted": "Вставить со скрытием",
   "composer.shield.pasteTitle": "Вставленный текст содержит секрет. В сообщение пока ничего не попало.",
   "composer.shield.save": "Сохранить в Vault и прикрепить",
+  "composer.shield.saveOn": "Сохранить в Vault на {machine} и прикрепить",
+  "composer.shield.saveOnUnavailable": "Пока нельзя сохранять секреты на {machine} отсюда. Сохраните этот секрет в GOAT на {machine}.",
   "composer.shield.sendAnyway": "Всё равно отправить",
   "composer.shield.sendRedacted": "Отправить со скрытием",
   "composer.shield.sendTitle": "Ваше сообщение содержит секрет. Оно не отправлено.",

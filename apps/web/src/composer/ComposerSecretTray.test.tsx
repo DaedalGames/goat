@@ -6,11 +6,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { registerVisibleSecretCard, secretRequestDraftKey, secretRequestDrafts } from "../dock/secretRequestDraftStore.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
 import type { HostClient } from "../host/client.ts";
+import { threadKey } from "@goat2/client";
 import { V1I18n } from "../i18n.tsx";
 import { ComposerPromptEditor, type ComposerEditorHandle } from "./ComposerPromptEditor.tsx";
 import { clearComposerDraft, composerDraftKeyForThread, flushComposerDraftPersistence, getComposerDraft, setComposerDraft } from "./composerDraftStore.ts";
 import { readDraftChips } from "./composerDraftChips.ts";
-import { withoutExpiredSecrets } from "./composerSecretAtom.ts";
+import type { SecretDestination } from "./composerSecretScope.ts";
+import { withoutExpiredSecrets } from "./composerSecretRef.ts";
 import { closeAddSecretDialog, dismissSentSecretNotice, noteSentSecrets } from "./composerSecretUi.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -36,17 +38,18 @@ afterEach(() => {
 
 type Answer = { ok: boolean; value?: unknown; error?: { reason: string; message: string } };
 
-function mount(options: { readonly hold?: () => Answer; readonly create?: (name: string) => Answer; readonly identity?: string } = {}) {
-  const created: Array<{ name: unknown; value: unknown }> = [];
+function mount(options: { readonly hold?: () => Answer; readonly create?: (name: string) => Answer; readonly identity?: string; readonly destination?: SecretDestination; readonly remoteSecrets?: boolean } = {}) {
+  const created: Array<{ name: unknown; value: unknown; machine?: unknown }> = [];
   const holdComposerSecret = vi.fn(async (_thread: string, _value: string, _id: string) => options.hold?.() ?? { ok: false, error: { reason: "not_available", message: "" } });
   const client = {
     getSnapshot: () => ({ connection: "open", state: { cards: {} } }),
     subscribe: () => () => {},
     setDocumentHidden: () => {},
     watchHostStatus: (cb: (status: Record<string, unknown>) => void) => (cb({ secrets: true }), () => {}),
+    watchHostCapability: (field: string, cb: (on: boolean) => void) => (cb(field === "remoteSecrets" && options.remoteSecrets === true), () => {}),
     holdComposerSecret,
     command: async (body: Record<string, unknown>) => {
-      created.push({ name: body.name, value: body.value });
+      created.push({ name: body.name, value: body.value, ...(body.machine ? { machine: body.machine } : {}) });
       const answer = options.create?.(String(body.name)) ?? { ok: true };
       return answer.ok ? { ok: true, value: { secret: { id: "v", name: body.name, scope: "global", source: "local_vault", createdAt: "2026-12-20T00:00:00.000Z" } } } : answer;
     },
@@ -69,6 +72,7 @@ function mount(options: { readonly hold?: () => Answer; readonly create?: (name:
             placeholder="Write a message"
             enableInlineChips
             disabled={disabled}
+            secretDestination={options.destination}
             richTextEnabled={rich}
             onChange={(next) => {
               setValue(next);
@@ -180,6 +184,34 @@ describe("a pasted key", () => {
     const fresh = mount({ identity: "thread:new:draft" });
     await fresh.transfer("paste", KEY);
     expect(action("hold")).toBeNull();
+  });
+
+  it.each([true, false])("goes to the Vault of the machine that runs the thread, or nowhere (supported: %s)", async (remoteSecrets) => {
+    const machine = { nodeId: "node_mini", name: "Mac mini" };
+    const remote = threadKey(THREAD, machine);
+    const cases: ReadonlyArray<[string, SecretDestination]> = [["thread:" + remote + ":draft", null], ["thread:" + remote + ":msg_1", null], ["thread:new:draft", machine], ["bot:b1:draft", remote]];
+    for (const [identity, destination] of cases) {
+      const view = mount({ destination, remoteSecrets, identity });
+      await view.transfer("paste", KEY);
+      expect(action("hold")).toBeNull();
+      expect(action("save")!.textContent).toMatch(/Mac mini|node_mini/);
+      expect(action("save")!.disabled).toBe(!remoteSecrets);
+      if (remoteSecrets) {
+        await choose("save");
+        await choose("save");
+      } else act(() => document.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+      expect(view.created.map((saved) => (saved.machine as { nodeId: string }).nodeId)).toEqual(remoteSecrets ? ["node_mini"] : []);
+      cleanup?.();
+    }
+  });
+
+  it("stays on this machine for a local thread, also while the next new thread is set to another one", async () => {
+    const view = mount({ destination: { nodeId: "node_mini", name: "Mac mini" }, remoteSecrets: true });
+    await view.transfer("paste", KEY);
+    await choose("save");
+    await choose("save");
+    expect(view.created).toHaveLength(1);
+    expect(view.created[0]).not.toHaveProperty("machine");
   });
 
   it("stays out of a collapsed paste, with every key replaced", async () => {

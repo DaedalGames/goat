@@ -3,7 +3,7 @@ import { hostDraftScope } from "../host/hostIdentity.ts";
 import { joinTyped, registerTypedCarrier } from "../host/ownerHandover.ts";
 import { registerUpdateDraftFlusher, setUpdateDraftBlocker } from "../desktop/updateDraftGuard.ts";
 import { areDraftChipsEqual, joinDraftChips, pruneDraftChips, readDraftChips, type ComposerDraftChips } from "./composerDraftChips.ts";
-import { withoutExpiredSecrets } from "./composerSecretAtom.ts";
+import { withoutExpiredSecrets } from "./composerSecretRef.ts";
 // composerDraftPersistence.ts handles idle writes, synchronous lifecycle flushes and large drafts.
 import type { ComposerContextRecord, QuotedMessage } from "@goat2/contracts-rs";
 import { sanitizeQuotedMessage, wordsBeside } from "../quote/quotedMessage.ts";

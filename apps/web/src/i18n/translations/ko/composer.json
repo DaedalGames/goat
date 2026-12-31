@@ -284,6 +284,8 @@
   "composer.shield.pasteRedacted": "가려서 붙여넣기",
   "composer.shield.pasteTitle": "붙여넣은 텍스트에 시크릿이 있어요. 아직 메시지에 들어가지 않았어요.",
   "composer.shield.save": "Vault에 저장하고 첨부",
+  "composer.shield.saveOn": "{machine}의 Vault에 저장하고 첨부",
+  "composer.shield.saveOnUnavailable": "아직 여기서는 {machine}에 시크릿을 저장할 수 없어요. {machine}의 GOAT에서 저장하세요.",
   "composer.shield.sendAnyway": "그대로 보내기",
   "composer.shield.sendRedacted": "가려서 보내기",
   "composer.shield.sendTitle": "메시지에 시크릿이 있어요. 아직 보내지 않았어요.",

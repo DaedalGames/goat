@@ -22,7 +22,7 @@ import {
   tryDispatchPastedThreadLinks,
 } from "./composerEditorPerf.ts";
 import { evaluateLargePaste } from "./largePaste.ts";
-import type { SecretChipAttrs } from "./composerSecretAtom.ts";
+import type { SecretChipAttrs } from "./composerSecretRef.ts";
 import type { ComposerSecretMatch } from "./composerSecretIsolation.ts";
 import { beginShieldCheck, raiseSecretShield } from "./composerSecretShield.ts";
 import { mayContainPastedSecret } from "@goat2/client/secret-paste";

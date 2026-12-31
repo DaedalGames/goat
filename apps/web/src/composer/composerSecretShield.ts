@@ -3,7 +3,7 @@
 import { useSyncExternalStore } from "react";
 import { subscribeToSet } from "../lib/subscribeToSet.ts";
 import type { WebTranslationKey } from "../i18n/index.ts";
-import type { SecretChipAttrs } from "./composerSecretAtom.ts";
+import type { SecretChipAttrs } from "./composerSecretRef.ts";
 import type { ComposerSecretMatch } from "./composerSecretIsolation.ts";
 
 export interface ShieldedKey {
@@ -34,6 +34,8 @@ interface Waiting {
 interface Progress {
   readonly chips: Map<string, SecretChipAttrs>;
   readonly requestIds: Map<string, string>;
+  /** The machine that has the saved ones. */
+  savedOn?: string | undefined;
 }
 
 const progress = new Map<string, Progress>();

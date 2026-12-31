@@ -1,6 +1,6 @@
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import type { SkillChipAttrs, TabChipAttrs } from "./composerChipNodes.tsx";
-import { isSecretChipAttrs, type SecretChipAttrs } from "./composerSecretAtom.ts";
+import { isSecretChipAttrs, type SecretChipAttrs } from "./composerSecretRef.ts";
 
 export interface ComposerDraftChips {
   readonly pullRequestChips: ReadonlyArray<TabChipAttrs>;

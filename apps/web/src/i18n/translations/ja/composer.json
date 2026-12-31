@@ -284,6 +284,8 @@
   "composer.shield.pasteRedacted": "伏せて貼り付け",
   "composer.shield.pasteTitle": "貼り付けたテキストにシークレットが含まれています。まだメッセージには入っていません。",
   "composer.shield.save": "Vault に保存して添付",
+  "composer.shield.saveOn": "{machine} の Vault に保存して添付",
+  "composer.shield.saveOnUnavailable": "ここからはまだ {machine} にシークレットを保存できません。{machine} の GOAT で保存してください。",
   "composer.shield.sendAnyway": "そのまま送信",
   "composer.shield.sendRedacted": "伏せて送信",
   "composer.shield.sendTitle": "メッセージにシークレットが含まれています。まだ送信していません。",

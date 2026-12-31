@@ -284,6 +284,8 @@
   "composer.shield.pasteRedacted": "Coller en masquant",
   "composer.shield.pasteTitle": "Le texte collé contient un secret. Rien n’est encore dans votre message.",
   "composer.shield.save": "Enregistrer dans le Vault et joindre",
+  "composer.shield.saveOn": "Enregistrer dans le Vault sur {machine} et joindre",
+  "composer.shield.saveOnUnavailable": "Impossible pour l'instant d'enregistrer des secrets sur {machine} depuis ici. Enregistrez celui-ci dans GOAT sur {machine}.",
   "composer.shield.sendAnyway": "Envoyer quand même",
   "composer.shield.sendRedacted": "Envoyer en masquant",
   "composer.shield.sendTitle": "Votre message contient un secret. Il n’a pas été envoyé.",
