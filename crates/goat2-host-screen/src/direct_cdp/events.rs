@@ -341,6 +341,11 @@ pub(super) fn handle_with_target(
                 let (source, unjudged, document) = {
                     let blocked_hosts = (browser.policy)().blocked_hosts;
                     let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
+                    if method.starts_with("Runtime.")
+                        && super::ops_logs::is_off(&state, &tab, session)
+                    {
+                        return;
+                    }
                     if super::ops_logs::withhold_orphan(&mut state, &tab, session, method, params) {
                         return;
                     }

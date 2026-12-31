@@ -235,7 +235,8 @@ pub(crate) fn log_source(
     };
     let frame = match (context.as_i64(), contexts) {
         (Some(id), Some(known)) => known.get(&id)?.frame.as_str(),
-        (Some(_), None) => return of_tab,
+        // The console is being turned off or on, and its replay says whose line it was.
+        (Some(_), None) => return of_tab.filter(|_| tab.external_tab_id.is_some()),
         (None, _) => match params["frameId"].as_str() {
             Some(frame) => frame,
             None => return of_tab,

@@ -78,6 +78,12 @@ impl Console {
         true
     }
 
+    /// Starts over for a session whose console somebody asked for while it was being turned off.
+    fn claim_again(&mut self, session: &str) -> bool {
+        let now = (now_ms(), self.newest.clone());
+        self.on.get_mut(session).map(|on| *on = now).is_some()
+    }
+
     /// None for a message the ring already holds (a reattached session replays it), else whether it was
     /// logged before the console was on.
     pub(super) fn admit(
@@ -158,9 +164,12 @@ pub(crate) async fn enable_if_wanted(
     session: &str,
     deadline: Instant,
 ) {
-    if browser.with_tab(tab_id, |t| t.logs.console.claim(session)) != Some(true) {
-        return;
+    if browser.with_tab(tab_id, |t| t.logs.console.claim(session)) == Some(true) {
+        turn_on(browser, tab_id, session, deadline).await;
     }
+}
+
+async fn turn_on(browser: &Browser, tab_id: &str, session: &str, deadline: Instant) {
     let answered = browser
         .call_target(
             &CdpTarget::session(session.to_owned()),
@@ -198,13 +207,33 @@ pub(crate) fn leave_site(browser: &Arc<Browser>, state: &mut State, tab_id: &str
             let _ = browser
                 .call_target(&target, "Runtime.disable", json!({}), deadline)
                 .await;
-            // A reader who asked meanwhile may have been overtaken by this.
-            let asked = browser.with_tab(&tab_id, |t| t.logs.console.on.remove(&session).is_some());
-            if asked == Some(true) {
-                enable_if_wanted(&browser, &tab_id, &session, deadline).await;
+            // What came before the answer is handled first, so the replay below repeats none of it.
+            if let Some(handled) = browser.transport.mark_events() {
+                let _ = tokio::time::timeout_at(deadline, handled).await;
+            }
+            // A reader who asked meanwhile was overtaken by this.
+            let asked = {
+                let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
+                let tab = state.tabs.get_mut(&tab_id);
+                let asked = tab.is_some_and(|t| t.logs.console.claim_again(&session));
+                if asked {
+                    state.child_contexts.forget(&session);
+                }
+                asked
+            };
+            if asked {
+                turn_on(&browser, &tab_id, &session, deadline).await;
             }
         }
     });
+}
+
+/// Whether the session's console is off, or on its way there. Its last events are then ignored: they would leave behind script
+/// contexts nobody hears the end of, and the next reader gets the lines again.
+pub(crate) fn is_off(state: &State, tab_id: &str, session: &str) -> bool {
+    state.tabs.get(tab_id).is_some_and(|tab| {
+        tab.external_tab_id.is_none() && !tab.logs.console.on.contains_key(session)
+    })
 }
 
 /// Whether the tab can have a console. A person's own Chrome tab cannot: its pages would see the client that turns it

@@ -51,8 +51,13 @@ test("I3b: oversized page log strings/URLs are bounded at insertion and reattach
   shows("https://a.test/next");
   assert.deepEqual(switches(), before);
   shows("https://b.test/");
-  shows("https://c.test/");
-  await port.logs(ref, 0);
+  // Logged before the console was off, and repeated when it comes back.
+  const early = () => h.cdpEvent("Runtime.consoleAPICalled", { type: "log", args: [{ type: "string", value: "early b" }], timestamp: 5 });
+  early();
+  const again = port.logs(ref, 0);
+  await flush();
+  early();
+  assert.equal(JSON.stringify(await again).split("early b").length, 2);
   assert.deepEqual(switches().slice(before.length), ["Runtime.disable", "Runtime.enable"]);
 
   h.detach();

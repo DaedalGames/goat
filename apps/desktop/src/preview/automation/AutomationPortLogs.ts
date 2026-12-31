@@ -20,6 +20,8 @@ export interface LogCollector {
   consoleSeenAt: number;
   /** Set once a reader asked for the console; a reattached collector turns it on again by itself. */
   consoleWanted: boolean;
+  /** The site the console was last read on, "null" for a page that has none. */
+  origin: string;
   enableConsole: () => Promise<void>;
   stop: () => void;
 }
@@ -50,6 +52,36 @@ function consoleText(params: unknown): string {
   );
 }
 
+/** Turns the console of one debugger session on for a reader, and off when the tab shows another site, which would see it too. */
+function createConsoleSwitch(session: { send(method: string, params: object): Promise<unknown> }, collector: LogCollector) {
+  let enabling: Promise<void> | undefined;
+  let replayedUntil = collector.consoleSeenAt;
+  const enable = () => {
+    collector.consoleWanted = true;
+    if (!enabling) {
+      // V8 repeats what the page logged, also the lines that arrived before the console went off.
+      replayedUntil = collector.consoleSeenAt;
+      // A failed enable is asked again by the next reader.
+      const asked = session.send("Runtime.enable", {}).then(() => undefined, () => { if (enabling === asked) enabling = undefined; });
+      enabling = asked;
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<void>((resolve) => { timer = setTimeout(resolve, CONSOLE_ENABLE_TIMEOUT_MS); });
+    return Promise.race([enabling, late]).finally(() => clearTimeout(timer));
+  };
+  const showsPage = (url: unknown) => {
+    const origin = typeof url === "string" && URL.canParse(url) ? new URL(url).origin : "null";
+    const isSameSite = origin !== "null" && origin === collector.origin;
+    collector.origin = origin;
+    if (!collector.consoleWanted) return;
+    if (isSameSite) return void enable();
+    collector.consoleWanted = false;
+    if (enabling) void session.send("Runtime.disable", {}).catch(() => undefined);
+    enabling = undefined;
+  };
+  return { enable, showsPage, isReplay: (loggedAt: number) => loggedAt <= replayedUntil };
+}
+
 export const LOG_TIMESTAMP_THRESHOLD_MS = 1_000_000_000_000;
 
 export function createLogCollectors(deps: {
@@ -74,23 +106,18 @@ export function createLogCollectors(deps: {
     if (tab.logs) return true;
     const earlier = pending.get(runtimeTabId);
     pending.delete(runtimeTabId);
-    let enabling: Promise<void> | undefined;
     const collector: LogCollector = {
       entries: [...(earlier?.entries ?? [])],
       dropped: earlier?.dropped ?? 0,
       seq: earlier?.seq ?? 0,
       consoleSeenAt: earlier?.consoleSeenAt ?? 0,
       consoleWanted: earlier?.consoleWanted ?? false,
-      enableConsole: () => {
-        collector.consoleWanted = true;
-        // A failed enable is asked again by the next reader.
-        enabling ??= session.send("Runtime.enable", {}).then(() => undefined, () => { enabling = undefined; });
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        const late = new Promise<void>((resolve) => { timer = setTimeout(resolve, CONSOLE_ENABLE_TIMEOUT_MS); });
-        return Promise.race([enabling, late]).finally(() => clearTimeout(timer));
-      },
+      origin: earlier?.origin ?? "null",
+      enableConsole: () => page.enable(),
       stop: () => undefined,
     };
+    const page = createConsoleSwitch(session, collector);
+    let hasNavigated = false;
     const requests = new Map<string, { url: string; method: string }>();
     const add = (kind: LogKind, text: string, timestamp: number, network?: LogEntry["network"]) => {
       collector.seq += 1;
@@ -102,22 +129,9 @@ export function createLogCollectors(deps: {
     };
     const addConsole = (kind: LogKind, text: string, loggedAt: unknown) => {
       if (typeof loggedAt !== "number" || !(loggedAt > 0)) return add(kind, text, now());
-      if (loggedAt <= replayedUntil) return;
+      if (page.isReplay(loggedAt)) return;
       collector.consoleSeenAt = Math.max(collector.consoleSeenAt, loggedAt);
       add(kind, text, Math.min(Math.ceil(loggedAt), now()));
-    };
-    let replayedUntil = collector.consoleSeenAt;
-    let origin = "null";
-    // Another site would see the console too. A reader there turns it on again, and gets what that page logged until then.
-    const showsPage = (url: unknown) => {
-      const next = typeof url === "string" && URL.canParse(url) ? new URL(url).origin : "null";
-      if (collector.consoleWanted && (next === "null" || next !== origin)) {
-        collector.consoleWanted = false;
-        enabling = undefined;
-        replayedUntil = collector.consoleSeenAt;
-        void session.send("Runtime.disable", {}).catch(() => undefined);
-      }
-      origin = next;
     };
     const recorder = tab.network ?? (tab.network = createNetworkRecorder());
     // Every start is a fresh tracker. Only a tab the agent opened is followed from its first request: a person's tab, a
@@ -151,7 +165,8 @@ export function createLogCollectors(deps: {
       else if (method === "Page.frameNavigated") {
         const frame = p["frame"] as { parentId?: unknown; url?: unknown } | undefined;
         if (!frame || frame.parentId === undefined || frame.parentId === null || frame.parentId === "") {
-          showsPage(frame?.url);
+          hasNavigated = true;
+          page.showsPage(frame?.url);
           deps.onDocument(runtimeTabId);
         }
       }
@@ -168,13 +183,13 @@ export function createLogCollectors(deps: {
       offDetach();
     };
     tab.logs = collector;
-    if (collector.consoleWanted) void collector.enableConsole();
     void session.send("Page.enable", {}).catch(() => undefined);
     void session.send("Page.getFrameTree", {}).then((tree) => {
       const frame = (tree as { frameTree?: { frame?: { id?: unknown; url?: unknown } } } | null)?.frameTree?.frame;
       if (typeof frame?.id !== "string" || typeof frame.url !== "string") return;
       idle.seed({ id: frame.id, url: frame.url });
-      if (origin === "null" && URL.canParse(frame.url)) origin = new URL(frame.url).origin;
+      // After DevTools held the debugger, the console comes back only if the tab still shows the same site.
+      if (!hasNavigated) page.showsPage(frame.url);
     }).catch(() => undefined);
     // No response-body buffers: logs() never reads bodies (review P2 on a2706b1).
     void session.send("Network.enable", { maxTotalBufferSize: 0, maxResourceBufferSize: 0, maxPostDataSize: 0 }).catch(() => undefined);

@@ -57,11 +57,14 @@ async fn first_read(body: &'static str) -> Option<Value> {
 
 #[tokio::test]
 async fn the_first_read_holds_what_the_page_logged_earlier_once() {
-    let page = r#"<body><p id=p></p><script>console.log("early"); setTimeout(() => { p.textContent = "page done"; }, 600); // discipline-allow: test-fixed-sleep the page's own timer, the test waits for its result
-        setTimeout(() => { throw new Error("late failure"); }, 100)</script>"#; // discipline-allow: test-fixed-sleep the page's own timer, the test waits for its result
-    let Some((port, _server, tab)) = opened(page).await else {
-        return;
-    };
+    let Some(port) = port_or_skip() else { return };
+    let server = Server::start(html(
+        r#"<body><p id=p></p><script>console.log("early"); setTimeout(() => { p.textContent = "page done"; }, 600); // discipline-allow: test-fixed-sleep the page's own timer, the test waits for its result
+        setTimeout(() => { throw new Error("late failure"); }, 100)</script>"#, // discipline-allow: test-fixed-sleep the page's own timer, the test waits for its result
+    ))
+    .await;
+    let tab = open(&port, &server.url("/")).await;
+    assert!(read_until(&port, &tab, "page done").await);
     let read_at = chrono::Utc::now().timestamp_millis();
     let first = logs(&port, &tab).await;
     assert_eq!(
@@ -519,6 +522,27 @@ async fn the_console_goes_off_on_another_site_and_stays_on_the_same_one() {
     let expected = "early /,early /next,unasked,early /other,unasked";
     assert_eq!(read.join(","), expected);
     assert_eq!(texts(&logs(&port, &tab).await), read);
+    port.shutdown().await;
+}
+
+/// While the console is off nothing says which site a frame's scripts are of, and what was known before is out of date.
+#[tokio::test]
+async fn a_closed_frame_stays_closed_after_the_tab_showed_its_site_and_came_back() {
+    let page = r#"<body><p id=p>page done</p><script>if (location.search) { const f = document.createElement("iframe");
+        onmessage = () => { p.textContent = "frame done"; }; f.src = location.search.slice(1); document.body.append(f); }
+        if (location.pathname === "/signin") fetch("http://127.0.0.1:1/private").catch(() => parent.postMessage("", "*"))</script>"#;
+    let Some((port, server, tab)) = opened(page).await else {
+        return;
+    };
+    let other = Server::start(html(page)).await;
+    logs(&port, &tab).await;
+    let back = server.url("/?") + &other.url("/signin");
+    for (url, done) in [(other.url("/"), "page done"), (back, "frame done")] {
+        ok_parts(send(&port, json!({"op": "navigate", "tabRef": tab, "url": url})).await);
+        assert!(read_until(&port, &tab, done).await, "{url}");
+    }
+    let read = logs(&port, &tab).await;
+    assert!(!read.to_string().contains("private"), "{read}");
     port.shutdown().await;
 }
 
