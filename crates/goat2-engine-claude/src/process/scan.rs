@@ -15,7 +15,7 @@
 //!
 //! Carrying the marker is not enough to be ended: [super::lineage] decides that from a process's ancestors.
 
-use super::lineage::Scope;
+use super::lineage::{Scope, Tree};
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -128,8 +128,32 @@ pub(crate) struct Scan {
     pub(crate) complete: bool,
 }
 
-/// Every process of the current user whose arguments or environment match one of `searches`, never pid 0 or 1, this
-/// process or its parent. A reclaimed tree in `searches` grows by the members found.
+/// The running processes of the current user by pid, without pid 0 and 1, this process and its parent.
+fn processes() -> Option<HashMap<i32, Info>> {
+    let me = std::process::id() as i32;
+    // SAFETY: getppid and geteuid have no preconditions.
+    let (parent, uid) = unsafe { (libc::getppid(), libc::geteuid()) };
+    let procs = os::all_pids()?
+        .into_iter()
+        .filter(|pid| *pid > 1 && *pid != me && *pid != parent)
+        .filter_map(|pid| Some((pid, os::info(pid)?)))
+        .filter(|(_, info)| info.uid == uid && !info.zombie);
+    Some(procs.collect())
+}
+
+/// The process `cli` and everything that descends from it now. Reads no arguments: a few milliseconds.
+pub(crate) fn tree(cli: i32) -> Scope {
+    let root = identity(cli).map(|identity| Tree::of(cli, identity));
+    let mut scope = Scope::Reclaim(root.unwrap_or_default());
+    let procs = processes().unwrap_or_default();
+    for pid in procs.keys() {
+        scope.owns(*pid, &procs);
+    }
+    scope
+}
+
+/// The processes of `searches`: the members of a reclaimed tree, and every process whose arguments or environment match a
+/// needle. A reclaimed tree grows by the members found.
 pub(crate) fn scan(searches: &mut [Search]) -> Scan {
     let mut scan = Scan {
         complete: true,
@@ -138,20 +162,21 @@ pub(crate) fn scan(searches: &mut [Search]) -> Scan {
     if searches.is_empty() {
         return scan;
     }
-    let me = std::process::id() as i32;
-    // SAFETY: getppid and geteuid have no preconditions.
-    let (parent, uid) = unsafe { (libc::getppid(), libc::geteuid()) };
     let mut reader = os::ArgsReader::new();
-    let Some(pids) = os::all_pids() else {
+    let Some(procs) = processes() else {
         return Scan::default();
     };
-    let procs: HashMap<i32, Info> = pids
-        .into_iter()
-        .filter(|pid| *pid > 1 && *pid != me && *pid != parent)
-        .filter_map(|pid| Some((pid, os::info(pid)?)))
-        .filter(|(_, info)| info.uid == uid && !info.zombie)
-        .collect();
     for (&pid, info) in &procs {
+        let found = |search| Found {
+            pid,
+            pgid: info.pgid,
+            search,
+            id: info.id,
+        };
+        if let Some(search) = (searches.iter_mut()).position(|each| each.scope.owns(pid, &procs)) {
+            scan.found.push(found(search));
+            continue;
+        }
         let Some((argv, env)) = reader.read(pid) else {
             // Gone meanwhile is fine; still there and unreadable is a process this pass cannot vouch for.
             if os::info(pid).is_some_and(|now| now.id == info.id && !now.zombie) {
@@ -159,31 +184,30 @@ pub(crate) fn scan(searches: &mut [Search]) -> Scan {
             }
             continue;
         };
-        if let Some(search) = searches
-            .iter()
-            .position(|search| search.needle.matches(&argv, &env))
-        {
-            let found = Found {
-                pid,
-                pgid: info.pgid,
-                search,
-                id: info.id,
-            };
-            if searches[search].scope.ends(pid, &procs) {
-                scan.found.push(found);
+        let matches = |each: &Search| each.needle.matches(&argv, &env);
+        if let Some(search) = searches.iter().position(matches) {
+            if searches[search].scope.ends_marked(pid, &procs) {
+                scan.found.push(found(search));
             } else {
-                scan.spared.push(found);
+                scan.spared.push(found(search));
             }
         }
     }
     scan
 }
 
-/// Sends `signal` to a found process: to its whole group when it leads one that is not protected, else to it alone.
-/// Returns false, and sends nothing, when the process is gone or its pid now names another process.
-pub(crate) fn signal(found: &Found, signal: libc::c_int, protected_groups: &[i32]) -> bool {
-    let group =
-        found.pgid == found.pid && found.pgid > 1 && !protected_groups.contains(&found.pgid);
+/// Sends `signal` to a found process: to its whole group when `group` is set and it leads one that is not protected, else to
+/// it alone. Returns false, and sends nothing, when the process is gone or its pid now names another process.
+pub(crate) fn signal(
+    found: &Found,
+    signal: libc::c_int,
+    protected_groups: &[i32],
+    group: bool,
+) -> bool {
+    let group = group
+        && found.pgid == found.pid
+        && found.pgid > 1
+        && !protected_groups.contains(&found.pgid);
     os::signal_if_same(found, signal, group)
 }
 
@@ -197,6 +221,11 @@ pub(crate) fn identity(pid: i32) -> Option<u64> {
     os::info(pid)
         .filter(|info| !info.zombie)
         .map(|info| info.id)
+}
+
+/// This boot, which the identities of processes belong to. Empty when the system does not say.
+pub(crate) fn boot() -> String {
+    os::boot().unwrap_or_default()
 }
 
 /// The file name of the program a process runs, for the log: never its path or arguments.
@@ -239,6 +268,23 @@ mod os {
                 .map_or(0, |info| info.id_version)
         });
         launchd != 0 && info.original_parent_version == launchd
+    }
+
+    pub(super) fn boot() -> Option<String> {
+        let mut uuid = [0u8; 64];
+        let mut size = uuid.len();
+        // SAFETY: sysctlbyname writes at most `size` bytes into the buffer and stores the length it wrote.
+        let rc = unsafe {
+            libc::sysctlbyname(
+                c"kern.bootsessionuuid".as_ptr(),
+                uuid.as_mut_ptr().cast(),
+                &mut size,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        let uuid = std::ffi::CStr::from_bytes_until_nul(uuid.get(..size)?).ok()?;
+        (rc == 0).then(|| uuid.to_string_lossy().into_owned())
     }
 
     pub(super) fn program(pid: i32) -> Option<PathBuf> {
@@ -447,6 +493,11 @@ mod os {
         })
     }
 
+    pub(super) fn boot() -> Option<String> {
+        let id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+        Some(id.trim().to_owned())
+    }
+
     pub(super) fn program(pid: i32) -> Option<PathBuf> {
         std::fs::read_link(format!("/proc/{pid}/exe")).ok()
     }
@@ -541,6 +592,10 @@ mod os {
     }
 
     pub(super) fn info(_pid: i32) -> Option<Info> {
+        None
+    }
+
+    pub(super) fn boot() -> Option<String> {
         None
     }
 
@@ -653,9 +708,9 @@ mod tests {
         let pid = child.id() as i32;
         let mut stale = found(pid, -1);
         stale.id = stale.id.wrapping_add(1);
-        assert!(!signal(&stale, libc::SIGKILL, &[]));
+        assert!(!signal(&stale, libc::SIGKILL, &[], true));
         assert!(alive(pid));
-        assert!(signal(&found(pid, -1), libc::SIGKILL, &[]));
+        assert!(signal(&found(pid, -1), libc::SIGKILL, &[], true));
         let _ = child.wait();
     }
 
@@ -678,7 +733,7 @@ mod tests {
         .unwrap();
         let member: i32 = line.trim().parse().unwrap();
         // A member that matched: only it is signalled.
-        assert!(signal(&found(member, group), libc::SIGKILL, &[]));
+        assert!(signal(&found(member, group), libc::SIGKILL, &[], true));
         // The leader's `wait` returns once its only child is gone: the leader was not signalled, it finished.
         assert!(
             leader.wait().unwrap().code().is_some(),
@@ -701,7 +756,7 @@ mod tests {
         .unwrap();
         let member: i32 = line.trim().parse().unwrap();
         // The leader of a protected group: the leader alone, the member stays.
-        assert!(signal(&found(group, group), libc::SIGKILL, &[group]));
+        assert!(signal(&found(group, group), libc::SIGKILL, &[group], true));
         let _ = leader.wait();
         assert!(alive(member));
         // SAFETY: the member this test started, left running on purpose above.

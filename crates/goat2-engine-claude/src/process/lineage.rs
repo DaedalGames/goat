@@ -6,7 +6,8 @@
 use super::scan::Info;
 use std::collections::{HashMap, HashSet};
 
-/// Processes by pid and kernel identity ([super::scan::identity]).
+/// Processes by pid and kernel identity ([super::scan::identity]). They are a tree's members whether they carry the
+/// marker or not: macOS hides it for system binaries, and a program may drop it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Tree(HashSet<(i32, u64)>);
 
@@ -25,47 +26,59 @@ pub(crate) enum Scope {
 }
 
 impl Tree {
-    pub(crate) fn insert(&mut self, pid: i32, identity: u64) {
-        self.0.insert((pid, identity));
+    pub(super) fn of(pid: i32, identity: u64) -> Self {
+        Self(HashSet::from([(pid, identity)]))
     }
 
-    /// One `<pid> <identity>` line per process.
-    pub(crate) fn to_text(&self) -> String {
-        self.0
-            .iter()
-            .map(|(pid, identity)| format!("{pid} {identity}\n"))
+    /// The boot the identities belong to, then one `<pid> <identity>` line per process.
+    pub(crate) fn to_text(&self, boot: &str) -> String {
+        let members = self.0.iter();
+        std::iter::once(format!("{boot}\n"))
+            .chain(members.map(|(pid, identity)| format!("{pid} {identity}\n")))
             .collect()
     }
 
-    /// [Self::to_text] read back; a line that is not one is left out, so a damaged file spares more, never less.
-    pub(crate) fn from_text(text: &str) -> Self {
-        let line = |line: &str| {
+    /// [Self::to_text] read back. Empty for an unknown or another boot, whose processes are all gone. A line cut short names no
+    /// process, so a damaged file spares more, never less.
+    pub(crate) fn from_text(text: &str, boot: &str) -> Self {
+        let mut lines = text.lines();
+        if boot.is_empty() || lines.next() != Some(boot) {
+            return Self::default();
+        }
+        let member = |line: &str| {
             let (pid, identity) = line.split_once(' ')?;
             Some((pid.parse().ok()?, identity.parse().ok()?))
         };
-        Self(text.lines().filter_map(line).collect())
+        Self(lines.filter_map(member).collect())
     }
 }
 
+/// `pid` and its live ancestors, nearest first, as far as the process table goes.
+fn line(pid: i32, procs: &HashMap<i32, Info>) -> impl Iterator<Item = (i32, &Info)> {
+    let row = |pid: i32| Some((pid, procs.get(&pid)?));
+    // A table read while processes come and go could hold a loop.
+    std::iter::successors(row(pid), move |(_, info)| row(info.ppid)).take(procs.len())
+}
+
 impl Scope {
-    /// Whether a sweep of this scope ends the marked process `pid` of the process table `procs` (which leaves out this
-    /// process and launchd). A process of a reclaimed tree is remembered: it stays one when its parent ends first.
-    pub(super) fn ends(&mut self, pid: i32, procs: &HashMap<i32, Info>) -> bool {
-        let mut line = std::iter::successors(procs.get_key_value(&pid), |(_, info)| {
-            procs.get_key_value(&info.ppid)
-        })
-        // A table read while processes come and go could hold a loop.
-        .take(procs.len());
-        match self {
-            Self::Launch => !line.last().is_some_and(|(_, top)| top.by_launchd),
-            Self::Reclaim(tree) => {
-                let ends = line.any(|(pid, info)| tree.0.contains(&(*pid, info.id)));
-                if ends && let Some(info) = procs.get(&pid) {
-                    tree.insert(pid, info.id);
-                }
-                ends
-            }
+    /// Whether `pid` belongs to a reclaimed tree. It is remembered then: it stays a member when its parent ends first.
+    pub(super) fn owns(&mut self, pid: i32, procs: &HashMap<i32, Info>) -> bool {
+        let Self::Reclaim(tree) = self else {
+            return false;
+        };
+        let owned = line(pid, procs).any(|(pid, info)| tree.0.contains(&(pid, info.id)));
+        if owned && let Some(info) = procs.get(&pid) {
+            tree.0.insert((pid, info.id));
         }
+        owned
+    }
+
+    /// Whether a sweep ends the process `pid` because it carries the launch's marker.
+    pub(super) fn ends_marked(&self, pid: i32, procs: &HashMap<i32, Info>) -> bool {
+        *self == Self::Launch
+            && !line(pid, procs)
+                .last()
+                .is_some_and(|(_, top)| top.by_launchd)
     }
 }
 
@@ -100,16 +113,14 @@ mod tests {
         ]);
         let ended: Vec<i32> = [10, 11, 20, 21, 30]
             .into_iter()
-            .filter(|pid| Scope::Launch.ends(*pid, &procs))
+            .filter(|pid| Scope::Launch.ends_marked(*pid, &procs))
             .collect();
         assert_eq!(ended, [10, 11, 30]);
     }
 
     #[test]
     fn a_reclaim_ends_the_tree_it_was_given_and_remembers_its_members() {
-        let mut tree = Tree::default();
-        tree.insert(10, 1010);
-        let mut scope = Scope::Reclaim(Tree::from_text(&format!("{}junk\n7", tree.to_text())));
+        let mut scope = Scope::Reclaim(Tree::of(10, 1010));
         let procs = table(&[
             (10, 1, false),
             (11, 10, false),
@@ -119,8 +130,8 @@ mod tests {
             (30, 31, false),
             (31, 30, false),
         ]);
-        assert!(scope.ends(12, &procs));
-        assert!([40, 41, 30].iter().all(|pid| !scope.ends(*pid, &procs)));
+        assert!(scope.owns(12, &procs));
+        assert!([40, 41, 30].iter().all(|pid| !scope.owns(*pid, &procs)));
         // Its parents ended; a new process that got the CLI's pid is not the CLI.
         let mut procs = table(&[
             (12, 1, false),
@@ -129,7 +140,21 @@ mod tests {
             (14, 10, false),
         ]);
         procs.get_mut(&10).unwrap().id = 9;
-        assert!(scope.ends(12, &procs) && scope.ends(13, &procs));
-        assert!(!scope.ends(10, &procs) && !scope.ends(14, &procs));
+        assert!(scope.owns(12, &procs) && scope.owns(13, &procs));
+        assert!(!scope.owns(10, &procs) && !scope.owns(14, &procs));
+        assert!(!scope.ends_marked(10, &procs));
+    }
+    #[test]
+    fn a_noted_tree_is_read_back_only_in_its_own_boot() {
+        let tree = Tree(HashSet::from([(10, 1010), (11, 1011)]));
+        let text = tree.to_text("boot-1");
+        assert_eq!(Tree::from_text(&text, "boot-1"), tree);
+        assert_eq!(Tree::from_text(&text, "boot-2"), Tree::default());
+        assert_eq!(Tree::from_text("", "boot-1"), Tree::default());
+        assert_eq!(Tree::from_text(&tree.to_text(""), ""), Tree::default());
+        assert_eq!(
+            Tree::from_text("boot-1\n10 1010\n11", "boot-1"),
+            Tree::of(10, 1010)
+        );
     }
 }

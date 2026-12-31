@@ -1,3 +1,4 @@
+// discipline-allow: test-bloat-ratio real process trees are the only proof of which processes a reclaim ends
 //! What a planned idle reclaim ends (#8154): the engine's own process tree, whatever session its members moved to, and
 //! never a daemon the agent started and left. An ordinary stop still ends both (#5694).
 
@@ -9,7 +10,8 @@ use std::fs::File;
 
 /// A CLI that has started, before it answers its first control request:
 /// - `member`: its own child, in a session of its own (an MCP server's browser);
-/// - `job`: an orphan the member left in its own process group;
+/// - `hidden`: the same without a marker anyone can read (a system binary);
+/// - `job`: an orphan without a marker that the member left in its own process group;
 /// - `server`: a detached server that carries the launch's marker (`nohup`, a database);
 /// - `supervisor` and `helper`: a detached daemon whose marker cannot be read, restarting its marked helper up to four
 ///   times (OrbStack's network service).
@@ -30,7 +32,8 @@ lock.write("%d\n" % os.getpid())
 lock.flush()
 os.write(ready, b"%d\n" % os.getpid())
 if name == "member":
-    subprocess.run([sys.executable, "-c", "@LEAVE@", str(ready), sys.executable, "-c", run, "job", str(ready), run],
+    env = {key: value for key, value in os.environ.items() if key != "GOAT2_CLAUDE_CLI_MARKER"}
+    subprocess.run([sys.executable, "-c", "@LEAVE@", str(ready), sys.executable, "-c", run, "job", str(ready), run], env=env,
                    pass_fds=[ready], check=True)
 if name == "supervisor":
     marked = dict(os.environ, GOAT2_CLAUDE_CLI_MARKER=os.environ["HELPER_MARKER"])
@@ -47,13 +50,15 @@ def command(name):
 def detach(name, env):
     subprocess.run([sys.executable, "-c", DETACH, str(ready)] + command(name), env=env, pass_fds=[ready], check=True,
                    **quiet)
+unmarked = dict(os.environ, HELPER_MARKER=os.environ["GOAT2_CLAUDE_CLI_MARKER"])
+del unmarked["GOAT2_CLAUDE_CLI_MARKER"]
 subprocess.Popen(command("member"), start_new_session=True, pass_fds=[ready], **quiet)
+subprocess.Popen(command("hidden"), start_new_session=True, pass_fds=[ready], env=unmarked, **quiet)
 detach("server", None)
-hidden = dict(os.environ, HELPER_MARKER=os.environ["GOAT2_CLAUDE_CLI_MARKER"])
-del hidden["GOAT2_CLAUDE_CLI_MARKER"]
-detach("supervisor", hidden)
+detach("supervisor", unmarked)
+os.close(ready)
 with os.fdopen(started) as lines:
-    for _ in range(5):
+    for _ in range(6):
         lines.readline()
     for raw in sys.stdin:
         frame = json.loads(raw)
@@ -66,7 +71,7 @@ with os.fdopen(started) as lines:
 const LEAVE: &str =
     "import subprocess, sys; subprocess.Popen(sys.argv[2:], pass_fds=[int(sys.argv[1])])";
 
-const NAMES: [&str; 5] = ["member", "job", "server", "supervisor", "helper"];
+const NAMES: [&str; 6] = ["member", "hidden", "job", "server", "supervisor", "helper"];
 
 struct Launched {
     fake: Fake,
@@ -94,8 +99,8 @@ impl Launched {
         session
     }
 
-    /// The CLI alone, without a session, once everything it starts runs.
-    async fn cli(&self) -> ChildProcess {
+    /// The CLI alone, without a session, once everything it starts runs; and its input, which it exits at the end of.
+    async fn cli(&self) -> (ChildProcess, tokio::process::ChildStdin) {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
         let marker = util::uuid();
         self.registry.register(&marker).unwrap();
@@ -107,8 +112,9 @@ impl Launched {
         let frame = b"{\"type\": \"control_request\", \"request_id\": \"1\"}\n";
         stdin.write_all(frame).await.unwrap();
         let mut answers = tokio::io::BufReader::new(child.take_stdout().unwrap()).lines();
-        assert!(answers.next_line().await.unwrap().is_some());
-        child
+        let answer = tokio::time::timeout(Duration::from_secs(20), answers.next_line()).await;
+        assert!(answer.expect("the CLI answers").unwrap().is_some());
+        (child, stdin)
     }
 
     fn lock(&self, name: &str) -> std::path::PathBuf {
@@ -129,10 +135,8 @@ impl Launched {
     }
 
     fn runs(&self, name: &str) -> bool {
-        matches!(
-            File::open(self.lock(name)).unwrap().try_lock(),
-            Err(std::fs::TryLockError::WouldBlock)
-        )
+        File::open(self.lock(name))
+            .is_ok_and(|file| matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock)))
     }
 
     /// Returns once the process ended: the kernel then drops its lock.
@@ -166,7 +170,7 @@ impl Launched {
 
 impl Drop for Launched {
     fn drop(&mut self) {
-        for name in ["supervisor", "helper", "server", "job", "member"] {
+        for name in ["supervisor", "helper", "server", "job", "hidden", "member"] {
             if self.runs(name)
                 && let Some(pid) = self.starts(name).last()
             {
@@ -187,6 +191,7 @@ async fn an_idle_reclaim_ends_the_engines_tree_and_leaves_a_daemon_the_agent_sta
     session.shutdown_for_idle_reclaim().await;
     launched.assert_daemons_untouched(&before);
     launched.ended("member").await;
+    launched.ended("hidden").await;
     assert_eq!(
         launched.records(),
         0,
@@ -202,7 +207,7 @@ async fn an_ordinary_stop_still_ends_what_the_launch_left_running() {
     let launched = Launched::new();
     let session = launched.session().await;
     session.shutdown().await;
-    for name in ["member", "job", "server"] {
+    for name in ["member", "server"] {
         launched.ended(name).await;
     }
 }
@@ -211,11 +216,12 @@ async fn an_ordinary_stop_still_ends_what_the_launch_left_running() {
 #[tokio::test]
 async fn a_reclaim_that_is_given_up_halfway_leaves_the_daemon_too() {
     let launched = Launched::new();
-    let mut cli = launched.cli().await;
+    let (mut cli, _input) = launched.cli().await;
     let before = launched.all_starts();
-    cli.begin_idle_reclaim().await;
+    cli.begin_idle_reclaim();
     drop(cli);
     launched.ended("member").await;
+    launched.ended("hidden").await;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     while launched.records() > 0 && tokio::time::Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(20)).await; // discipline-allow: test-fixed-sleep bounded poll interval inside a deadline loop
@@ -228,11 +234,12 @@ async fn a_reclaim_that_is_given_up_halfway_leaves_the_daemon_too() {
 #[tokio::test]
 async fn a_crash_sweep_of_a_reclaimed_launch_ends_the_engines_tree_only() {
     let launched = Launched::new();
-    let mut cli = launched.cli().await;
+    let (mut cli, _input) = launched.cli().await;
     let before = launched.all_starts();
-    cli.begin_idle_reclaim().await;
+    cli.begin_idle_reclaim();
     assert!(launched.registry.sweep_owned(owner_id(), 0) > 0);
     launched.ended("member").await;
+    launched.ended("hidden").await;
     assert_eq!(launched.records(), 0);
     launched.assert_daemons_untouched(&before);
 }

@@ -31,18 +31,24 @@ Baseline `c51068e496c` (2026-12-31).
 
 ## Decisions
 
-1. A planned reclaim ends the CLI and its live descendants, in whatever group or session. What had left that tree stays:
-   nobody asked for a stop, and an engine with tracked background work is not reclaimed at all.
+1. A planned reclaim ends the CLI and its live descendants, in whatever group or session and whether or not their marker
+   can be read. What had left that tree stays: nobody asked for a stop, and an engine with tracked background work is not
+   reclaimed at all.
 2. The tree is read while the CLI runs and before its input closes. Claude exits at the end of its input, and its
-   children then look like any orphan.
-3. The tree is written into the launch record (`reclaimed`). The host drops an idle stop after three seconds and can die
-   in the middle; Drop, the reaper and the next host then keep to the same tree.
+   children then look like any orphan. The read takes no arguments of any process and has no await in it, so a stop the
+   host gives up on cannot lose it.
+3. The tree is written into the launch record (`reclaimed`: the boot, then pid and kernel identity). The host drops an
+   idle stop after three seconds and can die in the middle; Drop, the reaper and the next host then keep to the same
+   tree. If it cannot be written, the record is removed: a leak is better than ending what the agent started.
 4. A record without its shell prefix is being made or removed. Recovery deletes it and ends nothing.
-5. A sweep does not signal a whole group that holds a process it spares.
+5. The members of a reclaimed tree are signalled one by one. An orphan that left the tree can still share a member's
+   process group.
 6. A stop or crash sweep still ends detached jobs, a server started with `nohup` or `colima start` included, as the issue
    asks. The one exception is what launchd itself started (`open -a`), which was never a process of the launch.
 7. An exemption for programs under `/Applications` was planned and dropped in the plan audit: it is a guess, and it
    would leave a browser an MCP server started from there.
+8. Each signal is logged as a warning, because the host logs warnings only by default. The reaper outlives the host and
+   had no log: its stderr is now `reaper.log` beside the launch records.
 
 ## Active Branches/SHAs
 
@@ -55,10 +61,11 @@ Baseline `c51068e496c` (2026-12-31).
 On macOS 27.2, arm64:
 
 - The new and extended tests failed on the baseline sources for the reported reason, and pass now.
-- Five mutations each fail a test: group broadcast onto a spared process, ignoring `reclaimed`, sweeping a record without
-  its prefix, forgetting found tree members, closing the input before the tree is read.
+- Each of these mutations fails a test: signalling a member's whole group, ignoring `reclaimed`, sweeping a record without
+  its prefix, forgetting found tree members, closing the input before the tree is read, skipping unmarked members.
 - One-off run with a real background app started by `open` (not kept as a test, it needs a login session): an ordinary
-  sweep spared the app and its child and ended the same program started directly. One pass over the table took 20 ms.
+  sweep spared the app and its child and ended the same program started directly.
+- `goat2-host --claude-orphan-reaper` run on a scratch record: exit 0, one line with the pid, program name and signal.
 - `cargo test --locked -p goat2-host-engines --test claude_host_crash --test claude_host_crash_reaper`: 6 passed (#5694).
 
 NOT RUN: OrbStack itself (not installed on the test machine); a signed-in Claude turn in a packaged app.

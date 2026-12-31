@@ -24,7 +24,7 @@ use super::lineage::{Scope, Tree};
 #[cfg(unix)]
 use super::scan::{Found, Search};
 #[cfg(unix)]
-use goat2_engine_api::private_fs::write_private_atomic;
+use goat2_engine_api::private_fs::open_private_append;
 use goat2_engine_api::private_fs::{create_private_dir_all, create_private_file, restrict_dir};
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Read, Write};
@@ -46,6 +46,9 @@ const OWNER_FILE: &str = "owner";
 /// The process tree of an engine GOAT reclaimed while idle ([Tree::to_text]).
 #[cfg(unix)]
 const RECLAIMED_FILE: &str = "reclaimed";
+/// What the reaper logs, in the registry's root: it outlives the host and has no other log.
+#[cfg(unix)]
+pub const REAPER_LOG_FILE: &str = "reaper.log";
 const SWEEP_LOCK: &str = "sweep.lock";
 
 /// The credentials Claude Code signs in with (Claude Code environment reference), removed from every command it starts:
@@ -196,15 +199,16 @@ impl ProcessRegistry {
     #[cfg(unix)]
     fn search(&self, marker: &str) -> Option<Search> {
         let dir = self.record_dir(marker);
-        if !dir.join(SHELL_PREFIX_FILE).exists() {
-            return None;
-        }
         let scope = match std::fs::read(dir.join(RECLAIMED_FILE)) {
-            Ok(tree) => Scope::Reclaim(Tree::from_text(&String::from_utf8_lossy(&tree))),
+            Ok(tree) => {
+                let tree = String::from_utf8_lossy(&tree);
+                Scope::Reclaim(Tree::from_text(&tree, &super::scan::boot()))
+            }
             Err(error) if error.kind() == io::ErrorKind::NotFound => Scope::Launch,
             Err(_) => Scope::Reclaim(Tree::default()),
         };
-        Some(Search {
+        // Read after the tree: a removal that took the tree first took the prefix before it.
+        dir.join(SHELL_PREFIX_FILE).exists().then(|| Search {
             needle: self.needle(marker),
             scope,
         })
@@ -325,31 +329,22 @@ impl LaunchRecord {
         }
     }
 
-    /// Narrows every later sweep of this launch to the tree of its CLI `cli` (None once reaped), and notes that tree in the record
-    /// for a host that does not live to finish.
-    pub(crate) async fn begin_reclaim(&mut self, cli: Option<u32>) {
-        let mut tree = Tree::default();
-        if let Some(cli) = cli.and_then(|cli| i32::try_from(cli).ok())
-            && let Some(identity) = super::scan::identity(cli)
-        {
-            tree.insert(cli, identity);
-        }
-        self.scope = Scope::Reclaim(tree);
-        let record = self.clone();
-        let scanned = tokio::task::spawn_blocking(move || {
-            let mut searches = [record.search()];
-            super::scan::scan(&mut searches);
-            let [Search { scope, .. }] = searches;
-            if let (Some(registry), Scope::Reclaim(tree)) = (&record.registry, &scope) {
-                let file = registry.record_dir(&record.marker).join(RECLAIMED_FILE);
-                if let Err(error) = write_private_atomic(&file, tree.to_text().as_bytes()) {
-                    tracing::warn!(%error, "could not note the process tree of a reclaimed Claude engine");
-                }
+    /// Narrows every later sweep of this launch to the process tree of its CLI `cli` (None once reaped), and notes that
+    /// tree in the record for a host that does not live to finish.
+    pub(crate) fn begin_reclaim(&mut self, cli: Option<u32>) {
+        self.scope = cli
+            .and_then(|cli| i32::try_from(cli).ok())
+            .map_or_else(|| Scope::Reclaim(Tree::default()), super::scan::tree);
+        if let (Some(registry), Scope::Reclaim(tree)) = (&self.registry, &self.scope) {
+            let file = registry.record_dir(&self.marker).join(RECLAIMED_FILE);
+            let text = tree.to_text(&super::scan::boot());
+            let noted =
+                create_private_file(&file).and_then(|mut file| file.write_all(text.as_bytes()));
+            if let Err(error) = noted {
+                // Without the note the record would hand everything the agent started to the next crash sweep.
+                tracing::warn!(%error, "could not note the process tree of a reclaimed Claude engine");
+                registry.forget(&self.marker);
             }
-            scope
-        });
-        if let Ok(scope) = scanned.await {
-            self.scope = scope;
         }
     }
 
@@ -437,21 +432,21 @@ impl<'a> Passes<'a> {
         pass
     }
 
-    /// Signals what a pass found, each by its group unless a spared process shares it.
+    /// Signals what a pass found. A launch that is over goes by whole groups. The members of a reclaimed tree go one by
+    /// one: something that left the tree may still share a member's group.
     fn signal(&mut self, pass: &super::scan::Scan, signal: libc::c_int) {
-        let mut protected = self.protected.to_vec();
-        protected.extend(pass.spared.iter().map(|spared| spared.pgid));
         for each in &pass.found {
             let program = super::scan::program_name(each.pid);
-            if super::scan::signal(each, signal, &protected) {
+            let reclaim = matches!(self.searches[each.search].scope, Scope::Reclaim(_));
+            if super::scan::signal(each, signal, self.protected, !reclaim) {
                 self.signalled += 1;
                 let signal = if signal == libc::SIGKILL {
                     "SIGKILL"
                 } else {
                     "SIGTERM"
                 };
-                let reclaim = matches!(self.searches[each.search].scope, Scope::Reclaim(_));
-                tracing::info!(
+                // A warning, so it is in the log of a host with the default filter.
+                tracing::warn!(
                     pid = each.pid,
                     ?program,
                     signal,
@@ -657,7 +652,10 @@ fn spawn_reaper(program: &Path, args: &[OsString], root: &Path) -> io::Result<st
         .arg(super::scan::own_group().to_string())
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(
+            open_private_append(&root.join(REAPER_LOG_FILE))
+                .map_or_else(|_| Stdio::null(), Stdio::from),
+        )
         .current_dir("/")
         .process_group(0);
     goat2_engine_api::process::scrub_host_runtime_env(&mut command);
@@ -679,8 +677,8 @@ fn spawn_reaper(
 }
 
 /// The host binary's reaper mode: `<exe> --claude-orphan-reaper <root> <owner> <host group>`. None for any other
-/// command line. Runs before anything else in `main`.
-pub fn maybe_run_reaper_from_args() -> Option<i32> {
+/// command line. Runs before anything else in `main`. `log_to_stderr` sets up logging for the reaper ([REAPER_LOG_FILE]).
+pub fn maybe_run_reaper_from_args(log_to_stderr: impl FnOnce()) -> Option<i32> {
     let mut args = std::env::args_os().skip(1);
     if args.next().as_deref() != Some(OsStr::new(REAPER_FLAG)) {
         return None;
@@ -699,6 +697,7 @@ pub fn maybe_run_reaper_from_args() -> Option<i32> {
             libc::signal(libc::SIGHUP, libc::SIG_IGN);
         }
     }
+    log_to_stderr();
     Some(run_reaper(
         PathBuf::from(root),
         &owner.to_string_lossy(),

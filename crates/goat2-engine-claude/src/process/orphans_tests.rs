@@ -122,28 +122,30 @@ fn gone_within(pid: i32, limit: Duration) -> bool {
     !alive(pid)
 }
 
-/// What `run` logs on this thread.
+/// What this test binary has logged once `run` returns. The subscriber is the process's: with one that belongs to a
+/// thread, a log line another thread reaches first is switched off for good.
 fn logged(run: impl FnOnce()) -> String {
-    #[derive(Clone, Default)]
-    struct Capture(std::sync::Arc<Mutex<Vec<u8>>>);
-    impl Write for Capture {
+    static LOG: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+    static SUBSCRIBER: OnceLock<()> = OnceLock::new();
+    struct Log;
+    impl Write for Log {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(bytes);
+            LOG.lock().unwrap().extend_from_slice(bytes);
             Ok(bytes.len())
         }
         fn flush(&mut self) -> io::Result<()> {
             Ok(())
         }
     }
-    let capture = Capture::default();
-    let writer = capture.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .with_writer(move || writer.clone())
-        .with_ansi(false)
-        .finish();
-    tracing::subscriber::with_default(subscriber, run);
-    let bytes = capture.0.lock().unwrap().clone();
-    String::from_utf8(bytes).unwrap()
+    SUBSCRIBER.get_or_init(|| {
+        tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(|| Log)
+            .with_ansi(false)
+            .init();
+    });
+    run();
+    String::from_utf8(LOG.lock().unwrap().clone()).unwrap()
 }
 
 /// A long-running system binary: macOS hides the environment of `/sbin/ping` (SIP), the case #5694 reported.
