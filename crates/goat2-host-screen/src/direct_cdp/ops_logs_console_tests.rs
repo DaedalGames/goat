@@ -71,9 +71,12 @@ async fn first_read(body: &'static str) -> Option<Value> {
 
 #[tokio::test]
 async fn the_first_read_holds_what_the_page_logged_earlier_once() {
-    let page = r#"<body><p id=p></p><script>console.log("early"); setTimeout(() => { p.textContent = "page done"; }, 600); // discipline-allow: test-fixed-sleep the page's own timer, the test waits for its result
-        setTimeout(() => { throw new Error("late failure"); }, 100)</script>"#; // discipline-allow: test-fixed-sleep the page's own timer, the test waits for its result
-    let Some((port, _server, tab)) = opened(page).await else {
+    let Some((port, _server, tab)) = opened(
+        r#"<body><p id=p></p><script>console.log("early"); setTimeout(() => { p.textContent = "page done"; }, 600); // discipline-allow: test-fixed-sleep the page's own timer, the test waits for its result
+        setTimeout(() => { throw new Error("late failure"); }, 100)</script>"#, // discipline-allow: test-fixed-sleep the page's own timer, the test waits for its result
+    )
+    .await
+    else {
         return;
     };
     let read_at = chrono::Utc::now().timestamp_millis();
