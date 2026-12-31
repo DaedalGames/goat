@@ -281,3 +281,14 @@ The review of `34c8fed9777242db08f3a91b35d85611719882c7` failed with two gaps in
 - Library suites: the same results as after the third review. Screen passed 1,424 with one ignored and failed the two known cases
   and the closed-shadow case that fails now and then.
 - Net changes are +610 production lines, −3 test lines and −1 line in host-core. The production count is above the advisory 500.
+
+#### On goat2 at `29d3ebe39d765ead5e026620988d20cc54be5696`
+
+Merged as `e0ba69cfd5f7beff92c69fe798f0c36e2a287b6f` without conflicts. Both sides had changed `core/actor/resolve.rs`,
+`core/commands/execute_4_5.rs` and `ws/connection.rs`.
+
+- goat2 now remembers which answers are the owner's own words. It does so before the proof of Done is taken out of the answer, so
+  Done does not count as such words. After a CAPTCHA the agent may therefore be asked for an app approval again.
+- The new GOAT Apps code has no way to answer a card.
+- Library suites on the merge: host-core 854 passed and three ignored, host-mcp-dispatch 962 passed and one ignored, host-ws 859
+  passed and one ignored. Screen passed 1,429 with one ignored and the same three failures as above.
