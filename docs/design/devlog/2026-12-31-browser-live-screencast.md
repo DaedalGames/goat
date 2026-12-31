@@ -1,0 +1,35 @@
+# A live view of a browser tab that moves evenly
+
+A live view of a headless tab polled one capture after another. Each took about 80 ms and waited for the agent's own
+call on the tab, so a page that scrolled was shown at 4 to 10 pictures a second, and not at all during a long call.
+
+## Decisions
+
+- A tab has one `Page.startScreencast`, owned by one task (`direct_cdp/ops_live/cast.rs`). It holds each
+  acknowledgement back for 33 ms, runs while somebody watches and never takes the tab's call lock for a picture.
+- Nobody watching stops the screencast. The upstream project withholds the acknowledgements instead. Stopping sends
+  just as little and leaves no old picture for whoever comes back.
+- A viewer that asks for a new look gets only pictures taken after that. Chrome's own number of a frame cannot tell:
+  it is read when the frame is encoded, so a slow frame of an older start carries the new number. The time Chrome took
+  the frame from the page tells, against the moment the older screencast was confirmed stopped.
+- A viewer opts in with `frameCap.maxFps` above 10. Every other viewer keeps the polled JPEG.
+- Chrome 160 refuses a second start, so every restart stops first.
+
+## Stack
+
+1. The cast of a tab, without a viewer yet.
+2. The settled WebP picture, and the hub that follows a cast.
+3. The quality switch on a slow line, and the wait for a first paint.
+4. Web and Desktop.
+5. Text that appears on hover in recordings (G-28).
+
+## Verification Proofs
+
+Observed on Linux with Chromium 160, page of 1440x900:
+
+- Raw protocol: 45 to 60 pictures a second moving, 57 to 60 on scroll, about 25 with an acknowledgement after 100 ms.
+- `a_cast_moves_evenly_and_ends_with_its_last_viewer` in an unoptimized test build: 54 to 58 a second. It passed 30 of 30
+  runs with every core busy. The rate is printed there, never asserted: a loaded machine draws fewer pictures.
+- The test of older frames fails when the check of their number is taken out.
+
+NOT RUN: any of this on macOS or Windows. The wrong page size of Chrome on macOS is covered by a scripted browser only.
