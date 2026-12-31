@@ -35,18 +35,16 @@ const STOP_RESULT_KEYS = {
   failed: 'agents.surface.result.failed',
 } as const
 
-function useAgentNavigation({ graph, history = false, selectedAgentKey = null, selectionRevision, projection, onOpenThreadKey, onOpenThread }: AgentsSurfaceProps) {
-  const [list, setList] = useState(history)
+function useAgentNavigation({ graph, history: list = false, selectedAgentKey = null, selectionRevision, projection, onOpenThreadKey, onOpenThread }: AgentsSurfaceProps) {
   const [fromGraph, setFromGraph] = useState(false)
   const section = useRef<HTMLElement>(null)
   const trigger = useRef<HTMLElement | null>(null)
   const [activeKey, setActiveKey] = useState<string | null>(selectedAgentKey)
   // A new selection from outside (another key, or the same key picked again: a new revision) wins during render.
-  const [appliedSelection, setAppliedSelection] = useState({ key: selectedAgentKey, revision: selectionRevision, history })
-  if (appliedSelection.key !== selectedAgentKey || appliedSelection.revision !== selectionRevision || appliedSelection.history !== history) {
-    setAppliedSelection({ key: selectedAgentKey, revision: selectionRevision, history })
+  const [appliedSelection, setAppliedSelection] = useState({ key: selectedAgentKey, revision: selectionRevision })
+  if (appliedSelection.key !== selectedAgentKey || appliedSelection.revision !== selectionRevision) {
+    setAppliedSelection({ key: selectedAgentKey, revision: selectionRevision })
     setActiveKey(selectedAgentKey)
-    setList(history)
     setFromGraph(false)
   }
   const entries = graph?.history ?? projection.entries
@@ -72,7 +70,7 @@ function useAgentNavigation({ graph, history = false, selectedAgentKey = null, s
     trigger.current = null
   }, [active?.key, held])
   const toggleList = () => {
-    setList(!list)
+    graph?.setHistory(!list)
     requestAnimationFrame(() => section.current?.querySelector<HTMLElement>(list ? '[data-worker-history]' : '[data-graph-back]')?.focus())
   }
   // An agent of a workflow steps through that workflow's agents only.

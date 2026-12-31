@@ -4,7 +4,7 @@ import type { BotProfile, ServerProviderEntry } from '@goat2/contracts-rs'
 import { useWebT, webT, type WebTranslationKey } from '../i18n/index.ts'
 import { AgentAvatar } from './AgentAvatar'
 import { agentName, agentTask } from './agentTitle'
-import { AgentRowStatus } from './AgentListRow'
+import { AgentRowStatus, AgentStopIcon } from './AgentListRow'
 import type { AgentEntry } from './model'
 import { stopTarget, type StopResult } from './stopAgents'
 
@@ -37,14 +37,6 @@ const AGENT_GROUP_LABEL_KEYS: Readonly<Record<AgentListGroup, WebTranslationKey>
   stopped: 'agents.group.stopped',
   completed: 'agents.group.completed',
   other: 'agents.group.other',
-}
-
-function StopIcon() {
-  return (
-    <svg width="10" height="10" viewBox="0 0 12 12" aria-hidden="true" className="shrink-0">
-      <rect x="2" y="2" width="8" height="8" rx="1.5" fill="currentColor" />
-    </svg>
-  )
 }
 
 function PendingStopIcon() {
@@ -241,7 +233,7 @@ export function AgentsVirtualList({ historyIncomplete, entries, providers, bot, 
                                   aria-label={tr('agents.stopAgent', { name: label })}
                                   className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-transparent text-muted-foreground hover:bg-muted hover:text-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-40"
                                 >
-                                  {pending.has(agent.key) ? <PendingStopIcon /> : <StopIcon />}
+                                  {pending.has(agent.key) ? <PendingStopIcon /> : <AgentStopIcon />}
                                 </button>
                               ),
                             }

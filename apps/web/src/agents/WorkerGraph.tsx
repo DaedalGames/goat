@@ -1,6 +1,9 @@
 import { useState, useSyncExternalStore, type ReactNode } from "react";
 import type { ServerProviderEntry } from "@goat2/contracts-rs";
 import { getAgentProjectionStore } from "./projectionStore.ts";
+import { usePanelThreadId } from "../rightPanel/panelThreadContext.ts";
+import { rightPanelThreadRef } from "../rightPanel/rightPanelControls.ts";
+import { useRightPanelStore } from "../rightPanelStore.ts";
 import type { HostClient } from "../host/client.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import { useLocalMachineName, useLocalNodeId } from "../fleet/fleetSnapshot.ts";
@@ -12,6 +15,7 @@ import { agentLineageStatus, cardLineageStatus, lineageStatusLabel } from "./lin
 import { cardNeedsYouCount } from "../requests/needsYouCount.ts";
 import { cardAgent, isSubagent, workerTree, type WorkerNode } from "./workerTree.ts";
 import type { AgentEntry } from "./model.ts";
+import { AgentStopIcon } from "./AgentListRow.tsx";
 import { agentName, agentTask } from "./agentTitle.ts";
 import "./workerGraph.css";
 
@@ -62,6 +66,7 @@ function graphRows(tree: WorkerNode) {
 
 export function useWorkerGraph(client: HostClient, threadId: string, entries: readonly AgentEntry[]) {
   const store = getAgentProjectionStore(client, threadId);
+  const owner = usePanelThreadId(threadId);
   const cards = useSyncExternalStore(store.subscribeGraphCards, store.getGraphCards);
   const local = useLocalNodeId();
   const machine = useLocalMachineName();
@@ -79,7 +84,9 @@ export function useWorkerGraph(client: HostClient, threadId: string, entries: re
     if (!graph.owners.has(owner)) return [];
     return [{ page, owner, name: cards[owner]?.title || id, load: () => pager.nextChildren(id, page.nodeId, Boolean(page.subagents)) }];
   });
-  return { ...graph, tree, machine, held };
+  const setHistory = (show: boolean) => useRightPanelStore.getState().openAgents(
+    rightPanelThreadRef(owner), undefined, owner === threadId ? undefined : threadId, show);
+  return { ...graph, tree, machine, held, setHistory };
 }
 
 type Graph = NonNullable<ReturnType<typeof useWorkerGraph>>;
@@ -90,7 +97,7 @@ export function AgentStopButton({ graph, onStop }: { graph: Graph | undefined; o
   const label = t(scoped ? "agents.graph.stopDirect" : "agents.stopAll");
   const button = <button type="button" aria-label={label} onClick={onStop}
     className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-2">
-    <svg aria-hidden="true" viewBox="0 0 12 12" className="size-3 fill-current"><rect x="2" y="2" width="8" height="8" rx="1.5" /></svg>
+    <AgentStopIcon size={12} />
   </button>;
   return scoped ? <Tooltip><TooltipTrigger render={button} /><TooltipPopup>{label}</TooltipPopup></Tooltip> : button;
 }

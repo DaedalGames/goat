@@ -4,6 +4,14 @@ import { useWebT, type WebTranslationKey } from '../i18n/index.ts'
 import { NeedsYouDot } from './AgentAvatar'
 import type { AgentEntry } from './model'
 
+export function AgentStopIcon({ size = 10 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 12 12" aria-hidden="true" className="shrink-0">
+      <rect x="2" y="2" width="8" height="8" rx="1.5" fill="currentColor" />
+    </svg>
+  )
+}
+
 function rowStatusKey(agent: AgentEntry): WebTranslationKey {
   if (agent.needsYou || agent.waiting) return 'agents.row.status.waiting'
   if (agent.lifecycle === 'queued') return 'agents.status.queued'

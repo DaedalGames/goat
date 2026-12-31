@@ -16,6 +16,7 @@ import { ThreadColumn, ThreadMode } from '../threads/ThreadMode.tsx'
 import { DEFAULT_UI, type UiState } from '../ui-state/uiState'
 import { useRightPanelStore } from '../rightPanelStore'
 import { rightPanelThreadRef } from '../rightPanel/V1ThreadRightPanel'
+import { reopenClosedRightPanelView } from '../rightPanel/reopenClosedTab'
 
 async function mount(count: number | "graph", full = false, mixed = false, sidebarFixture = false) {
   useRightPanelStore.getState().removeThread(rightPanelThreadRef('t-reviewer'))
@@ -153,6 +154,12 @@ it('keeps only live workers in the graph and restores searchable history for 190
     graph.style.width = '340px'
     expect(Math.min(stop!.offsetWidth, stop!.offsetHeight)).toBeGreaterThanOrEqual(44)
     expect(graph.scrollWidth).toBe(graph.clientWidth)
+    const original = document.documentElement.style.fontSize
+    try {
+      document.documentElement.style.fontSize = '12px'
+      expect(Math.min(stop!.offsetWidth, stop!.offsetHeight)).toBeGreaterThanOrEqual(44)
+      expect(graph.scrollWidth).toBe(graph.clientWidth)
+    } finally { document.documentElement.style.fontSize = original }
     graph.style.removeProperty('width')
     expect(panel.querySelector('li li button')?.textContent).toContain('Check narrow panels')
     await userEvent.click(page.getByRole('button', { name: 'Subagents only' }))
@@ -176,6 +183,10 @@ it('keeps only live workers in the graph and restores searchable history for 190
     await expect.element(page.getByRole('button', { name: 'Details for Build check 189' })).toBeVisible()
     await userEvent.click(page.getByRole('button', { name: /Live Graph/ }))
     await userEvent.click(page.getByRole('button', { name: /past workers hidden/ }))
+    await expect.element(page.getByRole('searchbox', { name: 'Filter agents' })).toBeVisible()
+    useRightPanelStore.getState().closeSurface(rightPanelThreadRef('t-coordinator'), 'agents')
+    await expect.element(page.getByRole('searchbox', { name: 'Filter agents' })).not.toBeInTheDocument()
+    expect(reopenClosedRightPanelView(id => ({ known: id === 't-coordinator', hasWorkspace: true }))).toBe('t-coordinator')
     await expect.element(page.getByRole('searchbox', { name: 'Filter agents' })).toBeVisible()
     await userEvent.click(page.getByRole('button', { name: /Live Graph/ }))
     await userEvent.click(page.getByRole('button', { name: 'Open launched thread: Review the desktop layout' }))
