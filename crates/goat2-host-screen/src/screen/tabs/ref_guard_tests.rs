@@ -1,136 +1,213 @@
 use super::super::TabMethod;
 use super::*;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-fn context() -> super::super::TabCallCtx<'static> {
-    static HINTS: crate::screen::ScreenBindingHints = crate::screen::ScreenBindingHints::EMPTY;
-    super::super::TabCallCtx {
-        binding_hints: &HINTS,
-        upload_roots: &[],
-        thread: "t",
-        run_id: "run",
-        turn_id: "turn-direct",
-        cell_id: "cell-direct",
-        call_id: 2,
-        deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
-        return_bytes: 65_536,
-        image_bytes: 1_048_576,
-        cursor_phases: None,
-        secret_requests: None,
-        site_notes: None,
-        browser_policy: &crate::screen::browser_policy::AllowAllBrowserPolicy,
-    }
+/// How many requests of one kind reached the desktop.
+macro_rules! sent {
+    ($tab:expr, $kind:ident) => {{
+        let requests = $tab.agent.requests();
+        let sent = requests
+            .iter()
+            .filter(|r| matches!(r.2, ScreenTabRequest::$kind { .. }));
+        sent.count()
+    }};
 }
 
-async fn invoke(
-    relay: &TabRelay,
-    target: &Value,
-    bindings: &std::sync::Mutex<crate::screen::child::Bindings>,
-    method: TabMethod,
-    mut args: Value,
-) -> Value {
-    args["targetRef"] = target.clone();
-    let ctx = context();
-    super::super::call(
-        Some(relay),
-        &ctx,
-        method,
-        &json!({"targetRef":target,"args":[args]}),
-        bindings,
-        &std::sync::Mutex::new(Vec::new()),
-    )
-    .await
-    .0
+struct OpenTab {
+    relay: Arc<TabRelay>,
+    agent: FakeDesktop,
+    target: Value,
+    bindings: std::sync::Mutex<crate::screen::child::Bindings>,
+}
+
+impl OpenTab {
+    async fn on(
+        answer: impl Fn(&ScreenTabRequest) -> Option<ScreenTabOutcome> + Send + Sync + 'static,
+    ) -> Self {
+        let relay = relay();
+        let agent = FakeDesktop::attach(&relay, answer);
+        let (target, bindings) = open_tab_directly(&relay, 65_536).await;
+        Self {
+            relay,
+            agent,
+            target,
+            bindings,
+        }
+    }
+
+    async fn reply(&self, method: TabMethod, mut args: Value) -> super::super::TabCallReply<'_> {
+        args["targetRef"] = self.target.clone();
+        super::super::call_with_delivery(
+            Some(&*self.relay),
+            &direct_ctx(65_536),
+            method,
+            &json!({"targetRef": self.target, "args": [args]}),
+            &self.bindings,
+            &std::sync::Mutex::new(Vec::new()),
+            super::super::TabClipboardPaste::NotPaste,
+        )
+        .await
+    }
+
+    async fn call(&self, method: TabMethod, args: Value) -> Value {
+        let reply = self.reply(method, args).await;
+        if let Some(mutation) = reply.mutation {
+            mutation.delivered();
+        }
+        reply.body
+    }
+
+    async fn click(&self) -> Value {
+        self.call(TabMethod::Click, json!({"selector": "button"}))
+            .await
+    }
+
+    async fn submit(&self) -> Value {
+        self.call(TabMethod::PressKey, json!({"key": "Enter"}))
+            .await
+    }
+
+    async fn observe(&self) -> Value {
+        let seen = self.call(TabMethod::Observe, json!({})).await;
+        assert!(seen["result"].is_object(), "{seen}");
+        seen["result"]["v"].clone()
+    }
+
+    /// A failed pipe write and a cancelled write both drop the prepared reply.
+    async fn drop_reply(&self, method: TabMethod, args: Value) {
+        let reply = self.reply(method, args).await;
+        assert!(reply.body["result"].is_object(), "{}", reply.body);
+    }
 }
 
 #[tokio::test]
 async fn observation_generations_advance_and_old_refs_never_dispatch() {
-    let relay = relay();
-    let agent = FakeDesktop::attach(&relay, desktop);
-    let (target, bindings) = open_tab_directly(&relay, 65_536).await;
-    let call = |method, args| invoke(&relay, &target, &bindings, method, args);
-    let first = call(TabMethod::Observe, json!({})).await;
-    let second = call(TabMethod::Observe, json!({})).await;
-    let old = &first["result"]["v"]["elements"][0]["ref"];
-    let new = &second["result"]["v"]["elements"][0]["ref"];
+    let tab = OpenTab::on(desktop).await;
+    let (first, second) = (tab.observe().await, tab.observe().await);
+    let (old, new) = (&first["elements"][0]["ref"], &second["elements"][0]["ref"]);
     assert!(new["generation"].as_u64() > old["generation"].as_u64() && old["generation"].is_u64());
-    let stale = call(TabMethod::Click, json!({"ref":old})).await;
+    let stale = tab.call(TabMethod::Click, json!({"ref": old})).await;
     assert_eq!(stale["error"]["code"], "stale_ref", "{stale}");
     assert_eq!(stale["error"]["effectStarted"], false);
-    assert!(call(TabMethod::Click, json!({"ref":new})).await["result"].is_object());
-    assert_eq!(
-        agent
-            .requests()
-            .iter()
-            .filter(|r| matches!(r.2, ScreenTabRequest::Click { .. }))
-            .count(),
-        1
-    );
+    assert!(tab.call(TabMethod::Click, json!({"ref": new})).await["result"].is_object());
+    assert_eq!(sent!(tab, Click), 1);
 }
 
+/// A page from rows of "id^parent@y role:state name", all but id and role optional.
+fn page_of(rows: &str) -> Value {
+    let row = |(at, row): (usize, &str)| {
+        let mut words = row.trim().splitn(3, ' ');
+        let (place, role) = (words.next().unwrap(), words.next().unwrap());
+        let (place, y) = place.split_once('@').unwrap_or((place, ""));
+        let (id, parent) = place.split_once('^').unwrap_or((place, ""));
+        let (role, state) = role.split_once(':').unwrap_or((role, "pointer"));
+        let y = y.parse().unwrap_or(at * 20);
+        json!({"frameId": "f", "backendNodeId": id.parse::<u64>().unwrap(), "role": role, "name": words.next(),
+            "parentBackendNodeId": parent.parse::<u64>().ok(), "states": [state],
+            "bounds": {"x": 0, "y": y, "width": 200, "height": 100}})
+    };
+    let mut shown = page();
+    shown["elements"] = rows.split('|').enumerate().map(row).collect();
+    shown
+}
+
+/// Each line is a case, what replaces what between the observation and the click of element 9, and the page. The ref
+/// holds in those with a plus.
+const CASES: &str = "
++a clock in the header; :01 -> :02; 1 text 12:00:01 | 2 heading Home | 9 button Save | 3 heading News
++a clock beside it; :01 -> :02; 1 text Time 12:00:01 | 9 button Save
++another section; Old -> New; 9 button Save | 3 heading News | 4 text Old
++another row; Ann -> Zoe; 1 text Ann | 2 button Drop | 3 text Bob | 9 button Drop | 4 text Cy | 5 button Drop
++focus; focused -> disabled; 2 heading Home | 9 button:focused Save | 3 text End
+the control itself; Save -> Send; 1 text Home | 9 button Save
+a new element in its place; 9 -> 7; 1 text Home | 9 button Save
+a recycled row; Bob -> Dan; 1 text Ann | 2 button Drop | 3 text Bob | 9 button Drop | 4 text Cy | 5 button Drop
+a pane with one button; 41 -> 42; 1 heading Queue | 2 text Invoice 41 | 9 button Approve
+a short row after it; Bob -> Dan; 1 text Bob | 2 text Admin | 3 text Active | 9 button Drop | 4 text Cy | 5 button Drop
+a title every card has; 1st -> 7th; 1 text 1st | 2 heading Items | 9 button Drop | 3 text 2nd | 4 heading Items | 5 button Drop
+buttons in their own column; Bob -> Dan; 1 text Ann | 2 text Bob | 3 button Drop | 9 button Drop
+a dialog; Ann -> Bob; 1 dialog Pay | 2^1 text To Ann | 3^1 heading Sure? | 9^1 button Send | 4 text End
+a dialog around no rows; Ann -> Bob; 1 dialog Pay | 2^77 text To Ann | 3^77 heading Sure? | 9^77 button Send | 4 text End
+another selected row; option Bob -> option:selected Bob; 1 option Ann | 2 option Bob | 3 heading Tools | 9 button Drop
+a shared toolbar; 9@0 -> 9@100; 1@0 text Ann | 2@100 text Bob | 3@0 button Copy | 9@0 button Drop
+withheld words; Tip 1 -> Tip 2; 1 text [REDACTED] | 9 button Drop | 2 heading Tip 1
+interactiveOnly; :01 -> :02; 1 text 12:00:01 | 2 heading Home | 9 button Save
+query; :01 -> :02; 1 text 12:00:01 | 2 heading Home | 9 button Save
+scope; :01 -> :02; 9 button Save | 1 text 12:00:01
+url; Tip -> Top; 9 button Save | 1 heading News | 2 text Tip
+surfaceGeneration; Tip -> Top; 9 button Save | 1 heading News | 2 text Tip";
+
 #[tokio::test]
-async fn reject_a_ref_when_the_live_document_or_dom_changed() {
-    for key in ["surfaceGeneration", "url", "elements"] {
-        let relay = relay();
-        let calls = std::sync::atomic::AtomicUsize::new(0);
-        let agent = FakeDesktop::attach(&relay, move |r| match r {
-            ScreenTabRequest::Observe { .. }
-                if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) > 0 =>
-            {
-                let mut changed = page();
-                match key {
-                    "surfaceGeneration" => changed[key] = json!(3),
-                    "url" => changed[key] = json!("https://other.test/"),
-                    _ => changed[key][0]["name"] = json!("Delete"),
-                }
-                Some(ok(Some(changed)))
+async fn a_ref_holds_until_it_would_act_on_something_else() {
+    let far = format!(
+        "a tick far away; :pointer Bob -> :checked Bob; 9 button Drop | 2 heading List{} | 8 checkbox:pointer Bob",
+        " | 3 text x".repeat(80)
+    );
+    for line in CASES.lines().skip(1).chain([far.as_str()]) {
+        let (code, clicks) = match line.starts_with('+') {
+            true => (Value::Null, 1),
+            false => (json!("stale_ref"), 0),
+        };
+        let mut parts = line.splitn(3, "; ");
+        let [case, change, rows] = std::array::from_fn(|_| parts.next().unwrap());
+        let (from, to) = change.split_once(" -> ").unwrap();
+        let (before, mut after) = (page_of(rows), page_of(&rows.replace(from, to)));
+        if after[case].is_string() || after[case].is_u64() {
+            after[case] = json!("another");
+        }
+        assert_ne!(before, after, "{case}");
+        let first = AtomicBool::new(true);
+        let tab = OpenTab::on(move |r| match r {
+            ScreenTabRequest::Observe { .. } => {
+                let is_first = first.swap(false, Ordering::SeqCst);
+                let mut shown = if is_first {
+                    before.clone()
+                } else {
+                    after.clone()
+                };
+                shown["domGeneration"] = json!(u8::from(is_first));
+                Some(ok(Some(shown)))
             }
             _ => desktop(r),
-        });
-        let (target, bindings) = open_tab_directly(&relay, 65_536).await;
-        let observed = invoke(&relay, &target, &bindings, TabMethod::Observe, json!({})).await;
-        let item = &observed["result"]["v"]["elements"][0]["ref"];
-        let stale = invoke(
-            &relay,
-            &target,
-            &bindings,
-            TabMethod::Click,
-            json!({"ref":item}),
-        )
+        })
         .await;
-        assert_eq!(stale["error"]["code"], "stale_ref", "{key}: {stale}");
-        assert!(
-            !agent
-                .requests()
-                .iter()
-                .any(|r| matches!(r.2, ScreenTabRequest::Click { .. }))
+        let read = match case {
+            "interactiveOnly" => json!({"interactiveOnly": true}),
+            "query" => json!({"query": {"text": "Save"}}),
+            "scope" => json!({"scope": "#row"}),
+            _ => json!({}),
+        };
+        let seen = tab.call(TabMethod::Observe, read).await;
+        let mut rows = seen["result"]["v"]["elements"].as_array().unwrap().iter();
+        let nine = rows.find(|row| row["ref"]["backendNodeId"] == 9).unwrap();
+        let clicked = tab
+            .call(TabMethod::Click, json!({"ref": nine["ref"]}))
+            .await;
+        assert_eq!(
+            (&clicked["error"]["code"], sent!(tab, Click)),
+            (&code, clicks),
+            "{case}"
         );
     }
 }
 
+fn unknown(reason: &str) -> Option<ScreenTabOutcome> {
+    let reason = serde_json::from_value(json!(reason)).unwrap();
+    Some(ScreenTabOutcome::Unknown { reason })
+}
+
 #[tokio::test]
 async fn a_timed_out_mutation_requires_an_observation_before_retry() {
-    let relay = relay();
-    let agent = FakeDesktop::attach(&relay, |r| match r {
-        ScreenTabRequest::Click { .. } => Some(ScreenTabOutcome::Unknown {
-            reason: serde_json::from_value(json!("timed_out")).unwrap(),
-        }),
+    let tab = OpenTab::on(|r| match r {
+        ScreenTabRequest::Click { .. } => unknown("timed_out"),
         _ => desktop(r),
-    });
-    let (target, bindings) = open_tab_directly(&relay, 65_536).await;
-    let call = |method, args| invoke(&relay, &target, &bindings, method, args);
-    let click = || call(TabMethod::Click, json!({"selector":"button"}));
-    assert_eq!(click().await["error"]["code"], "unknown_outcome");
-    assert_eq!(click().await["error"]["code"], "observation_required");
-    assert_eq!(
-        agent
-            .requests()
-            .iter()
-            .filter(|r| matches!(r.2, ScreenTabRequest::Click { .. }))
-            .count(),
-        1
-    );
-    assert!(call(TabMethod::Observe, json!({})).await["result"].is_object());
-    assert_eq!(click().await["error"]["code"], "unknown_outcome");
+    })
+    .await;
+    assert_eq!(tab.click().await["error"]["code"], "unknown_outcome");
+    assert_eq!(tab.click().await["error"]["code"], "observation_required");
+    assert_eq!(sent!(tab, Click), 1);
+    tab.observe().await;
+    assert_eq!(tab.click().await["error"]["code"], "unknown_outcome");
 }
 
 #[tokio::test]
@@ -141,26 +218,15 @@ async fn every_unconfirmed_mutation_requires_observation_including_an_oversized_
         "redaction_history_lost",
         "reply_too_large",
     ] {
-        let relay = relay();
-        let agent = FakeDesktop::attach(&relay, move |r| match r {
+        let tab = OpenTab::on(move |r| match r {
             ScreenTabRequest::Evaluate { .. } if reason == "reply_too_large" => {
                 Some(ok(Some(json!({"result":"a".repeat(70_000)}))))
             }
-            ScreenTabRequest::Evaluate { .. } => Some(ScreenTabOutcome::Unknown {
-                reason: serde_json::from_value(json!(reason)).unwrap(),
-            }),
+            ScreenTabRequest::Evaluate { .. } => unknown(reason),
             _ => desktop(r),
-        });
-        let (target, bindings) = open_tab_directly(&relay, 65_536).await;
-        let evaluate = || {
-            invoke(
-                &relay,
-                &target,
-                &bindings,
-                TabMethod::Evaluate,
-                json!({"expression":"window.save()"}),
-            )
-        };
+        })
+        .await;
+        let evaluate = || tab.call(TabMethod::Evaluate, json!({"expression":"window.save()"}));
         let failed = evaluate().await;
         assert_eq!(failed["error"]["code"], reason, "{failed}");
         assert_eq!(
@@ -168,14 +234,7 @@ async fn every_unconfirmed_mutation_requires_observation_including_an_oversized_
             "observation_required",
             "{reason}"
         );
-        assert_eq!(
-            agent
-                .requests()
-                .iter()
-                .filter(|r| matches!(r.2, ScreenTabRequest::Evaluate { .. }))
-                .count(),
-            1
-        );
+        assert_eq!(sent!(tab, Evaluate), 1);
     }
 }
 
@@ -183,122 +242,64 @@ async fn every_unconfirmed_mutation_requires_observation_including_an_oversized_
 async fn reselecting_a_tab_in_a_later_turn_does_not_authorize_a_retry() {
     let relay = relay();
     let agent = FakeDesktop::attach(&relay, |r| match r {
-        ScreenTabRequest::Click { .. } => Some(ScreenTabOutcome::Unknown {
-            reason: ScreenTabUnknownReason::LostChannel,
-        }),
+        ScreenTabRequest::Click { .. } => unknown("lost_channel"),
         _ => desktop(r),
     });
     let s = supervisor(&relay, None);
     let click = "const tab = await screen.tab('tab-2'); try { await tab.click('button'); } catch(e) { return e.code; }";
-    let first = cell(&s, "turn-one", "a", click).await;
-    assert_eq!(first.frame["value"], "unknown_outcome", "{}", first.frame);
-    let next = cell(&s, "turn-two", "b", click).await;
-    assert_eq!(
-        next.frame["value"], "observation_required",
-        "{}",
-        next.frame
-    );
-    assert_eq!(
-        agent
-            .requests()
-            .iter()
-            .filter(|r| matches!(r.2, ScreenTabRequest::Click { .. }))
-            .count(),
-        1
-    );
+    for (turn, code) in [("one", "unknown_outcome"), ("two", "observation_required")] {
+        let clicked = cell(&s, turn, turn, click).await;
+        assert_eq!(clicked.frame["value"], code, "{}", clicked.frame);
+    }
+    let clicks = agent
+        .requests()
+        .iter()
+        .filter(|r| matches!(r.2, ScreenTabRequest::Click { .. }))
+        .count();
+    assert_eq!(clicks, 1);
 }
 
 #[tokio::test]
 async fn cancelling_a_dispatched_click_requires_observation_before_another_effect() {
-    let relay = relay();
     let sent = Arc::new(tokio::sync::Notify::new());
     let arrived = sent.clone();
-    let agent = FakeDesktop::attach(&relay, move |request| match request {
+    let tab = OpenTab::on(move |request| match request {
         ScreenTabRequest::Click { .. } => {
             arrived.notify_one();
             None
         }
         _ => desktop(request),
-    });
-    let (target, bindings) = open_tab_directly(&relay, 65_536).await;
-    let call = |method, args| invoke(&relay, &target, &bindings, method, args);
+    })
+    .await;
     // The relay has admitted this click. Drop its future as an emergency stop
     // would, before the desktop confirms whether the page received it.
     tokio::select! {
         () = sent.notified() => {}
-        reply = call(TabMethod::Click, json!({"selector":"button"})) => panic!("unexpected reply: {reply}"),
+        reply = tab.click() => panic!("unexpected reply: {reply}"),
     }
-    let submit = || call(TabMethod::PressKey, json!({"key":"Enter"}));
-    let blocked = submit().await;
-    assert_eq!(
-        blocked["error"]["code"], "observation_required",
-        "{blocked}"
-    );
-    assert!(
-        !agent
-            .requests()
-            .iter()
-            .any(|r| matches!(r.2, ScreenTabRequest::PressKey { .. }))
-    );
-    assert!(call(TabMethod::Observe, json!({})).await["result"].is_object());
-    assert!(submit().await["result"].is_object());
-}
-
-// A failed pipe write and a cancelled write both drop the prepared reply.
-async fn drop_reply(
-    relay: &TabRelay,
-    target: &Value,
-    bindings: &std::sync::Mutex<crate::screen::child::Bindings>,
-    method: TabMethod,
-    mut args: Value,
-) {
-    args["targetRef"] = target.clone();
-    let reply = super::super::call_with_delivery(
-        Some(relay),
-        &context(),
-        method,
-        &json!({"targetRef":target,"args":[args]}),
-        bindings,
-        &std::sync::Mutex::new(Vec::new()),
-        super::super::TabClipboardPaste::NotPaste,
-    )
-    .await;
-    assert!(reply.body["result"].is_object(), "{}", reply.body);
-    drop(reply);
+    assert_eq!(tab.submit().await["error"]["code"], "observation_required");
+    assert_eq!(sent!(tab, PressKey), 0);
+    tab.observe().await;
+    assert!(tab.submit().await["result"].is_object());
 }
 
 #[tokio::test]
 async fn undelivered_action_and_observation_replies_cannot_authorize_retries() {
-    for (method, args) in [
-        (TabMethod::Click, json!({"selector":"button"})),
-        (
-            TabMethod::Batch,
-            json!({"steps":[
-                {"method":"click","args":{"selector":"button"}},
-                {"method":"observe","args":{}}
-            ]}),
-        ),
-    ] {
-        let relay = relay();
-        let agent = FakeDesktop::attach(&relay, desktop);
-        let (target, bindings) = open_tab_directly(&relay, 65_536).await;
-        let call = |method, args| invoke(&relay, &target, &bindings, method, args);
-        let submit = || call(TabMethod::PressKey, json!({"key":"Enter"}));
-        drop_reply(&relay, &target, &bindings, method, args).await;
-        assert!(
-            agent
-                .requests()
-                .iter()
-                .any(|r| matches!(r.2, ScreenTabRequest::Click { .. }))
-        );
+    let click = json!({"selector": "button"});
+    let batch =
+        json!({"steps": [{"method": "click", "args": click}, {"method": "observe", "args": {}}]});
+    for (method, args) in [(TabMethod::Click, click), (TabMethod::Batch, batch)] {
+        let tab = OpenTab::on(desktop).await;
+        tab.drop_reply(method, args).await;
+        assert!(sent!(tab, Click) > 0);
         assert_eq!(
-            submit().await["error"]["code"],
+            tab.submit().await["error"]["code"],
             "observation_required",
             "{method:?}"
         );
-        drop_reply(&relay, &target, &bindings, TabMethod::Observe, json!({})).await;
-        assert_eq!(submit().await["error"]["code"], "observation_required");
-        assert!(call(TabMethod::Observe, json!({})).await["result"].is_object());
-        assert!(submit().await["result"].is_object());
+        tab.drop_reply(TabMethod::Observe, json!({})).await;
+        assert_eq!(tab.submit().await["error"]["code"], "observation_required");
+        tab.observe().await;
+        assert!(tab.submit().await["result"].is_object());
     }
 }

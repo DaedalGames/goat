@@ -574,3 +574,36 @@ async fn responsive_capture_respects_disabled_scripts_through_freeze_and_reset()
     assert_ne!(titles[2], titles[0]);
     rig.port.shutdown().await;
 }
+
+/// A clock that ticks once a second above a list whose rows are used again for other files.
+const FILES: &str = r##"<!doctype html><p id="clock"></p><h1>Files</h1><div id="list"></div><script>
+window.log = [];
+const tick = () => { clock.textContent = new Date().toTimeString().slice(0, 8); };
+tick(); setInterval(tick, 1000);
+for (const name of ['Ann', 'Bob', 'Cy']) {
+  const row = list.appendChild(document.createElement('div'));
+  row.innerHTML = '<span></span> <button>Drop</button>';
+  row.firstChild.textContent = name;
+  row.lastChild.onclick = () => log.push(row.firstChild.textContent);
+}
+</script>"##;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_ref_outlives_a_ticking_clock_and_never_reaches_a_recycled_row() {
+    let Some(rig) = Rig::page(FILES).await else {
+        return;
+    };
+    let code = "const seen = await t.observe();
+        const was = await t.evaluate('clock.textContent');
+        await t.waitForFunction('clock.textContent !== ' + JSON.stringify(was));
+        await t.click(seen.ref(6));
+        await t.evaluate(\"list.lastChild.firstChild.firstChild.data = 'Eve'\");
+        const stale = await t.click(seen.ref(8)).catch((e) => e.code);
+        await t.click(seen.ref(4));
+        return { stale, dropped: await log() };";
+    let (out, _) = rig.cell((800, 600, 1, false), code).await;
+    assert_eq!(
+        out,
+        json!({"stale": "stale_ref", "dropped": ["Bob", "Ann"]})
+    );
+}
