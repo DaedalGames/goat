@@ -5,6 +5,10 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { setAppsHttpTransportForTest } from "../goat-apps/appsApi.ts";
 import { followInstalledApps, preloadStartApps, useRailApps } from "../goat-apps/deferredApps.ts";
+import { goatAppsStore } from "../goat-apps/GoatAppsStore.ts";
+import { rightPanelThreadRef } from "../rightPanel/rightPanelControls.ts";
+import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore.ts";
+import { DEFAULT_UI } from "../ui-state/uiState.ts";
 import { createTestDom } from "../test/virtualListLayout.ts";
 import { useRailDestinationMeta } from "./rail.tsx";
 
@@ -81,8 +85,9 @@ describe("pinned apps on the rail", () => {
     setAppsHttpTransportForTest({ base: "http://127.0.0.1:4567", token: "t", fetcher: asked as unknown as typeof fetch });
     expect(preloadStartApps({ railApps: [] })).toBeNull();
 
+    const ui = { get: () => ({ ...DEFAULT_UI, threadId: "thr-1" }), set: vi.fn() };
     // Left before the chunk arrived: nothing may start following afterwards.
-    followInstalledApps(undefined, vi.fn())();
+    followInstalledApps(undefined, ui)();
     await preloadStartApps({ railApps: ["notes"] });
     await act(async () => { await Promise.resolve(); });
     expect(asked).toHaveBeenCalledTimes(0);
@@ -90,10 +95,24 @@ describe("pinned apps on the rail", () => {
     const host = render(createElement(Pins));
     expect(host.querySelector("[data-rail-app]")).toBeNull();
     let stop = () => {};
-    act(() => { stop = followInstalledApps(undefined, vi.fn()); });
+    act(() => { stop = followInstalledApps(undefined, ui); });
     await vi.waitFor(() => expect(host.querySelector('[data-rail-app="notes"]')?.getAttribute("aria-label")).toBe("Notes"));
     expect(host.querySelector("[data-ids]")?.getAttribute("data-ids")).toBe("notes");
     expect(preloadStartApps({ railApps: [] })).not.toBeNull();
+
+    // An agent asks for the app, in the panel of the open thread, then in its own default place, and closes it.
+    const panel = () => selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, rightPanelThreadRef("thr-1"));
+    const ask = (event: object) => act(() => goatAppsStore.hostEvent({ type: "goat_apps.window", appId: "notes", ...event }));
+    ask({ open: true, slot: "right_dock" });
+    expect(panel()).toMatchObject({ isOpen: true, activeSurfaceId: "goat-app:notes" });
+    expect(ui.set).toHaveBeenLastCalledWith({ mode: "threads" });
+    ask({ open: true });
+    expect(goatAppsStore.getSnapshot().activeTabId).toBe("notes");
+    expect(ui.set).toHaveBeenLastCalledWith({ mode: "apps" });
+    ask({ open: false });
+    expect(goatAppsStore.getSnapshot().openTabIds).toEqual([]);
+    expect(panel().surfaces).toEqual([]);
+
     act(stop);
     expect(host.querySelector("[data-rail-app]")).toBeNull();
     setAppsHttpTransportForTest(null);

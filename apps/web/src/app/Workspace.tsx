@@ -124,7 +124,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   const { client, desktop, build, now, rawTransport } = useHostContext();
   // ratchet-allow react-effect-hooks -- Artifact links, the shelf and source threads navigate for the app's lifetime; saved copies are followed for as long.
   useEffect(() => {
-    const stopFollowing = followSavedArtifacts(client), stopApps = followInstalledApps(rawTransport, () => setUi({ mode: "apps" }));
+    const stopFollowing = followSavedArtifacts(client), stopApps = followInstalledApps(rawTransport, store);
     const open = () => setUi({ mode: "artifacts" });
     const stopLink = onOpenInArtifacts((artifact) => {
       openArtifactInThreadPanel(ARTIFACTS_PAGE_PANEL_ID, artifactPanelTab(artifact));
@@ -134,7 +134,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
     // A source thread opens on the machine that owns it.
     const stopSource = onOpenArtifactSourceThread((id, machine) => setUi(sourceThreadPatch(id, machine)));
     return () => { stopLink(); stopShelf(); stopSource(); stopFollowing(); stopApps(); };
-  }, [setUi, client, rawTransport]);
+  }, [setUi, store, client, rawTransport]);
   // ratchet-allow react-effect-hooks -- Apply a revision request to the composer before navigating to its thread.
   useEffect(() => onRequestArtifactRevision((id, machine, prompt) => { appendArtifactRevisionDraft(id, prompt); setUi(sourceThreadPatch(id, machine)); }), [setUi]);
   // Media Studio: "Open in Studio" / Edit / Reuse from a chat card or the right panel switches to the Media page.

@@ -4,7 +4,7 @@ import { createElement, useSyncExternalStore, type ComponentProps } from "react"
 import type { Transport } from "../host/transport.ts";
 import type { UiState } from "../ui-state/uiState.ts";
 import type { GoatAppsStoreSnapshot } from "./GoatAppsStore.ts";
-import type { RailAppsModel, SetUi } from "./railApps.tsx";
+import type { AppsUi, RailAppsModel, SetUi } from "./railApps.tsx";
 
 type AppsShell = typeof import("./appsShell.tsx").appsShell;
 
@@ -58,11 +58,11 @@ export function preloadStartApps(ui: Pick<UiState, "railApps">): Promise<unknown
 }
 
 /** Follows the installed apps from now on. A chunk that did not load is fetched again when the host reconnects. */
-export function followInstalledApps(transport: Transport | undefined, openHub: () => void): () => void {
+export function followInstalledApps(transport: Transport | undefined, ui: AppsUi): () => void {
   let stop: (() => void) | null = null;
   let ended = false;
   const start = (shell: AppsShell) => {
-    if (!ended) stop ??= shell.follow(transport, openHub);
+    if (!ended) stop ??= shell.follow(transport, ui);
   };
   const fetchShell = () => void load().then(start, () => undefined);
   if (view) start(view.shell);

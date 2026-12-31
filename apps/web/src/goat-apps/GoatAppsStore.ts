@@ -12,6 +12,9 @@ import { webT } from "../i18n/index.ts";
 type InstalledResult = AppsApiResult<InstalledGoatApp>;
 const stale = { ok: false, code: "aborted", message: "Request aborted." } as const;
 
+/** An agent asks for an app to be shown, or closed. */
+export type AppWindowRequest = { readonly app: InstalledGoatApp; readonly open: boolean; readonly slot: "tab" | "right_dock" };
+
 export interface GoatAppsStoreSnapshot {
   readonly selection?: { readonly appId: string; readonly slot: "tab" | "right_dock"; readonly item: SidebarItem; readonly seq: number } | undefined;
   readonly loaded: boolean;
@@ -36,6 +39,8 @@ const INITIAL_SNAPSHOT: GoatAppsStoreSnapshot = Object.freeze({
 class GoatAppsStore {
   private owner = 0;
   private pending: unknown[] = [];
+  /** Shows the apps that agents ask for, while a workspace is there to show them in. */
+  onWindowRequest: ((request: AppWindowRequest) => void) | null = null;
   private changed = new Map<string, InstalledGoatApp | null>();
   get generation() { return this.owner; }
   private snapshot: GoatAppsStoreSnapshot = INITIAL_SNAPSHOT;
@@ -142,13 +147,19 @@ class GoatAppsStore {
     if (!input || typeof input !== "object") return;
     const event = input as Record<string, unknown>;
     const pin = event.type === "goat_apps.pin_rail";
-    if (!pin && event.type !== "goat_apps.sidebar" && event.type !== "goat_apps.changed") return;
+    const window = event.type === "goat_apps.window";
+    if (!pin && !window && event.type !== "goat_apps.sidebar" && event.type !== "goat_apps.changed") return;
     if (this.loadingPromise) {
       this.pending.push(input);
       return;
     }
     const app = this.snapshot.installed.find(a => a.manifest.id === event.appId);
     if (!app || event.type === "goat_apps.changed") return void this.refresh();
+    if (window) {
+      const slot = (event.slot ?? app.manifest.ui?.defaultSlot) === "tab" ? "tab" : "right_dock";
+      if (app.manifest.ui) this.onWindowRequest?.({ app, open: event.open === true, slot });
+      return;
+    }
     const sidebar = event.slot === "sidebar" || event.type === "goat_apps.sidebar";
     if (typeof event.pinned === "boolean" && (sidebar || event.slot === "rail" || !event.slot)) {
       this.replace({ ...app, [sidebar ? "sidebarPinned" : "railPinned"]: event.pinned });

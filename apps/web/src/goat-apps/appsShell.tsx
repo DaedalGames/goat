@@ -7,11 +7,11 @@ import { AppComposerChipStrip } from "./AppComposerChipStrip.tsx";
 import * as chips from "./composerAppChips.ts";
 import { goatAppsStore } from "./GoatAppsStore.ts";
 import { onOpenGoatAppsHub } from "./navigation.ts";
-import { railAppsModel } from "./railApps.tsx";
+import { answerWindowRequest, railAppsModel, type AppsUi } from "./railApps.tsx";
 import { SidebarApps } from "./SidebarApps.tsx";
 
 /** Keeps the installed apps current and answers requests for the Apps hub until the returned stop runs. */
-function follow(transport: Transport | undefined, openHub: () => void): () => void {
+function follow(transport: Transport | undefined, ui: AppsUi): () => void {
   const reset = () => goatAppsStore.reset();
   const reload = () => { void goatAppsStore.refresh(); };
   const stops = [
@@ -20,8 +20,10 @@ function follow(transport: Transport | undefined, openHub: () => void): () => vo
     onHostedHttpReady(reload),
     transport?.onState((state) => { if (state === "open") reload(); }),
     transport?.onFrame((frame) => goatAppsStore.hostEvent(frame)),
-    onOpenGoatAppsHub(openHub),
+    onOpenGoatAppsHub(() => ui.set({ mode: "apps" })),
+    () => { goatAppsStore.onWindowRequest = null; },
   ];
+  goatAppsStore.onWindowRequest = (request) => answerWindowRequest(ui, request);
   goatAppsStore.ensureLoaded();
   return () => {
     for (const stop of stops) stop?.();
