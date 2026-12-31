@@ -726,7 +726,7 @@ export function createSecretFillActions(
             secrets,
           });
         };
-        const { stop, mayType } = lastCheck(() => ctx.live(ref), () => relayDeadlinePassed(requestId, target.deadlineAt), async (gateway) => {
+        const { stop, mayType } = lastCheck(() => ctx.live(ref), () => (relayDeadlinePassed(requestId, target.deadlineAt) ? refusal("expired", "The deadline passed before the browser acted.") : null), async (gateway) => {
           if (await ctx.fence.isOriginTainted(ref.tabId, ctx.threadKey, gateway, readDoc, historyWired)) return refusal("redaction_refused", TAINT_REFUSAL_MSG);
           return () => ctx.fence.recordFill({ runtimeTabId: ref.tabId, threadKey: ctx.threadKey, origin: gateway, ...combinePrePostDoc(preDoc, preDoc, false, historyWired), secrets });
         });

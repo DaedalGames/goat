@@ -72,8 +72,12 @@ Base: c848569e7cc9d16137daf725c993d64546892985.
   were not hidden, and the second a gift card field inside a gateway frame. Both are fixed and tested.
 - a_gateway_frame_gets_only_the_parts_it_shows_and_only_on_the_cards_own_page runs in real Chrome over https pages. It fails
   when one of these checks is taken out: hidden fields, hidden frames, gift cards, a second number field, self-moved frames.
-- On Desktop, DesktopFormsChromium.test.ts does the same in real Chrome with the listed hosts. Each of 15 checks was taken out
+- On Desktop, DesktopFormsChromium.test.ts does the same in real Chrome with the listed hosts. Each of 17 checks was taken out
   in turn, and the test failed every time.
-- NOT RUN: a card fill in the packaged Desktop app. Its Electron debugger was not exercised with gateway frames.
+- A probe filled the same frames through webContents.debugger in Electron 45.7.0, also after an observation had closed their
+  sessions, and beside an unrelated frame that did not answer.
+- The review of the Desktop part found that a card was still typed after a stop or the deadline while frames were read. The
+  fill now asks again right before it types, and AutomationSecretFence.test.ts stops one in the middle.
+- NOT RUN: a card fill in the packaged Desktop app and on a real checkout.
 - NOT RUN: the whole workspace Rust build and tests, because the machine lacks the OpenSSL headers.
 - The pull request lists every command and result.
