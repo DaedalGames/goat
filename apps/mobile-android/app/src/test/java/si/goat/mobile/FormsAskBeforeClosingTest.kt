@@ -81,6 +81,12 @@ class FormsAskBeforeClosingTest {
         repeat(4) { settle() }
     }
 
+    /** The dimmed area behind a sheet. Material's name for it has invisible marks around it in this locale. */
+    private fun Beta26Ui.tapOutside() {
+        click(texts().first { "Close sheet" in it })
+        repeat(4) { settle() }
+    }
+
     /** Back asks, Keep editing keeps the form, and [close] asks as well until the person throws the text away. */
     private fun Beta26Ui.assertAsks(close: String) {
         back()
@@ -130,6 +136,10 @@ class FormsAskBeforeClosingTest {
     fun aTerminalCommand() {
         val ui = terminalCommand()
         ui.type("Terminal input", "git log --oneline")
+        ui.tapOutside()
+        assertTrue("A tap outside asks: ${ui.texts()}", ui.has(question))
+        assertEquals(0, closed)
+        ui.click("Keep editing")
         ui.assertAsks("Close Compose command")
     }
 
@@ -141,6 +151,7 @@ class FormsAskBeforeClosingTest {
     fun aWebhookSecretStaysUntilDone() {
         val ui = page { WebhookSecretOnceSheet("whsec_test", onClose = { closed += 1 }) }
         ui.back()
+        ui.tapOutside()
         assertEquals(0, closed)
         assertTrue("${ui.texts()}", ui.has("whsec_test"))
         ui.click("Done")

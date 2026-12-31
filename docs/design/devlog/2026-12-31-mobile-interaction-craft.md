@@ -135,6 +135,11 @@ waits for the owner.
   - `FormsAskBeforeClosingTest` failed first for Terminal Compose and the secret. K7 (Back) and N2 (app links) follow in their own PR.
   - Editing a sent message whose own words start with a `>` block, in a message with a quote, counted as changed when it opened. The test in
     `Build22ThreadDetailWiringTests` failed first. It needs the Rust core, so it is in `rust-list-tests.txt`.
+  - Review of `982a362fa2b`: two P1 said that a tap outside an Android sheet skips the question and closes the secret. It does not: Material
+    1.3.1 asks `confirmValueChange` before it hides a sheet, and `FormsAskBeforeClosingTest` now taps outside both. One P2 was right: the iOS issue
+    editor compared with the issue as the page behind last loaded it, so a refresh could ask for nothing or save an old title over a newer
+    one. It now compares with the issue it opened with, as Android does. NOT RUN: a test of that refresh.
+  - Gradle's file watching missed an edit and gave back old results. The 547 and 4,585 Android tests below ran with `--no-watch-fs` and `--rerun`.
   - Tests on the branch with Batch #15: Android 547 Compose, 4,585 unit (22 skipped) and 712 Rust list tests, iOS 3,913 XCTest (13 skipped),
     440 Swift Testing and 755 Rust list tests, no failures. NOT RUN: `Build26NewTaskListInboxTests`, which hangs on this Mac on the base too.
 
