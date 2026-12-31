@@ -50,6 +50,7 @@ import si.goat.mobile.features.threads.PendingUserInput
 import si.goat.mobile.features.threads.RequestResponseCapability
 import si.goat.mobile.features.threads.UserInputQuestion
 import si.goat.mobile.designsystem.components.GoatCard
+import si.goat.mobile.designsystem.components.EndCaptureOnRemoval
 import si.goat.mobile.designsystem.components.GoatTextField
 import si.goat.mobile.designsystem.theme.GoatTheme
 
@@ -113,6 +114,7 @@ internal fun ThreadPendingQuestionCard(
         }
         return
     }
+    EndCaptureOnRemoval(request.requestId)
     val canRespond = request.responseCapability != RequestResponseCapability.NOT_RESUMABLE
     val disabled = responding || !canRespond || !canOperateThread
     GoatCard(radius = PendingCardRadius, modifier = Modifier.fillMaxWidth().heightIn(max = maxHeight)) {

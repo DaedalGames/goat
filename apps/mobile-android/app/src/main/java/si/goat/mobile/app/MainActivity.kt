@@ -1,6 +1,7 @@
 package si.goat.mobile.app
 
 import si.goat.mobile.designsystem.components.clearFocusOnOutsideTouch
+import si.goat.mobile.designsystem.components.ScrollCaptureComposeView
 import android.Manifest
 import android.content.Context
 import android.content.Intent

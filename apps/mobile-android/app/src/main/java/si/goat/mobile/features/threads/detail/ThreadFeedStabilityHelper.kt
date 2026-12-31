@@ -8,6 +8,7 @@ import androidx.compose.runtime.referentialEqualityPolicy
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalScrollCaptureInProgress
 import si.goat.mobile.core.rpc.Beta18NoReplySuppression
+import si.goat.mobile.designsystem.components.EndCaptureOnRemoval
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.OutboxMessageItem
 import si.goat.mobile.features.threads.OutboxStatus
@@ -73,6 +74,7 @@ internal fun rememberVisibleFeedRows(
     rows: List<ThreadFeedRow>,
     hasRichScopeThreadId: Boolean,
 ): List<ThreadFeedRow> {
+    EndCaptureOnRemoval(listState)
     val visible = remember(rows, hasRichScopeThreadId) { filterVisibleFeedRows(rows, hasRichScopeThreadId) }
     val displayed = remember(listState, hasRichScopeThreadId) { mutableStateOf(visible, referentialEqualityPolicy()) }
     if (LocalScrollCaptureInProgress.current) return displayed.value

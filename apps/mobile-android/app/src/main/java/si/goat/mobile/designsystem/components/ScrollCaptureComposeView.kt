@@ -1,19 +1,30 @@
-package si.goat.mobile.app
+package si.goat.mobile.designsystem.components
 
 import android.content.Context
 import android.graphics.Point
 import android.graphics.Rect
+import android.os.Build
 import android.os.CancellationSignal
 import android.view.ScrollCaptureCallback
 import android.view.ScrollCaptureSession
 import android.view.ScrollCaptureTarget
 import androidx.annotation.RequiresApi
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.AbstractComposeView
+import androidx.compose.ui.platform.LocalView
 import java.util.function.Consumer
+
+/** A second request can replace a removed request at exactly the same coordinates. */
+@Composable
+internal fun EndCaptureOnRemoval(identity: Any) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+    val owner = LocalView.current.parent as? ScrollCaptureComposeView ?: return
+    DisposableEffect(owner, identity) { onDispose { owner.contentRemoved() } }
+}
 
 /** Compose 1.7 keeps the node it found at search time. It can be gone by the time a person starts a long screenshot. */
 @RequiresApi(31)
@@ -23,6 +34,12 @@ internal class ScrollCaptureComposeView(
 ) : AbstractComposeView(context) {
     var content by mutableStateOf(content)
     @Composable override fun Content() = content()
+
+    private var running: SessionTarget? = null
+
+    fun contentRemoved() {
+        running?.onScrollCaptureEnd {}
+    }
 
     override fun dispatchScrollCaptureSearch(localVisibleRect: Rect, windowOffset: Point, targets: Consumer<ScrollCaptureTarget>) {
         super.dispatchScrollCaptureSearch(localVisibleRect, windowOffset) { found ->
@@ -35,8 +52,9 @@ internal class ScrollCaptureComposeView(
         }
     }
 
-    private class SessionTarget(private val found: ScrollCaptureTarget) : ScrollCaptureCallback by found.callback {
+    private inner class SessionTarget(private val found: ScrollCaptureTarget) : ScrollCaptureCallback by found.callback {
         private var active: ScrollCaptureCallback? = null
+        private var cancelTile: (() -> Unit)? = null
 
         private fun currentTarget(session: ScrollCaptureSession): ScrollCaptureCallback? {
             val view = found.containingView
@@ -50,6 +68,7 @@ internal class ScrollCaptureComposeView(
 
         override fun onScrollCaptureStart(session: ScrollCaptureSession, signal: CancellationSignal, onReady: Runnable) {
             active = if (signal.isCanceled) null else currentTarget(session)
+            if (active != null) running = this
             active?.onScrollCaptureStart(session, signal, onReady) ?: onReady.run()
         }
 
@@ -63,12 +82,26 @@ internal class ScrollCaptureComposeView(
             // and report an empty area without sending a buffer if its scroll container disappeared.
             val capture = active ?: return onComplete.accept(Rect())
             if (currentTarget(session) == null) return onScrollCaptureEnd { onComplete.accept(Rect()) }
-            capture.onScrollCaptureImageRequest(session, signal, captureArea, onComplete)
+            // Compose waits a frame after scrolling. The request can disappear during that frame.
+            val draw = CancellationSignal()
+            signal.setOnCancelListener { draw.cancel() }
+            cancelTile = {
+                draw.cancel()
+                if (!signal.isCanceled) onComplete.accept(Rect())
+            }
+            capture.onScrollCaptureImageRequest(session, draw, captureArea) {
+                cancelTile = null
+                onComplete.accept(it)
+            }
         }
 
         override fun onScrollCaptureEnd(onReady: Runnable) {
             val capture = active
             active = null
+            if (running === this) running = null
+            val cancel = cancelTile
+            cancelTile = null
+            cancel?.invoke()
             capture?.onScrollCaptureEnd(onReady) ?: onReady.run()
         }
     }

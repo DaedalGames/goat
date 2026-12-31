@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import si.goat.mobile.R
 import si.goat.mobile.designsystem.components.GoatSelectionContainer
+import si.goat.mobile.designsystem.components.EndCaptureOnRemoval
 import si.goat.mobile.designsystem.l10n.appCopy
 import si.goat.mobile.features.threads.ApprovalPresentation
 import si.goat.mobile.features.threads.PendingApproval
@@ -130,6 +131,7 @@ internal fun ThreadPendingApprovalCard(
     onLoadWhole: (suspend () -> Boolean)? = null,
 ) {
     val colors = GoatTheme.colors
+    EndCaptureOnRemoval(approval.requestId)
     val canRespond = approval.responseCapability == RequestResponseCapability.LIVE
     val disabled = !canRespond || responding || closed || !canOperateThread || isChecking
     val warning = presentation.options.firstNotNullOfOrNull { it.warning }
