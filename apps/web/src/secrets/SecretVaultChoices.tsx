@@ -36,6 +36,7 @@ export function SecretVaultChoices({
             data-secret-vault-choice={choice.id}
             data-suggested={choice.id === suggestedId ? "true" : undefined}
             aria-pressed={pickedId === undefined ? undefined : choice.id === pickedId}
+            data-pressed={choice.id === pickedId ? "" : undefined}
             disabled={disabled}
             onClick={() => onUse(choice)}
           >

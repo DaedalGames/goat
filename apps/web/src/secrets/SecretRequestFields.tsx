@@ -161,7 +161,7 @@ export function SecretCardFields({
   return (
     <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
       {savedCardName === undefined ? null : (
-        <p className="text-xs text-muted-foreground sm:col-span-2">{t("secret.vault.cardNote", { name: savedCardName })}</p>
+        <p className="text-xs text-muted-foreground" style={{ gridColumn: "1 / -1" }}>{t("secret.vault.cardNote", { name: savedCardName })}</p>
       )}
       {CARD_FIELDS.filter(([key]) => savedCardName === undefined || key === "cvc").map(([key, labelKey, masked, autoComplete]) => (
         <div key={key} style={key === "number" || key === "name" ? { gridColumn: "1 / -1" } : undefined}>

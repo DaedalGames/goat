@@ -486,7 +486,7 @@ function SecretRequestCardContent({
         onValue={(value) => setDraftField("secret", value)}
       />
 
-      {vaultSkip !== null ? (
+      {vaultSkip !== null && !savedCard ? (
         <p data-secret-vault-skip={vaultSkip} className="text-xs text-muted-foreground">
           {t(SKIP_KEYS[vaultSkip], { machine: machineInText })}
         </p>
