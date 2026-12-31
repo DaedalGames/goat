@@ -34,6 +34,9 @@ pub struct UdsError {
     /// false proves nothing was sent; an absent value (older sidecars) proves nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dispatched: Option<bool>,
+    /// Machine-readable facts returned by newer sidecars, such as ambiguous link candidates.
+    #[serde(default, skip_serializing)]
+    pub detail: Option<Value>,
 }
 
 /// NDJSON response envelope matching `agent-iphone`'s `uds.rs` wire protocol.

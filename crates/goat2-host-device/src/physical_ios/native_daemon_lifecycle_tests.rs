@@ -38,6 +38,7 @@ fn physical_ios_launch_rejected_error_mappings_and_http_contract() {
             code: "launch_rejected".to_owned(),
             message: "RAW_INTERNAL_DETAIL".to_owned(),
             dispatched: None,
+            detail: None,
         })),
         PhysicalIosError::LaunchRejected
     );
@@ -79,6 +80,7 @@ fn policy_denied_does_not_collapse_to_blocked_bundle_unless_code_is_blocked_bund
                 code: code.to_owned(),
                 message: "opt-in denylist".to_owned(),
                 dispatched: None,
+                detail: None,
             })),
             PhysicalIosError::BlockedBundle,
             "uds_error({code})"
@@ -139,6 +141,7 @@ fn policy_denied_does_not_collapse_to_blocked_bundle_unless_code_is_blocked_bund
             code: code.to_owned(),
             message: "exact reason".to_owned(),
             dispatched: None,
+            detail: None,
         }));
         assert_ne!(
             mapped_uds,

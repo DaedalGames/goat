@@ -1,5 +1,4 @@
-//! GOAT app links through the sidecar (#7409). The pinned sidecar has no resolve_url_handler (it
-//! answers method_not_found), so the host says which apps register the scheme, for GOAT links only.
+//! GOAT app links through both the native resolver and older drivers without one (#7409).
 
 use std::sync::{Arc, Mutex};
 
@@ -190,6 +189,25 @@ async fn a_goat_link_never_goes_to_another_app() {
     for resolver in [failed, json!({ "ok": true, "result": {} })] {
         let phone = phone(resolver, apps(&[DEV_APP]), done());
         phone.refused(PAIR, None, "url_handler_blocked").await;
+    }
+    let ambiguous = |ids: Value| {
+        let reply = json!({"ok":false,"error":{
+            "code":"url_handler_ambiguous","message":"several","dispatched":false,"detail":{"candidates":ids}
+        }});
+        phone(reply, apps(&[DEV_APP]), done())
+    };
+    let both = ambiguous(json!([DEV_APP, "si.goat.goat2.native.dev"]));
+    let opened = both.open(PAIR, None).await;
+    assert_eq!(opened.verdict, CommandVerdict::Confirmed);
+    for ids in [
+        json!([DEV_APP, "com.example.other"]),
+        json!([DEV_APP, null]),
+        json!([DEV_APP]),
+        json!([DEV_APP, DEV_APP]),
+    ] {
+        ambiguous(ids)
+            .refused(PAIR, None, "url_handler_blocked")
+            .await;
     }
     // The caller cannot steer the link to another app either.
     let phone = phone(method_not_found(), apps(&[DEV_APP]), done());

@@ -214,10 +214,28 @@ impl Goat2PhoneAdapter {
         };
         let found = if answer.ok {
             handler_of(answer.result.as_ref()).into_iter().collect()
-        } else if answer
-            .error
-            .is_some_and(|err| err.code == "method_not_found")
-        {
+        } else if let Some(err) = answer.error {
+            if err.code == "url_handler_ambiguous" && err.dispatched == Some(false) {
+                // Only the two builds registered for this scheme can share a GOAT link.
+                let Some(candidates) = err
+                    .detail
+                    .as_ref()
+                    .and_then(|d| d.get("candidates"))
+                    .and_then(Value::as_array)
+                else {
+                    return Vec::new();
+                };
+                if candidates.len() > 1
+                    && candidates.len() == apps.len()
+                    && apps.iter().all(|app| candidates.iter().any(|c| c == *app))
+                {
+                    return apps.iter().map(|app| (*app).to_owned()).collect();
+                }
+                return Vec::new();
+            }
+            if err.code != "method_not_found" {
+                return Vec::new();
+            }
             let tools = self
                 .device_tools
                 .lock()
