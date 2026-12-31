@@ -553,10 +553,6 @@ mod tests {
 
     #[test]
     fn driver_byte_caps_keep_antigravity_at_8kib_and_lift_grok_fx_acp_to_32kib() {
-        assert_eq!(
-            mcp_result_max_bytes(Some("antigravity")),
-            ANTIGRAVITY_MCP_RESULT_MAX_BYTES
-        );
         assert_eq!(mcp_result_max_bytes(Some("antigravity")), 8 * 1024);
         const {
             assert!(
