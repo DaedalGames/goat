@@ -98,6 +98,7 @@ Run on 2026-12-31 on the lane Mac with `RUST_TEST_THREADS=4` and the host runtim
 | 2 (same model) | `d293c7a084e` | no P0 or P1 in the report received, which was cut off before its verdict line | Both round 1 fixes hold. Three P2, three P3. |
 | 3 (same model) | `dc0f7ed3e71` | PASS | No open P0 or P1. Three P3, in the open gaps below. |
 | 4 (same model) | `bd2bf720d00`, the merge with goat2 and the `secret.fetch` rule | PASS | No open P0 or P1. One P2, fixed. |
+| 5 (same model) | `9aa2a66fc2a`, the fix from round 4 and its new secret reader | PASS | The new row is approved. No findings. |
 
 Round 1 answers. Both P1 are fixed with tests. The SSH review token is now withdrawn on cancellation too. Pairing tests
 cover a declined phone, an unknown pairing, a settled alert and a repeated invite. `bot.update` cannot show a made-up bot
