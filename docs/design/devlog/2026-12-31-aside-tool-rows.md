@@ -101,9 +101,11 @@ NOT RUN: Windows, a newer CLI.
    reads "goat2 · goat_call". Titles lose control and direction characters, and the title of a `repl` call stands behind
    "Repl: ", so that nobody takes the agent's words for GOAT's.
    Arguments outside a fixed list stand as text under "arguments". For `bash` that is every one except the command and the
-   title, in a comment after the command and an empty line. Hidden characters in a command and in code are written out, such
-   as "\u{202e}". The call that approvals read keeps them. Secrets are taken out of the title, the arguments and the code, as
-   from every output. The command is shown as for other agents, which is without that.
+   title, in a comment after the command and an empty line. Hidden characters and those that look like a blank are written
+   out in every text of the arguments, such as "\u{202e}" and "\u{a0}". Other wide or narrow spaces stay as they are. An
+   image is not shown when the path of its file holds such a character. The call that approvals read keeps them. Secrets
+   are taken out of the title, the arguments and the code, as from every output. The command is shown as for other agents,
+   which is without that.
 3. Only the host makes such a row GOAT's. It already checks the `goatTurn` of each such call and now keeps the length and
    the hash of the answer it gave until the run ends. A finished row becomes a GOAT row only when it shows that answer to
    the same tool in the same run. Each answer counts once, one under 32 bytes never, and equal answers to calls of
