@@ -9,10 +9,10 @@ const MAX_USERNAME_CHARS = 1_024;
 const parseResponse = (payload: unknown): { readonly offerId: string; readonly response: DesktopPreviewLoginOfferResponse } | null => {
   const { offerId, response } = (payload ?? {}) as { readonly offerId?: unknown; readonly response?: unknown };
   if (typeof offerId !== "string" || typeof response !== "object" || response === null) return null;
-  const { action, username, update } = response as { readonly action?: unknown; readonly username?: unknown; readonly update?: unknown };
+  const { action, username, updateShownFor } = response as Record<string, unknown>;
   if (action === "dismiss") return { offerId, response: { action } };
-  if (action !== "save" || typeof update !== "boolean") return null;
-  return typeof username === "string" && username.length <= MAX_USERNAME_CHARS ? { offerId, response: { action, username, update } } : null;
+  if (action !== "save" || (updateShownFor !== null && typeof updateShownFor !== "string")) return null;
+  return typeof username === "string" && username.length <= MAX_USERNAME_CHARS ? { offerId, response: { action, username, updateShownFor } } : null;
 };
 
 export function installBrowserLoginOffers(input: {

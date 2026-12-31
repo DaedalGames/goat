@@ -179,7 +179,7 @@ export class BrowserLoginOfferBroker {
     held.username = cleanUsername(response.username);
     this.#show(guest, held, "saving");
     try {
-      return await this.#commit(guest, held, this.#writer, response.update && held.updateFor === held.username);
+      return await this.#commit(guest, held, this.#writer, response.updateShownFor === held.username && held.updateFor === held.username);
     } catch {
       this.#fail(held, "save_failed");
       this.#show(guest, held, "failed");
