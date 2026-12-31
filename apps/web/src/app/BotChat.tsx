@@ -309,7 +309,9 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenThread 
   const contextModelName = resolveContextWindowModelDisplayName(modelSelection, providerEntries);
   const activeProviderDriver = engineProvider?.driver ?? null;
   const providerCwd = effectiveThreadCwd(bot.card);
-  const workspaceCommands = useV1ProviderCommands(engineProvider ?? undefined, bot.card?.machine ? null : providerCwd);
+  // Its own lookup: with engineProvider as the argument, the React Compiler splits this component into 250 more memo slots (about 3 KB gzip).
+  const commandsProvider = providerEntries?.find((p) => p.instanceId === modelSelection.instanceId);
+  const workspaceCommands = useV1ProviderCommands(commandsProvider, bot.card?.machine ? null : providerCwd);
   const fenced = bot.card?.fenced != null;
   const compactDisabledReason = !hasCompactableConversation(view, bot.card ?? null) ? webTForLocale(bot.card && bot.card.hasDeliveredConversation === undefined ? "context.historyUnknown" : "context.startBotFirst", undefined, locale)
     : snap.connection !== "open" ? webTForLocale("context.offline", undefined, locale)
