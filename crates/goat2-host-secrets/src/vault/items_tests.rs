@@ -111,9 +111,8 @@ fn items_are_sealed_whole_and_each_kind_gives_only_its_own_value() {
 
     let by_name = |name: &str| place.vault.read_secret_value_by_name(name).unwrap();
     assert_eq!(by_name("PLAIN").unwrap().as_str(), CANARY_INITIAL);
-    // Saved before there were rules, so an agent's use asks a person.
-    let rule = place.vault.agent_access("PLAIN").unwrap();
-    assert_eq!(rule, VaultAgentAccessPolicy::AskEveryTime);
+    // Saved before there were rules.
+    assert_eq!(place.vault.agent_access("PLAIN").unwrap(), None);
     assert_eq!(by_name("api").unwrap().as_str(), CANARY_ROTATED);
     assert!(by_name("Shop").is_none() && by_name("Visa").is_none());
     assert!(!place.vault.has_secret_by_name("Shop").unwrap());
@@ -235,8 +234,8 @@ fn edited_files_neither_loosen_nor_move_a_secret() {
         "nothing proves the site"
     );
 
-    // The gate reads the sealed rule too. No rule, one from a newer GOAT and a wrong name all count as "ask".
-    let access = |name: &str| place.vault.agent_access(name).unwrap();
+    // The gate reads the sealed rule too. A rule from a newer GOAT and a wrong name count as "ask".
+    let access = |name: &str| place.vault.agent_access(name).unwrap().unwrap();
     use VaultAgentAccessPolicy::{AskEveryTime, AutoUse};
     let mut auto = api_key("AUTO", "api.example");
     auto.access = Some(AutoUse);
@@ -263,9 +262,13 @@ fn edited_files_neither_loosen_nor_move_a_secret() {
     let alone = ManagedSecretsVaultAdapter::new(&place.vault, "thr_1".into(), true);
     let given = |name: &str| alone.read_secret_value(name).unwrap().is_some();
     assert!(given("AUTO") && !given("ASKED") && !given("NEVER"));
+    let plain = place.vault.create(secret("PLAIN", None)).unwrap();
+    assert!(given("PLAIN"), "it has no rule");
+    place.vault.revoke(&plain.id).unwrap();
     let mut newer = place.vault.read_named("AUTO").unwrap().unwrap();
     newer.access = Some(VaultAgentAccessPolicy::Unknown("later".into()));
-    assert_eq!(newer.rule(), AskEveryTime);
+    assert_eq!(newer.rule(), Some(AskEveryTime));
+    assert!(!goes_without_card(newer.rule().as_ref()));
 
     // One key does not pass for another.
     place.edit_list(|list| {
@@ -649,6 +652,8 @@ fn no_value_leaves_before_its_use_is_written_down() {
         .unwrap();
     let (api, _) = adapter.read_secret_value("API").unwrap().unwrap();
     adapter.record_use(&api, &url).unwrap();
+    let (plain, _) = alone.read_secret_value("RAW").unwrap().unwrap();
+    alone.record_use(&plain, &url).unwrap();
     place.vault.rotate(&raw.id, "new-value".into()).unwrap();
     place.vault.revoke(&raw.id).unwrap();
     let lines: Vec<_> = history()[3..]
@@ -672,6 +677,7 @@ fn no_value_leaves_before_its_use_is_written_down() {
         [
             line("filled", &raw.id, "thr_1", SITE),
             line("filled", &key.id, "thr_1", SITE),
+            line("filled", &raw.id, "thr_1", SITE),
             line("changed", &raw.id, "", ""),
             line("deleted", &raw.id, "", ""),
         ]
@@ -712,6 +718,14 @@ fn no_value_leaves_before_its_use_is_written_down() {
     ] {
         assert_eq!(refused, Err(SecretFetchError::SecretUnavailable));
     }
+    // An item changed to look like a raw value since then does not count as one without a rule.
+    let sealed = sealed_path(place.dir.path(), &key.id);
+    let item = fs::read(&sealed).unwrap();
+    let mut forged = item.clone();
+    forged[..12].copy_from_slice(b"GOATVLT2\0\0\0\x02");
+    fs::write(&sealed, forged).unwrap();
+    assert!(alone.record_use(&api, &url).is_err());
+    fs::write(&sealed, item).unwrap();
     assert_eq!(history().len(), before);
 
     fs::remove_file(&path).unwrap();
@@ -759,7 +773,7 @@ fn a_person_changes_the_rule_of_an_entry_and_its_value_stays() {
     let sealed = vault.read_named("KEY").unwrap().unwrap();
     assert_eq!(
         (sealed.rule(), &*sealed.allowed_hosts),
-        (AutoUse, &["cdn.example".into()][..])
+        (Some(AutoUse), &["cdn.example".into()][..])
     );
     assert_eq!(sealed.domain.as_deref(), Some("api.example"));
     assert_eq!(value().as_str(), CANARY_INITIAL);

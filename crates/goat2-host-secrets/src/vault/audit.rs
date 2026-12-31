@@ -14,7 +14,9 @@ use sha2::{Digest as _, Sha256};
 
 use super::envelope::Format;
 use super::items::VaultItem;
-use super::{ManagedSecretsVault, VaultError, blocking, managed_record, rule_of, validate_id};
+use super::{
+    ManagedSecretsVault, VaultError, blocking, goes_without_card, managed_record, validate_id,
+};
 use crate::authenticator::generate_code;
 
 pub(super) const AUDIT_FILE: &str = "vault-audit.jsonl";
@@ -168,9 +170,9 @@ impl ManagedSecretsVault {
     ) -> Result<(), VaultError> {
         let to = (thread.cloned(), Some(origin.to_owned()));
         self.write_use(id, VaultAuditAction::Filled, to, |item| {
-            let access = rule_of(item.and_then(|item| item.access));
-            if access == VaultAgentAccessPolicy::NeverShare
-                || (without_card && access != VaultAgentAccessPolicy::AutoUse)
+            let access = item.and_then(|item| item.access);
+            if access == Some(VaultAgentAccessPolicy::NeverShare)
+                || (without_card && !goes_without_card(access.as_ref()))
             {
                 return Err(VaultError::Refused);
             }
@@ -226,24 +228,16 @@ impl ManagedSecretsVault {
         let _dir_guard = self.dir_lock.lock().unwrap_or_else(|p| p.into_inner());
         blocking(|| {
             let held = self.core.hold()?;
-            // A raw value is not opened again below.
-            if self.is_locked() {
-                return Err(VaultError::Locked);
-            }
             let mut index = self.read_index()?;
             let entry = index.entries.iter_mut().find(|entry| entry.id == id);
             let entry = entry.ok_or(VaultError::NotFound)?;
             let record = managed_record(entry);
-            let format = self.core.format_of(&record)?;
-            let item = match format.ok_or(VaultError::NotFound)? {
-                Format::Value => None,
-                Format::Item => {
-                    let sealed = self.core.open_record_held(&held, Format::Item, &record)?;
-                    Some(VaultItem::from_sealed(
-                        &sealed.ok_or(VaultError::NotFound)?,
-                    )?)
-                }
-            };
+            // Only a value that opens has no rule. An item whose header was changed does not.
+            let format = self.core.format_of(&record)?.ok_or(VaultError::NotFound)?;
+            let sealed = self.core.open_record_held(&held, format, &record)?;
+            let sealed = sealed.ok_or(VaultError::NotFound)?;
+            let item = (format == Format::Item).then(|| VaultItem::from_sealed(&sealed));
+            let item = item.transpose()?;
             let taken = take(item)?;
             entry.last_used_at = Some(at);
             append(&self.dir, line).map_err(|error| {
