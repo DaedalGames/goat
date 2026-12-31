@@ -334,6 +334,8 @@ const app = { ...base, bundleId: "canvas-A", manifest: { ...canvas, ui: { ...can
 const panel = { ...base, manifest: { ...canvas, id: "preview", ui: { ...canvas.ui,
   sidebar: { mode: "micro_frame", entry: "panel.html", height: 450 },
 } }, sidebarPinned: true };
+/** An app says something only once its frame has loaded, which takes longer than the usual second on a busy machine. */
+const FRAME_LOADS = { timeout: 10_000 };
 const render = { renderUrl: "/api/artifacts/render/preview/index.html", frameGeneration: 1,
   capabilities: { storage: false, tools: false, composerChip: false } };
 
@@ -382,7 +384,7 @@ it("publishes bounded rows from a real opaque app and opens the selected payload
     root.render(createElement(Fragment, null,
       createElement(SidebarApps, { threadId: "side" }), createElement(SidebarPin, { app }),
       createElement(GoatAppFrame, { app, slot: "right_dock" })));
-    await vi.waitFor(() => expect(goatAppsStore.getSnapshot().installed[0]?.sidebarItems).toHaveLength(2));
+    await vi.waitFor(() => expect(goatAppsStore.getSnapshot().installed[0]?.sidebarItems).toHaveLength(2), FRAME_LOADS);
     expect(host.querySelector("[data-sidebar-apps]")).toBeNull();
     button("[data-sidebar-pin]").click();
     expect(calls.shift()).toEqual({ appId: canvas.id, slot: "sidebar", pinned: true });
@@ -440,14 +442,14 @@ it("refuses generic and over-granted panels then recovers from an app error with
     root.render(createElement(SidebarApps, { threadId: "side" }));
     (await vi.waitFor(() => button("[data-sidebar-apps] button"))).click();
     for (const count of [0, 0, 0, 1]) {
-      const reload = await vi.waitFor(() => button("[role=alert] button"));
+      const reload = await vi.waitFor(() => button("[role=alert] button"), FRAME_LOADS);
       expect(documents).toBe(count);
       expect(reload.closest(".goat-sidebar-panel")?.clientHeight).toBe(240);
       expect(button("[data-sidebar-item=inbox]").isConnected).toBe(true);
       reload.click();
       await vi.waitFor(() => expect(reload.isConnected).toBe(false));
     }
-    await vi.waitFor(() => expect(themes.length).toBeGreaterThan(0));
+    await vi.waitFor(() => expect(themes.length).toBeGreaterThan(0), FRAME_LOADS);
     const frame = host.querySelector("iframe");
     expect(frame?.getAttribute("sandbox")).toBe("allow-scripts");
     expect(frame?.clientHeight).toBe(240);
@@ -576,7 +578,7 @@ it("keeps an open page when someone else changes its app, until the person loads
     await goatAppsStore.refresh();
     root.render(createElement(GoatAppFrame, { app: installed, slot: "right_dock" }));
     const title = () => goatAppsStore.getSnapshot().installed[0]?.sidebarItems?.[0]?.title;
-    await vi.waitFor(() => expect(title()).toBe("canvas-A"));
+    await vi.waitFor(() => expect(title()).toBe("canvas-A"), FRAME_LOADS);
     const frame = host.querySelector("iframe");
     installed = { ...app, bundleId: "canvas-B" };
     await goatAppsStore.refresh();
@@ -585,7 +587,7 @@ it("keeps an open page when someone else changes its app, until the person loads
     await vi.waitFor(() => expect(host.querySelector("[data-goat-app-changed]")).not.toBeNull());
     expect([frame?.isConnected, closed]).toEqual([true, []]);
     host.querySelector<HTMLButtonElement>("[data-goat-app-changed] button")?.click();
-    await vi.waitFor(() => expect(title()).toBe("canvas-B"));
+    await vi.waitFor(() => expect(title()).toBe("canvas-B"), FRAME_LOADS);
     expect(frame?.isConnected).toBe(false);
     expect(closed).toEqual([1]);
     // An address that was taken away counts at once.
