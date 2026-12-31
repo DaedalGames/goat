@@ -115,8 +115,8 @@ fn put_together(texts: &[(&str, u64)], way: usize) -> (String, Vec<(usize, usize
 fn searches(whole: &str, from: &[(usize, usize)]) -> Vec<Range<usize>> {
     const HEADERS: [&str; 4] = ["cookie", "set-cookie", "authorization", "proxy-"];
     let in_word = |c: char| c.is_alphanumeric() || "_*.-".contains(c);
-    // What follows "data:" belongs to one address.
-    let goes_on = |c: char| in_word(c) || ":;,".contains(c);
+    // What follows "data:" belongs to one address, and some rules want no quote before a name.
+    let goes_on = |c: char| in_word(c) || ":;,\"'".contains(c);
     let starts = (1..whole.len()).filter_map(|at| {
         if from[at].0 == from[at - 1].0 || from[at].0 == usize::MAX {
             return None;
@@ -342,22 +342,28 @@ pub(super) fn masked_texts(
             }
             reach = 256;
             let mut known = Vec::new();
+            let mut starts = HashSet::new();
             while let Some(span) = spans.pop() {
-                if let Some(end) = names_after_basic(&whole, span.start, &from, &texts)
-                    && left > 0
-                {
-                    // What else is hidden there is found without the word in front.
-                    let rest = span.start..whole.floor_char_boundary(span.start + 65_536);
-                    left = left.saturating_sub(rest.len());
-                    let found = hidden_in(&whole[rest], redactor).into_iter();
-                    let found = found.map(|part| span.start + part.start..span.start + part.end);
-                    let (inside, later): (Vec<_>, Vec<_>) =
-                        found.partition(|part| part.start < end);
-                    spans.extend(later);
-                    known.extend(inside);
+                let end = names_after_basic(&whole, span.start, &from, &texts);
+                let Some(end) = end.filter(|_| left > 0) else {
+                    known.push(span);
+                    continue;
+                };
+                if !starts.insert(span.start) {
                     continue;
                 }
-                known.push(span);
+                // What else is hidden there is found without the word in front, but for a known value that holds it.
+                let near = whole.floor_char_boundary(span.start.saturating_sub(4096));
+                let rest = span.start..whole.floor_char_boundary(span.end + 4096);
+                left = left.saturating_sub(rest.end - near);
+                if redactor.is_some_and(|known| known.contains(&whole[near..rest.end])) {
+                    known.push(span.clone());
+                }
+                let found = hidden_in(&whole[rest], redactor).into_iter();
+                let found = found.map(|part| span.start + part.start..span.start + part.end);
+                let (inside, later): (Vec<_>, Vec<_>) = found.partition(|part| part.start < end);
+                spans.extend(later);
+                known.extend(inside);
             }
             for span in known {
                 let bytes = from[span].iter().filter(|(n, _)| *n != usize::MAX);

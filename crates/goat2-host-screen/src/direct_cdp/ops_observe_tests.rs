@@ -559,7 +559,7 @@ async fn a_read_never_joins_the_pieces_of_a_secret() {
 <pre>git clone https://deploy:<span>hunter2pass</span>@git.example.com/r.git</pre><p>https://app.example/cb#access_token=<b>2YotnFZFEjr1</b></p>
 <div style='white-space:pre-wrap'>GET / HTTP/1.1\nCookie: sid=abc123def</div><p>Send <code>Cookie:\n<span>sid=abc123def</span></code> (<b>Cookie</b>:\nsid=abc123<wbr>def)</p><p>Auth<b>Bearer\nopaque</b><i>TokenValue12345</i></p>
 <p><b>Token</b><i>eyJhbGciOiJSUzI1NiJ9</i>.<i id=jwt></i>.<i>c2lnbmF0dXJlMTIzNDU2</i></p><pre>cd https://example.com\nmake\ntoken=hunter2222\n./run</pre><p>data:<b>sk-ABCDEFGHIJ</b><i>KLMNOP1234</i></p><p>Auth<b>Bearer <i id=one></i><i id=two></i></b></p><p>Key<code>A3-ABCDEF<i>-GHIJKL-MNOPQ-RSTUV-WXYZ2-34567</i></code><a href=/c>Copy</a></p><p>token = <b>0001234567890</b></p><p><b>Bearer</b> opaqueTok<br>\nenValue12345678</p><p><b>Bearer</b> <i>opaque</i> <br><i>TokenValue12345678</i></p><p><b>Bearer</b> opaqueTok <br>enValue12345678</p><p>Bearer <br>opaque <br>TokenValue12345678</p>
-<p>Token<b>g2s1.{key}</b><i>.TokenValue12345678</i></p><p>Basic<br>dXNlcjpw<br>YXNzd29yZA</p><p>Basic<br>zebra<br>fish</p><p>Key A3-ABCDEF<b>-GHIJKL-MNOPQ-RSTUV-WXYZ2-34567</b><a href=/c>Copy</a></p><p>1<b id=dot></b><i>.A1b2A1b2A1b2</i></p><p>Bearer<br>{far}op<br>{far}aq<br>{far}ue<br>TokenValue12345678</p>
+<p>Token<b>g2s1.{key}</b><i>.TokenValue12345678</i></p><p>Basic<br>dXNlcjpw<br>YXNzd29yZA</p><p>Basic<br>zebra<br>fish</p><p><b>\"</b><i>se</i><b>cret=\"Zk9qWx7r</b><i>Zk9qWx7r</i></p><p>Key A3-ABCDEF<b>-GHIJKL-MNOPQ-RSTUV-WXYZ2-34567</b><a href=/c>Copy</a></p><p>1<b id=dot></b><i>.A1b2A1b2A1b2</i></p><p>Bearer<br>{far}op<br>{far}aq<br>{far}ue<br>TokenValue12345678</p>
 <p><i style='display:inline-block;margin-right:9px'>Bearer</i>AbCdEfGh1234AbCd<br>QrStUvWx5678QrSt</p><p><i style='display:inline-block'>Bearer</i><i style='display:inline-block'>opaque</i><i style='display:inline-block'>TokenValue12345678</i></p>
 <p>{lines}<b>Bearer</b><br>\n<span style='display:inline-block'>opaque</span><span style='display:inline-block'>TokenValue12345678</span></p><p>https://h.io/<b>sk-ABCDEFGH</b><i>IJKLMNOP1234</i>/../x</p><p id=nodes></p><p id=count></p><p>Safe <a href=/c>https://example.com</a>. End</p></main><script>dot.textContent = 'password=' + 'A1b2'.repeat(125) + 'A1'; one.textContent = 'A1b2'.repeat(75); two.textContent = 'A1b2'.repeat(175); jwt.textContent = 'eyJ' + 'A1b2'.repeat(600); nodes.append('4111 1111', ' ', '1111 1111'); for (let i = 1; i < 32; i++) count.append(i, ' ')</script>"
     );
@@ -568,7 +568,7 @@ async fn a_read_never_joins_the_pieces_of_a_secret() {
     let read = page.op(request).await;
     let text = read["text"].as_str().unwrap();
     for gone in
-        "zebra|bra|fish|111|opaque|queTok|zq81|hunter2|sk-proj|ABCDE|KLMN|abc123|A1b2|c2ln|TokenV|AbCd|YXNz|QrSt|2Yotn|0123|enVal|IJKL|word word"
+        "zebra|bra|fish|111|opaque|queTok|zq81|hunter2|sk-proj|ABCDE|KLMN|abc123|A1b2|c2ln|TokenV|AbCd|YXNz|Zk9q|QrSt|2Yotn|0123|enVal|IJKL|word word"
             .split('|')
     {
         assert!(!text.contains(gone), "{gone}: {text}");
@@ -585,10 +585,8 @@ async fn a_read_never_joins_the_pieces_of_a_secret() {
     let long = page.op(json!({"op": "read_page", "scope": "#long"})).await;
     let long = long["text"].as_str().unwrap();
     assert!(long.contains("word [REDACTED]") && !long.contains("AbCd"));
-    assert_eq!(
-        (&read["truncated"], &read["part"]),
-        (&json!(false), &json!("main"))
-    );
+    assert_eq!(read["truncated"], false);
+    assert_eq!(read["part"], "main");
     page.port.shutdown().await;
 }
 
@@ -620,11 +618,17 @@ async fn a_read_keeps_what_has_no_words_of_its_own() {
 <div role=tab aria-label=Files></div><a href=/z aria-label=Zoom><input aria-label=Level></a><p style="opacity:0" tabindex=0 aria-label=Ghost></p>
 <form><input name=childNodes aria-label=First><input name=shadowRoot aria-label=Next><input name=parentNode aria-label=Last><p>In a form</p><input type=hidden name=nodeType><input type=hidden name=tagName><input type=hidden name=getAttribute></form>
 <div role=button tabindex=0>Go<input type=hidden name=nextSibling form=f><form id=f></form></div>
-<p>Basic<br>Professional<br>FAQ ●●●</p><input type=password value='BlueRiver stone'><p><b>Basic</b> Blue<br><b>River </b>stone</p>
+<p>Basic<br>Professional<br>FAQ ●●●</p><input type=password value='BlueRiver stone'><p><b>Basic</b> Blue<br><b>River </b>stone</p><input type=password value='My Basic SunFlower!9x'><p><b>My</b> Basic Sun<br><b>Flower</b>!9x</p>
+<p id=rows></p><script>for (let i = 0; i < 40; i++) rows.append('Office ' + i + ': Basic Standard', document.createElement('br'), 'Premium plans. ')</script>
 <p>before <iframe srcdoc="<body style='display:inline'>inside"></iframe> after</p></main>
 <div role=alert>Payment failed</div><dialog open>Sure?</dialog><aside>Aside</aside>"#;
     let Some(page) = page(body).await else { return };
-    let wanted = "GoatHub|Dismiss|Files|Level|First Next Last|In a form|Go|Basic|Professional|FAQ ••••••••|Basic [REDACTED]|[REDACTED][REDACTED]|before|inside|after|Payment failed|Sure?";
+    let row = |i| format!("Office {i}: Basic Standard|Premium plans. ");
+    let rows = (0..40).map(row).collect::<String>();
+    let wanted = format!(
+        "GoatHub|Dismiss|Files|Level|First Next Last|In a form|Go|Basic|Professional|FAQ ••••••••|Basic [REDACTED]|[REDACTED][REDACTED]|My Basic [REDACTED]|[REDACTED]!9x|{}|before|inside|after|Payment failed|Sure?",
+        rows.trim_end()
+    );
     assert_eq!(page.read("text").await.replace('\n', "|"), wanted);
     assert_eq!(named(&page.observe().await, "Go")["role"], "button");
     let form = json!({"op": "read_page", "scope": "form"});

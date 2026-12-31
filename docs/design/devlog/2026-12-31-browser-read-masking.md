@@ -36,7 +36,7 @@ A page can split a secret with a link, a line break or a box. Read as separate r
 - Harmless text beside a secret can be hidden with it.
 - A page with about 64 MB of text or title still ends the browser connection, because opening it and the snapshot for closed shadow roots return the whole page.
 - A private key without its END line whose lines are separate boxes is not recognised, nor is the body of one whose BEGIN line is itself broken.
-- Credentials after the word Basic that a page breaks into pieces that all look like names (amlk, Yjpx, Umxv) are shown, so that rows of plan names stay readable. Behind Authorization: they are hidden. A row after the word Bearer is hidden, whatever its words are.
+- Credentials after the word Basic that a page breaks into pieces that all look like names (amlk, Yjpx, Umxv) are shown, so that rows of plan names stay readable. Behind Authorization: they are hidden. A row after the word Bearer is hidden, whatever its words are, and so is a row after Basic when one of its first items is no plain name (10GB, Go, JavaScript).
 - A known password with several spaces is not recognised when some of its line breaks stand for a space and others for none.
 - A paragraph of about 4,000 letters that each have an element of their own is hidden and reported as cut.
 - An editable form with a field named like a DOM property can make a page refuse every read.
