@@ -604,8 +604,7 @@ export function createOopifRouter(timeouts: { readonly frameMs?: number; readonl
       if (left > 0) stitching.set(tabId, left);
       else stitching.delete(tabId);
       // Also a frame that went to a sign-in or payment page after an observe listed it.
-      const lease = left > 0 ? undefined : leaseByTab.get(tabId)?.lease;
-      for (const target of lease?.targets() ?? []) if (isPrivateFrame(target.url)) lease?.dropSession(target.sessionId);
+      for (const target of leaseByTab.get(tabId)?.lease.targets() ?? []) if (left <= 0 && isPrivateFrame(target.url)) detachSession(tabId, target.sessionId);
     }
   };
 

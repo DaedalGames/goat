@@ -216,9 +216,11 @@ export async function runCardFill(
     if (claimOrigin && !(await claimOrigin(chosen[0]?.origin ?? ""))) return "redaction_refused";
     const { left, slices } = sliceCard(card, chosen);
     const typed = new Set<string>();
-    const page = left && (await fillPage({ ...left, seen: true, rest: true }));
-    if (left && (page === null || typeof page === "string")) return page;
-    for (const name of page?.filledFields ?? []) typed.add(name);
+    if (left) {
+      const answer = await fillPage({ ...left, seen: true, rest: true });
+      if (answer === null || typeof answer === "string") return answer;
+      for (const name of answer.filledFields) typed.add(name);
+    }
     for (const { target, args } of slices) {
       const answer = await runFill({ tabId: input.tabId, backendNodeId: undefined, frameId: target.frameId, args }, target);
       if (answer === "unknown_after_effect") return answer;
