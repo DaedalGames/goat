@@ -77,4 +77,13 @@ For the activity and the codes, on `0ee57ff3a7`:
 On `db9e3f88c2`, with goat2 `24641117d7` merged in, the ratchets, the other gates above, the web build with the entry bundle and the
 1,217 tests of `src/settings` pass. NOT RUN there: the full web suite.
 
+For the generator, on `cf20893539`, stacked on `db9e3f88c2`:
+
+- The 1,292 unit tests of `src/settings` and `src/i18n`, the browser tests of `src/settings/secrets`, `typecheck`, the web build with the entry
+  bundle, `check-discipline`, `check:ratchets`, `lint:oxlint`, `check:i18n`, `check:parity`, `check:frontend` and the React Compiler check pass.
+- The full web run is from `9660d9a83d`: 12,347 passed, 3 skipped, 2 failed, the two named above. Later commits changed only the
+  announcement of a repeated copy, one Russian label, two unused imports, the test of the generator and this file.
+- The tests fail when the clearing, the button that keeps the focus, the check for a late copy or the repeated announcement is taken out.
+- An independent review of `9660d9a83d` passed. NOT RUN: the clipboard and the focus in a real browser window.
+
 NOT RUN: the packaged app, a live host, a screen reader.
