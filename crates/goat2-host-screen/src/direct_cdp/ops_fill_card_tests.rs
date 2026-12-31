@@ -93,16 +93,16 @@ const GATEWAY: &str = r##"<script>document.write(location.pathname === "/number"
 for (const el of document.querySelectorAll("input")) track(el);</script>"##;
 const GATEWAY_HOST: &str = "pay.gateway.localhost";
 
-fn checkout(host: &str) -> String {
-    let frame = |path: &str| {
+/// A checkout with a field of its own and the gateway's frames at these paths.
+fn checkout(paths: &[&str]) -> String {
+    let frame = |path: &&str| {
         format!(
-            r##"<iframe src="https://{host}/{path}" style="width:400px;height:90px"></iframe>"##
+            r##"<iframe src="https://{GATEWAY_HOST}/{path}" style="width:400px;height:90px"></iframe>"##
         )
     };
+    let frames: String = paths.iter().map(frame).collect();
     format!(
-        r##"<input aria-label="Member email"><input id="holder" autocomplete="cc-name"><script>track(holder)</script>{}{}"##,
-        frame("number"),
-        frame("rest")
+        r##"<input aria-label="Member email"><input id="holder" autocomplete="cc-name"><script>track(holder)</script>{frames}"##
     )
 }
 
@@ -118,7 +118,10 @@ async fn a_gateway_frame_gets_only_the_parts_it_shows_and_only_on_the_cards_own_
     let tab = secure_site(
         &port,
         &log,
-        &[(shop, &checkout(GATEWAY_HOST)), (GATEWAY_HOST, GATEWAY)],
+        &[
+            (shop, &checkout(&["number", "rest"])),
+            (GATEWAY_HOST, GATEWAY),
+        ],
     )
     .await;
     let (_, seen) = ok_parts(send(&port, json!({"op": "observe", "tabRef": tab})).await);
@@ -138,6 +141,21 @@ async fn a_gateway_frame_gets_only_the_parts_it_shows_and_only_on_the_cards_own_
     );
     assert_fenced(&port, &tab).await;
 
+    // Without the number's own frame the number goes nowhere, least of all into the field nobody can see.
+    let tab = secure_site(
+        &port,
+        &log,
+        &[(shop, &checkout(&["rest"])), (GATEWAY_HOST, GATEWAY)],
+    )
+    .await;
+    let rest = json!(["partial", ["expMonth", "expYear", "cvc", "name"]]);
+    assert_eq!(filled(&port, card(&tab)).await, rest);
+    let got = typed_until(&log, 7).await;
+    assert!(
+        got[4..].iter().all(|field| !field.contains(NUMBER)),
+        "{got:?}"
+    );
+
     // The same gateway inside a frame of another host: the page around it is not the card's.
     let middle = "ads.shop.localhost";
     let around = format!(
@@ -148,12 +166,12 @@ async fn a_gateway_frame_gets_only_the_parts_it_shows_and_only_on_the_cards_own_
         &log,
         &[
             (shop, &around),
-            (middle, &checkout(GATEWAY_HOST)),
+            (middle, &checkout(&["number", "rest"])),
             (GATEWAY_HOST, GATEWAY),
         ],
     )
     .await;
     assert_refused(&port, card(&tab), "top_origin_mismatch").await;
-    assert_eq!(typed_until(&log, 4).await.len(), 4);
+    assert_eq!(typed_until(&log, 7).await.len(), 7);
     port.shutdown().await;
 }
