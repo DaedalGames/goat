@@ -55,6 +55,8 @@ Base `c848569e7cc9d16137daf725c993d64546892985`, observed on 2026-12-31.
 
 - Desktop typecheck and the touched suites pass. Fifty-two single guards were removed one at a time from the broker, its IPC and the
   field rules, and the suite failed each time.
+- The channel names of the feature live in `loginOfferIpc.ts` and not in `IPC_CHANNELS`, which loads at startup. The boot chunk is
+  199,839 bytes of 200,000. The first version was 19 bytes over, and the batch run found it.
 - NOT RUN: a real sign-in. It needs the capture and the host command.
 - NOT RUN: a real Touch ID prompt. The tests use a stand-in.
 
