@@ -355,7 +355,10 @@ test.describe("keeping work", () => {
     const refused: number[] = [];
     for (const page of pages) page.on("response", (answer) => { if (/storage\/(set|delete)$/.test(answer.url()) && !answer.ok()) refused.push(answer.status()); });
     const novel = await openTab(pages[0], NOVEL);
-    const boards = [await openTab(pages[1], CANVAS), await openTab(pages[2], CANVAS)] as const;
+    // One after the other: two windows that store the demo at once leave three conflict copies of the same design (goat-canvas).
+    const firstBoard = await openTab(pages[1], CANVAS);
+    await canvasSaved(firstBoard);
+    const boards = [firstBoard, await openTab(pages[2], CANVAS)] as const;
     await startWriting(novel);
     await writer(novel).fill("");
     await novelSaved(novel);
@@ -363,6 +366,7 @@ test.describe("keeping work", () => {
       await canvasSaved(frame);
       await frame.locator("[data-layer-id]", { hasText: text }).last().click();
     }
+    expect(await storedKeys(boards[0], "conflict/")).toEqual([]);
     const read = async () => Math.max(0, ...((await stored(novel, "goat-novel/book/demo"))?.value.match(/나+/g) ?? []).map((run) => run.length));
     const typed: number[] = [];
     const late = { novel: 0, canvas: 0 };
