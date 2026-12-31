@@ -588,18 +588,16 @@ async fn a_browser_that_the_host_cannot_place_cannot_pick_a_saved_item() {
 }
 
 #[tokio::test]
-async fn a_person_uses_the_vault_commands_and_a_held_secret_works_once() {
-    use goat2_host::secrets::{LoginDelivery, SecretRef};
-    const HELD: &str = "canary-held-in-memory-5521";
+async fn only_a_person_uses_the_vault_commands() {
     let asked = asked_for(Some("https://shop.example")).await;
     let id = asked.save_item().await;
     let host = &asked.mesh.b.host;
-    let frame = |kind: &str, key: &str, value: &str| {
-        let frame = json!({"type": kind, "reqId": "r", "clientRequestId": key, "id": id, "field": "value",
-            "threadId": asked.thread, "value": value, "patch": {"agentAccess": "auto_use"}});
+    let frame = |kind: &str| {
+        let frame = json!({"type": kind, "reqId": "r", "clientRequestId": "c", "id": id, "field": "value",
+            "threadId": asked.thread, "value": SECRET_CANARY, "patch": {"agentAccess": "auto_use"}});
         serde_json::from_value::<ClientFrame>(frame).unwrap()
     };
-    let ask = |sender, kind: &str| host.vault_command(sender, frame(kind, "c", HELD));
+    let ask = |sender, kind: &str| host.vault_command(sender, frame(kind));
     for sender in [SealedSender::WebSession, SealedSender::Browser] {
         for kind in [
             "update_secret_metadata",
@@ -627,7 +625,7 @@ async fn a_person_uses_the_vault_commands_and_a_held_secret_works_once() {
         (SealedSender::LocalWindow, "confirmation_required"),
     ] {
         for kind in ["reveal_secret_field", "unlock_vault"] {
-            let refused = host.sealed_secret_command(sender.clone(), frame(kind, "c", HELD));
+            let refused = host.sealed_secret_command(sender.clone(), frame(kind));
             assert_eq!(refused.await.unwrap_err().reason, reason, "{kind}");
         }
     }
@@ -635,38 +633,6 @@ async fn a_person_uses_the_vault_commands_and_a_held_secret_works_once() {
     let locked = ask(SealedSender::LocalWindow, "lock_vault").await;
     assert_eq!(locked.unwrap_err().reason, "not_available");
 
-    // A retry finds the same value. Another value under the same id is refused.
-    let hold = |key: &'static str, value| {
-        host.vault_command(
-            SealedSender::LocalWindow,
-            frame("hold_composer_secret", key, value),
-        )
-    };
-    let held = json!(hold("m1", HELD).await.unwrap().vault.unwrap());
-    assert_eq!(json!(hold("m1", HELD).await.unwrap().vault.unwrap()), held);
-    assert_eq!(
-        hold("m1", "other").await.unwrap_err().reason,
-        "already_answered"
-    );
-    for key in ["m2", "m3", "m4"] {
-        hold(key, HELD).await.unwrap();
-    }
-    assert_eq!(hold("m5", HELD).await.unwrap_err().reason, "store_failed");
-    let held = SecretRef::new(held["heldId"].as_str().unwrap());
-    let requests = host.secret_requests().unwrap();
-    let fill = || {
-        requests.use_device_secret(&held, &asked.thread, |value| async move {
-            assert_eq!(value.expose(), HELD);
-            Ok::<_, ()>(LoginDelivery::Complete)
-        })
-    };
-    assert!(fill().await.is_ok());
-    assert!(fill().await.is_err(), "it works once");
-    let dir = asked.mesh.b._dir.path();
-    assert_eq!(
-        files_containing(dir, HELD),
-        Vec::<std::path::PathBuf>::new()
-    );
     asked.mesh.close().await;
 }
 

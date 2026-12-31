@@ -3,11 +3,10 @@
 use std::path::PathBuf;
 
 use goat2_contracts::{
-    AgentSurfaceErrorCode as Code, ClientFrame, CommandError, CommandValue, HostSecret, ThreadId,
-    VaultReply,
+    AgentSurfaceErrorCode as Code, ClientFrame, CommandError, CommandValue, HostSecret, VaultReply,
 };
 
-use crate::requests::{Clock, SecretRequests};
+use crate::requests::Clock;
 use crate::vault::{CreateManagedSecretInput, ManagedSecretsVault, VaultError};
 
 type Reply = Result<CommandValue, CommandError>;
@@ -80,7 +79,7 @@ fn vault(reply: VaultReply) -> CommandValue {
     }
 }
 
-/// Every Vault command except hold_composer_secret, whose value never reaches the Vault.
+/// Answers one Vault command.
 pub async fn vault_command(place: VaultPlace, frame: ClientFrame) -> Reply {
     if frame.client_request_id().is_none_or(str::is_empty) {
         let why = "clientRequestId is empty";
@@ -145,19 +144,4 @@ pub async fn vault_command(place: VaultPlace, frame: ClientFrame) -> Reply {
         Ok(value)
     };
     run_vault_op(place, answer).await
-}
-
-/// Keeps a secret out of the message it was typed into.
-pub async fn hold_composer_secret(
-    requests: &SecretRequests,
-    thread_id: &ThreadId,
-    client_request_id: &str,
-    value: &goat2_contracts::SecretPlaintext,
-) -> Result<CommandValue, goat2_contracts::SecretRequestFailureReason> {
-    let held = requests.hold_composer_secret(thread_id, client_request_id, value);
-    let (held_id, until) = held.await.map_err(|error| error.reason)?;
-    Ok(vault(VaultReply::Held {
-        held_id: held_id.as_str().to_owned(),
-        expires_at: goat2_engine_api::rfc3339_ms(until),
-    }))
 }

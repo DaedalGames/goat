@@ -1,6 +1,6 @@
 //! The ways of the commands about secrets and the Vault through this host.
 
-use goat2_host_mesh::secret_intake::command::{require_request_key, secret_request_command_error};
+use goat2_host_mesh::secret_intake::command::require_request_key;
 use goat2_host_secrets::vault_commands;
 
 use super::*;
@@ -115,25 +115,13 @@ pub(super) async fn vault_command(
         ));
     }
     match frame {
-        Command::HoldComposerSecret {
-            client_request_id,
-            thread_id,
-            value,
-            ..
-        } => {
-            let requests = secrets::ready_for_answer(host, &thread_id)?;
-            vault_commands::hold_composer_secret(&requests, &thread_id, &client_request_id, &value)
-                .await
-                .map_err(|reason| secret_request_command_error(reason.into()))
-        }
         Command::RevealSecretField { .. }
         | Command::UnlockVault {
             passphrase: None, ..
         } => Err(vault_commands::confirmation_required()),
-        Command::ScrubThreadSecret { .. } => Err(command_error(
-            Reason::NotAvailable,
-            "this host cannot take a secret out of a thread yet",
-        )),
+        Command::HoldComposerSecret { .. } | Command::ScrubThreadSecret { .. } => Err(
+            command_error(Reason::NotAvailable, "this host cannot do this yet"),
+        ),
         frame => vault_commands::vault_command(secrets::vault_place(host)?, frame).await,
     }
 }
