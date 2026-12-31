@@ -67,6 +67,8 @@ site, the kind and the owner's rule together with the value.
 - User names are compared without regard to case for ASCII letters only.
 - A secret of a message is gone after a restart of the host. The same request sent again after its use keeps the value once more,
   under another ref.
+- A desktop app fill does not check that the field hides its text. A secret of a message, like a plain answer, that is filled into an
+  ordinary text field can then be read in that window.
 - Removing a phone does not take back a secret it sent for a message. That ends after its use or 15 minutes.
 - When an agent tool saves the first secret of a Vault with a passphrase, open windows learn that it can be locked with the next
   change of host status.

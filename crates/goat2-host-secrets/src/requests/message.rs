@@ -67,6 +67,8 @@ impl SecretRequests {
         let request_key = self.request_key(thread_id, &request_id);
         let scope = message_scope(thread_id);
 
+        // After the computer slept, values can still be there past their time. They must not take the places.
+        self.sweep();
         let _guard = self.lock();
         let earlier = self.answers_to(&request_key);
         if earlier.unread {
@@ -75,8 +77,7 @@ impl SecretRequests {
         let earlier = earlier.found.first();
         if let Some(earlier) = earlier {
             let stored = self.stored(&earlier.name).map_err(|_| HoldError::Store)?;
-            // After the computer slept, a value can still be there past its time.
-            if let Some(stored) = stored.filter(|stored| (self.now)() <= stored.ends_at()) {
+            if let Some(stored) = stored {
                 if stored.value != value || stored.origin != origin {
                     return Err(HoldError::Conflict);
                 }

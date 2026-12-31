@@ -916,6 +916,10 @@ async fn a_locked_vault_gives_nothing_until_the_right_passphrase() {
     let soon = open().unlock(phrase("correct horse"));
     let got = (soon, open().is_locked());
     assert_eq!(got, (Err(VaultError::TryLater), true));
+    let last = open();
+    fs::write(dir.path().join("vault-state.json"), "{").unwrap();
+    let status = last.core.lock_status().map(|status| status.locked);
+    assert_eq!(status, Some(true), "also when nobody can read its state");
 
     let place = Place::new();
     place.vault.create(secret("KEY", None)).unwrap();
