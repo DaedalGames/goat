@@ -573,9 +573,11 @@ describe("nativePort: heartbeat, sleep-wake grace, LRU dedupe, budget margin, an
     const p4 = ports[ports.length - 1];
     expect(p4).toBeDefined();
     if (!p4) return;
-    await performMockHandshake(p4, clock, authenticatedPromise);
+    await answerMockHandshake(p4, clock);
     // The interrupted handshake had time to finish by now, and it did not count.
-    expect([mgr.isAuthenticated(), authentications]).toEqual([true, 1]);
+    expect(authentications).toBe(0);
+    await authenticatedPromise;
+    expect(mgr.isAuthenticated()).toBe(true);
 
     const beforeCdpSent = p4.sent.length;
     p4.emitMessage({
