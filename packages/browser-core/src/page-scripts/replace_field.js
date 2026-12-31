@@ -89,8 +89,9 @@
   }
 
   if (args.phase === "looks") {
-    if (globalThis[PIN_KEY] && globalThis[PIN_KEY].letGo) globalThis[PIN_KEY].letGo();
+    var last = globalThis[PIN_KEY];
     delete globalThis[PIN_KEY];
+    if (last && last.letGo) last.letGo();
     var target = node || lookupId(args.backendNodeId);
     if (target && target.nodeType === 3) target = target.parentElement;
     if (!isLive(target)) return "field_mismatch";
@@ -129,7 +130,12 @@
         event.preventDefault();
         event.stopImmediatePropagation();
       };
-      pin.letGo = function() { windows.forEach(function(at) { at.removeEventListener("beforeinput", guard, true); }); };
+      pin.letGo = function() {
+        windows.forEach(function(at) {
+          // A frame that went to another site refuses this, and its listener went with its old document.
+          try { at.removeEventListener("beforeinput", guard, true); } catch (_) {}
+        });
+      };
       windows.forEach(function(at) { at.addEventListener("beforeinput", guard, true); });
       setTimeout(pin.letGo, 5000);
       return "ok";
@@ -143,8 +149,8 @@
     while (isLive(el) && textOf(el) === pin.before && pin.before !== wanted && performance.now() < until) await wait(10);
     // A framework may put the old text back a moment later.
     await wait(50);
-    if (pin.letGo) pin.letGo();
     if (globalThis[PIN_KEY] === pin) delete globalThis[PIN_KEY];
+    if (pin.letGo) pin.letGo();
     if (!isLive(el)) return "gone";
     var now = textOf(el);
     if (now === wanted) return "ok";

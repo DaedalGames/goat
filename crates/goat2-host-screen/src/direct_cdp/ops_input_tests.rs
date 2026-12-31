@@ -859,7 +859,7 @@ two</textarea><input id="mail" type="email" value="a@b.c"><label id="tag">Name <
 <input id="secret" type="password" value="old"><input id="turns" value="old" onfocus="this.type = 'password'">
 <input id="slips" value="old"><div id="nest" contenteditable>old <b contenteditable="false">x <i contenteditable>y</i></b></div><input id="moves" value="old" onfocus="plain.focus()"><input id="asks" value="old" onclick="confirm('Sure?')">
 <iframe srcdoc="<input id='inner' value='old' oninput='parent.out.textContent += ` inner=` + this.value'><script>addEventListener('beforeinput', () => inner.setSelectionRange(3, 3), true)</script>"></iframe>
-<div id="slides" contenteditable>old</div><input id="louds" value="old" oninput="this.value = 'OLD' + this.value.toUpperCase()">
+<div id="slides" contenteditable>old</div><iframe id="ad"></iframe><input id="ads" value="old" oninput="ad.src = 'data:text/html,ad'"><input id="louds" value="old" oninput="this.value = 'OLD' + this.value.toUpperCase()">
 <script>
 // discipline-allow: test-fixed-sleep the page reverts within the 50 ms that the read-back waits
 const soon = (run) => setTimeout(run, 10);
@@ -874,6 +874,7 @@ async fn replace_writes_the_whole_field_or_says_that_it_did_not() {
     let (_server, tab) = open_page(&port, FIELDS).await;
     let mut wrong = Vec::new();
     for (id, text, expected) in [
+        ("#ads", "new", "ok"),
         ("#plain", "new", "ok"),
         ("#plain", "", "ok"),
         ("#area", "1\r\n2", "ok"),
