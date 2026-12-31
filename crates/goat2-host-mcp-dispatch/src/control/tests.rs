@@ -1029,25 +1029,19 @@ async fn bot_write_runs_directly_in_full_access_and_asks_per_call_outside_it() {
 async fn full_access_runs_every_gate_directly_except_a_decommission() {
     let (host, codex, dir) = make_host(sample_probe(None, vec![])).await;
     let cwd = dir.path().display().to_string();
-    let secret = goat2_host_ports::mcp::secret_fetch::secret_fetch_gate_target(
-        &serde_json::from_value(json!({
-            "secret": "SHOP_KEY", "url": "https://api.example.invalid/", "headers": {},
-            "clientRequestId": "fetch",
-        }))
-        .unwrap(),
-    )
-    .unwrap();
+    let fetch = json!({"secret": "KEY", "url": "https://a.invalid/", "headers": {}, "clientRequestId": "f"});
+    let fetch = serde_json::from_value(fetch).unwrap();
+    let secret = goat2_host_ports::mcp::secret_fetch::secret_fetch_gate_target(&fetch).unwrap();
     let share = goat2_host_ports::mcp::provider_lifecycle::aside_thread_mcp_gate_target("aside");
     let digest = format!("{}|what the card shows", "a".repeat(64));
     let pen = digest.as_str();
-    let trust = format!("{}:device-1", "b".repeat(26));
     let lifted = [
         ("bot.create", "digest"),
         ("bot.update", "bot_member:digest"),
         ("bot.update", "goat:digest"),
         ("provider.login", "aside:node-b:codex-2"),
         ("storage.clean", pen),
-        ("machine.trust", trust.as_str()),
+        ("machine.trust", "bbbbbbbbbbbbbbbbbbbbbbbbbb:device-1"),
         ("machine.forget", "machine-a"),
         ("secret.fetch", secret.as_str()),
         ("provider.update", share.as_str()),

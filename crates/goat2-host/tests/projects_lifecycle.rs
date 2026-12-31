@@ -521,15 +521,7 @@ async fn corrupt_projects_json_is_handled_gracefully_without_overwriting() {
     assert_eq!(
         val(host
             .mcp()
-            .project_list(
-                &owner,
-                ProjectListInput {
-                    host: None,
-                    cursor: None,
-                    limit: None
-                }
-                .into()
-            )
+            .project_list(&owner, serde_json::from_value(json!({})).unwrap())
             .await)["error"]["reason"],
         "projects_unavailable"
     );
@@ -538,10 +530,7 @@ async fn corrupt_projects_json_is_handled_gracefully_without_overwriting() {
             .mcp()
             .project_read(
                 &owner,
-                ProjectReadInput {
-                    project_id: ProjectId::new("p1"),
-                    host: None
-                }
+                serde_json::from_value(json!({"projectId": "p1"})).unwrap()
             )
             .await)["error"]["reason"],
         "projects_unavailable"

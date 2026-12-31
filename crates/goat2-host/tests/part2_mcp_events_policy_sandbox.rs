@@ -1161,10 +1161,7 @@ async fn workflow_run_asks_a_person_for_each_path_outside_the_workspace() {
     assert_eq!(first["status"], "needs_human", "{first}");
     let request = requests().pop().unwrap();
     let shown = request.context.clone().unwrap();
-    assert!(
-        shown.contains(&format!("read {folder:?} and everything in it")),
-        "{shown}"
-    );
+    assert!(shown.contains(&format!("read {folder:?} and everything in it")));
     assert!(!format!("{:?}", request.item).contains("AcceptForSession"));
 
     // The launcher is found next to the host binary in the app and through PATH here.

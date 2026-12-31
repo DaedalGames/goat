@@ -823,31 +823,12 @@ async fn project_clone_auth_containment_and_project_delete_force_and_key_release
     .await;
     let bot_client = env.client(&bot_tid).await;
 
-    let worker_clone = worker_client
-        .call(
-            "project.clone",
-            json!({
-                "repository": "acme/widgets",
-                "clientRequestId": "auth-check-key"
-            }),
-        )
-        .await;
-    assert_eq!(worker_clone["status"], "error", "{worker_clone}");
-    assert_eq!(worker_clone["error"]["reason"], "not_allowed");
-
-    // Retrying with the SAME clientRequestId and different args from the worker still hits
-    // `not_allowed` (NOT `idempotency_mismatch`), proving the key was never reserved/burned!
-    let worker_clone_retry = worker_client
-        .call(
-            "project.clone",
-            json!({
-                "repository": "acme/other",
-                "clientRequestId": "auth-check-key"
-            }),
-        )
-        .await;
-    assert_eq!(worker_clone_retry["status"], "error");
-    assert_eq!(worker_clone_retry["error"]["reason"], "not_allowed");
+    // A second call with other arguments gets the same refusal, so the key was never reserved.
+    for repository in ["acme/widgets", "acme/other"] {
+        let args = json!({"repository": repository, "clientRequestId": "auth-check-key"});
+        let refused = worker_client.call("project.clone", args).await;
+        assert_eq!(refused["error"]["reason"], "not_allowed", "{refused}");
+    }
 
     let bot_no_full = bot_restricted_client
         .call(
