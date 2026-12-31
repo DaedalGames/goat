@@ -138,8 +138,8 @@ impl GoatAppServers {
                     return Err(RemoteError::Protocol(why.into()));
                 }
                 status => {
-                    // Many servers say 400 about a session they have forgotten. The next call opens another one.
-                    if status == 400 {
+                    // Many servers say this about a session they have forgotten. The next call opens another one.
+                    if matches!(status, 400 | 410) {
                         forget().await;
                     }
                     return Err(RemoteError::Protocol(format!("HTTP {status}")));

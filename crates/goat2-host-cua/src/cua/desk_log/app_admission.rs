@@ -23,6 +23,8 @@ use crate::store::ThreadStore;
 
 const MAX_LINEAGE_THREADS: usize = 32;
 const MAX_SENDING_RUNS: usize = 512;
+/// A bot that only ever wakes itself has a long way back to who spoke to it last, once after a restart.
+const MAX_OWNER_RUNS: usize = 4096;
 const RETRY_PREFIX: &str = "retry:";
 /// The host goes on with a run it stopped to change its account: `account-move:<run>`.
 const ACCOUNT_MOVE_PREFIX: &str = "account-move:";
@@ -37,25 +39,49 @@ pub(super) fn is_late_input(input: &goat2_contracts::InputAccepted) -> bool {
 }
 const MAX_CLEAN_RUNS: usize = 8192;
 
+/// Keys of the wakes that an earlier run of the same thread arranged.
+const OWN_WAKES: [&str; 4] = [
+    "background-wait:",
+    "bot-wait:",
+    "continuation:",
+    "pr-watch:",
+];
+
+pub(super) fn is_own_wake(input: &goat2_contracts::InputAccepted) -> bool {
+    let key = &input.client_request_id;
+    input.from == InputSource::System && OWN_WAKES.iter().any(|prefix| key.starts_with(prefix))
+}
+
+/// What the walk is for.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Asks {
+    /// The per-app card of computer use. A wake is the host's own, and a run without an input is refused.
+    Card,
+    /// What only the owner's threads may do, in any mode. The thread of an outside client stays outside, and
+    /// a run that nobody sent anything into, such as a wake or a goal that a person resumes, goes on with the
+    /// run before it.
+    Owner,
+}
+
 /// Finished runs that no outsider is behind, from walks that passed. A finished run takes no more
 /// input, so the next walk stops there instead of reading a long chain of reports again.
 #[derive(Default)]
-pub struct CleanRuns(Mutex<HashSet<(ThreadId, RunId)>>);
+pub struct CleanRuns(Mutex<HashSet<(Asks, ThreadRun)>>);
 
 impl CleanRuns {
-    fn has(&self, run: &(ThreadId, RunId)) -> bool {
+    fn has(&self, asks: Asks, run: &ThreadRun) -> bool {
         self.0
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .contains(run)
+            .contains(&(asks, run.clone()))
     }
 
-    fn add(&self, runs: Vec<(ThreadId, RunId)>) {
+    fn add(&self, asks: Asks, runs: Vec<ThreadRun>) {
         let mut known = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if known.len() + runs.len() > MAX_CLEAN_RUNS {
             known.clear();
         }
-        known.extend(runs);
+        known.extend(runs.into_iter().map(|run| (asks, run)));
     }
 }
 
@@ -176,13 +202,17 @@ pub fn is_full_access_app_thread<H: CuaProvenanceHost>(host: &H, thread: &Thread
 
 /// No outsider's thread is in the lineage of `thread`, whatever its mode: a lower thread's message or
 /// report is data in a full-access run.
-fn is_inside_thread<H: CuaProvenanceHost>(host: &H, thread: &ThreadId) -> bool {
+fn is_inside_thread<H: CuaProvenanceHost>(host: &H, thread: &ThreadId, asks: Asks) -> bool {
     whole_lineage(
         host,
         thread,
         &mut Vec::new(),
         &mut HashSet::new(),
-        &|id, card| !is_outside_card(host, id, card) && has_known_origin(host, id, card),
+        &|id, card| {
+            !is_outside_card(host, id, card)
+                && has_known_origin(host, id, card)
+                && (asks == Asks::Card || card.origin_client.is_none())
+        },
     )
 }
 
@@ -219,16 +249,17 @@ fn continued_run(key: &str) -> Option<RunId> {
     Some(RunId::new(run))
 }
 
-/// Refused when the log does not show `run` starting with an input, or not every input it holds.
+/// Refused when the log does not show `run` starting with an input ([Asks]), or not every input it holds.
 /// `Err(true)`: these events are a view, and the whole log may still tell.
 fn run_senders<'a>(
     events: impl IntoIterator<Item = &'a LogEvent>,
     run: &RunId,
+    asks: Asks,
     whole: bool,
 ) -> Result<RunSenders, bool> {
     let mut known_runs = HashSet::new();
     let mut accepted = Vec::new();
-    let mut started = false;
+    let (mut started, mut before, mut last) = (None, None, None);
     let mut in_run: HashSet<InputId> = HashSet::new();
     for event in events {
         match event {
@@ -236,9 +267,11 @@ fn run_senders<'a>(
             LogEvent::RunStarted(s) => {
                 known_runs.insert(&s.run_id);
                 if s.run_id == *run {
-                    started = !s.input_ids.is_empty();
+                    started = Some(!s.input_ids.is_empty());
+                    before = last;
                     in_run.extend(s.input_ids.iter().cloned());
                 }
+                last = Some(&s.run_id);
             }
             LogEvent::InputSteering(s) if s.run_id == *run => {
                 in_run.insert(s.input_id.clone());
@@ -256,7 +289,7 @@ fn run_senders<'a>(
             _ => {}
         }
     }
-    if !started {
+    if !started.ok_or(false)? && asks == Asks::Card {
         return Err(false);
     }
     let by_id: HashMap<&str, &goat2_contracts::InputAccepted> = accepted
@@ -264,6 +297,7 @@ fn run_senders<'a>(
         .map(|input| (input.input_id.as_str(), input))
         .collect();
     let mut senders = RunSenders::default();
+    let mut goes_on = asks == Asks::Owner;
     for id in &in_run {
         let mut input = *by_id.get(id.as_str()).ok_or(false)?;
         let mut repeats = 0;
@@ -284,6 +318,7 @@ fn run_senders<'a>(
                 return Err(false);
             }
         }
+        goes_on &= is_own_wake(input);
         if let Some(sender) = &input.sender_thread_id {
             senders.agents.push(DispatchedInputRef {
                 input_id: input.input_id.clone(),
@@ -304,6 +339,11 @@ fn run_senders<'a>(
             }
             _ => senders.from_channel = true,
         }
+    }
+    if goes_on {
+        // A view may have dropped the run before.
+        let before = before.filter(|_| whole).ok_or(!whole)?;
+        senders.continued.push(before.clone());
     }
     Ok(senders)
 }
@@ -483,9 +523,7 @@ pub async fn is_full_access_app_run_with_views<H: CuaProvenanceHost>(
         || is_full_access_cua_run_with_views(host, views, thread, run).await
 }
 
-/// The same without a person behind the run: no outsider may be behind it, through any number of
-/// sends, launches and reports on this machine. The walk only looks for an outsider, so a run it met
-/// already (a child reporting into the run that launched it) adds nothing.
+/// The same without a person behind the run: no outsider may be behind it.
 async fn admits_unattended_run<H: CuaProvenanceHost>(
     host: &H,
     views: Option<&Arc<LogViews<DeskEvents>>>,
@@ -493,9 +531,35 @@ async fn admits_unattended_run<H: CuaProvenanceHost>(
     run: &RunId,
     app: Option<&str>,
 ) -> bool {
-    if !is_full_access_app_thread(host, thread) {
-        return false;
-    }
+    is_full_access_app_thread(host, thread)
+        && no_outsider_behind(host, views, thread, run, app, Asks::Card).await
+        // The mode again, after the logs were read: a downgrade meanwhile brings the card back.
+        && is_full_access_app_thread(host, thread)
+}
+
+/// Whether `run` of `thread` is the owner's: nobody from outside stands behind it, whatever the modes
+/// of the threads are. A run the log does not show, or not completely, is not.
+pub async fn is_inside_run_with_views<H: CuaProvenanceHost>(
+    host: &H,
+    views: Option<&Arc<LogViews<DeskEvents>>>,
+    thread: &ThreadId,
+    run: &RunId,
+) -> bool {
+    is_inside_thread(host, thread, Asks::Owner)
+        && no_outsider_behind(host, views, thread, run, None, Asks::Owner).await
+}
+
+/// Follows `run` back through any number of sends, launches and reports on this machine. The caller has
+/// judged the lineage of `thread`. The walk only looks for an outsider, so a run it met already (a child
+/// reporting into the run that launched it) adds nothing.
+async fn no_outsider_behind<H: CuaProvenanceHost>(
+    host: &H,
+    views: Option<&Arc<LogViews<DeskEvents>>>,
+    thread: &ThreadId,
+    run: &RunId,
+    app: Option<&str>,
+    asks: Asks,
+) -> bool {
     let (store, root) = (host.store(), (thread.clone(), run.clone()));
     let (cached, wanted) = (views.cloned(), root.clone());
     let app = app.map(str::to_owned);
@@ -509,7 +573,7 @@ async fn admits_unattended_run<H: CuaProvenanceHost>(
             {
                 return Err(false);
             }
-            run_senders(events.iter().copied(), run, whole)
+            run_senders(events.iter().copied(), run, asks, whole)
         };
         if let Some(views) = cached {
             let seen = views.with_events(store.as_ref(), thread, |events| judge(events, false));
@@ -526,6 +590,10 @@ async fn admits_unattended_run<H: CuaProvenanceHost>(
     .await;
     let Ok(Some(senders)) = read else {
         return false;
+    };
+    let most = match asks {
+        Asks::Card => MAX_SENDING_RUNS,
+        Asks::Owner => MAX_OWNER_RUNS,
     };
     let mut met = HashSet::from([root.clone()]);
     let mut finished = Vec::new();
@@ -556,10 +624,10 @@ async fn admits_unattended_run<H: CuaProvenanceHost>(
             continue;
         }
         // The lineage is judged now also for a run known from before: trust may have changed.
-        if met.len() > MAX_SENDING_RUNS || !is_inside_thread(host, &sender.0) {
+        if met.len() > most || !is_inside_thread(host, &sender.0, asks) {
             return false;
         }
-        if host.clean_runs().has(&sender) {
+        if host.clean_runs().has(asks, &sender) {
             continue;
         }
         let (thread, run) = &sender;
@@ -576,7 +644,8 @@ async fn admits_unattended_run<H: CuaProvenanceHost>(
                 lines
             }
         };
-        let Ok(senders) = run_senders(lines.iter().map(|l| &l.event), run, true) else {
+        let events = lines.iter().map(|l| &l.event);
+        let Ok(senders) = run_senders(events, run, asks, true) else {
             return false;
         };
         let over = |l: &LogLine| matches!(&l.event, LogEvent::RunFinished(f) if f.run_id == *run);
@@ -585,7 +654,6 @@ async fn admits_unattended_run<H: CuaProvenanceHost>(
         }
         current = Some((sender.0, senders));
     }
-    host.clean_runs().add(finished);
-    // The mode again, after the logs were read: a downgrade meanwhile brings the card back.
-    is_full_access_app_thread(host, thread)
+    host.clean_runs().add(asks, finished);
+    true
 }

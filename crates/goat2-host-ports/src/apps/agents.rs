@@ -18,10 +18,11 @@ use crate::mcp::goat_apps::{ACTIONS, ListArgs, ManageArgs};
 const NAMED: usize = 8;
 const KEEPS: &str = "It keeps what it stored and what it was allowed.";
 
-/// A change of an agent, in the words that somebody agreed to.
+/// A call of an agent, and what it changes in the words that somebody agreed to. None: nobody was asked, because it
+/// changed nothing.
 pub(super) struct Agreed {
     pub call: ManageArgs,
-    pub change: String,
+    pub change: Option<String>,
 }
 
 /// The parts of an app that a change is about. `goat_apps.list` with its appId has all of it.
@@ -117,18 +118,16 @@ impl AppsHub {
         change: Option<String>,
     ) -> Result<Value, Box<SurfaceError>> {
         let ManageArgs { action, args, .. } = call;
-        let agreed = change.map(|change| {
-            let call = ManageArgs {
-                action: action.clone(),
-                args: args.clone(),
-                client_request_id: String::new(),
-            };
-            Agreed { call, change }
-        });
+        let call = ManageArgs {
+            action: action.clone(),
+            args: args.clone(),
+            client_request_id: String::new(),
+        };
+        let agreed = Agreed { call, change };
         let mut done = match action.as_str() {
             "open" => self.ask_windows(read(args)?, true).await?,
             "close" => self.ask_windows(read(args)?, false).await?,
-            action if ACTIONS.contains(&action) => self.run(action, args, agreed.as_ref()).await?,
+            action if ACTIONS.contains(&action) => self.run(action, args, Some(&agreed)).await?,
             _ => return Err(unknown_action()),
         };
         if !done["app"].is_null() {
@@ -165,7 +164,10 @@ impl AppsHub {
         Ok(json!({ "appId": app_id, "askedWindows": asked.unwrap_or(0), "isOpenNow": is_open }))
     }
 
-    async fn record(self: &Arc<Self>, app_id: &str) -> Result<AppRecord, Box<SurfaceError>> {
+    pub(super) async fn record(
+        self: &Arc<Self>,
+        app_id: &str,
+    ) -> Result<AppRecord, Box<SurfaceError>> {
         let app_id = app_id.to_owned();
         self.blocking(move |hub| hub.store.get(&app_id).map_err(store_refusal))
             .await
@@ -207,16 +209,23 @@ impl AppsHub {
                     new.bundle_id
                 );
                 let find = move |hub: &Self| match hub.store.get(&new.app.manifest.id) {
-                    Ok(old) if old.source.is_same_place(&new.source) => Ok(format!(
-                        "replace {} by the code {version} {KEEPS}",
-                        name(&old)
-                    )),
+                    Ok(old) if new.is_installed_as(&old) => Ok(None),
+                    Ok(old) if old.source.is_same_place(&new.source) => {
+                        let name = name(&old);
+                        Ok(Some(format!(
+                            "replace {name} by the code {version} {KEEPS}"
+                        )))
+                    }
                     Ok(_) | Err(AppStoreError::NotFound) => {
-                        Ok(format!("install {} {version}", named(&new.app.manifest)))
+                        let name = named(&new.app.manifest);
+                        Ok(Some(format!("install {name} {version}")))
                     }
                     Err(error) => Err(store_refusal(error)),
                 };
-                self.blocking(find).await?
+                let Some(change) = self.blocking(find).await? else {
+                    return Ok(None);
+                };
+                change
             }
             "update_sha" => {
                 let UpdateSha { app_id, commit_sha } = read(args)?;

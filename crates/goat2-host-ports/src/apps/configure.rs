@@ -28,8 +28,9 @@ impl AppsHub {
             Ok((before, after))
         });
         let (before, after) = configured.await?;
+        let answer = json!({ "app": after.info() });
         if before == after {
-            return Ok(json!({ "app": after.info() }));
+            return Ok(answer);
         }
         let of_window = |app: &AppRecord| {
             let granted = &app.permissions;
@@ -45,7 +46,8 @@ impl AppsHub {
         if !after.sidecar_consented() || before.secret_bindings() != after.secret_bindings() {
             self.parts.sidecars.stop(&app_id).await;
         }
-        Ok(self.changed(&after))
+        self.tell_changed(&app_id);
+        Ok(answer)
     }
 
     pub(super) async fn set_permissions(

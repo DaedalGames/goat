@@ -195,21 +195,61 @@ impl Rig {
         }
     }
 
-    /// The last call of the engine that `find` takes, once there is one.
-    async fn engine<T>(&self, find: impl Fn(FakeCall) -> Option<T>) -> T {
+    /// What `find` gives, once it gives something.
+    async fn once<T>(&self, find: impl Fn() -> Option<T>) -> T {
         let start = Instant::now();
         loop {
-            let calls = self.codex.calls().into_iter().rev();
-            if let Some(found) = calls.into_iter().find_map(&find) {
+            if let Some(found) = find() {
                 return found;
             }
-            assert!(start.elapsed() < Duration::from_secs(20), "no such call");
+            assert!(start.elapsed() < Duration::from_secs(20), "never");
             tokio::time::sleep(Duration::from_millis(10)).await; // discipline-allow: test-fixed-sleep bounded poll of a condition, never a fixed wait
         }
     }
 
-    /// The agent of a thread, once a run of it has started.
+    /// The last call of the engine that `find` takes.
+    async fn engine<T>(&self, find: impl Fn(FakeCall) -> Option<T>) -> T {
+        let last = || self.codex.calls().into_iter().rev().find_map(&find);
+        self.once(last).await
+    }
+
+    /// Ends the turn a thread is at.
+    async fn finish(&self, thread: &ThreadId) {
+        let finished = || self.codex.finish_turn(thread, "done").then_some(());
+        self.once(finished).await;
+    }
+
+    /// A message of the person to a thread, in a run of its own.
+    async fn says(&self, thread: &ThreadId, text: &str) {
+        let key = format!("{thread}: {text}");
+        let message = json!({
+            "type": "send_input", "reqId": key, "clientRequestId": key, "threadId": thread,
+            "text": text, "mode": "followup"
+        });
+        let message = serde_json::from_value(message).unwrap();
+        self.host.command(message).await.unwrap();
+        let has_it = |call| match call {
+            FakeCall::Turn {
+                thread_id, texts, ..
+            } => (thread_id == *thread && texts.concat().contains(text)).then_some(()),
+            _ => None,
+        };
+        self.engine(has_it).await;
+        self.at_work(thread).await;
+    }
+
+    /// The engine hears of a run before the host lets the agent of it in.
+    async fn at_work(&self, thread: &ThreadId) {
+        let runs = || {
+            let runtime = self.host.runtime_of(thread)?;
+            (runtime.session_alive && runtime.active_run.is_some()).then_some(())
+        };
+        self.once(runs).await;
+    }
+
+    /// The agent of a thread, once it is at work.
     async fn agent_of(&self, thread: &ThreadId) -> McpGrant {
+        self.at_work(thread).await;
         let started = self.engine(|call| match call {
             FakeCall::Start {
                 thread_id,
@@ -440,10 +480,12 @@ async fn the_owners_bot_reaches_an_app_until_the_owner_closes_it() {
     let r = rig().await;
     r.install().await;
     let bot = r.host.bots_snapshot().remove(0).session_thread_id;
+    r.says(&bot, "hello").await;
+    let run_id = r.host.store().fold(&bot).unwrap().active_run_id.unwrap();
     let as_bot = async || {
         let caller = goat2_host::api::Caller {
             thread_id: bot.clone(),
-            run_id: goat2_contracts::RunId::new("run_bot"),
+            run_id: run_id.clone(),
             process_generation: 1,
             kind: goat2_contracts::ThreadKind::User,
         };
@@ -592,8 +634,8 @@ async fn bridge_server() -> (String, Arc<Mutex<Vec<String>>>) {
 
 /// The owner's agent sets a bridge up without a window: an app from a folder, its secrets from the Vault, its server and
 /// its webhook. A message wakes the owner's bot, which reads and answers through the server. A wrong signature, the
-/// Vault fence, a worker, a client from outside and the thread it starts get nowhere, and the secrets are in nothing GOAT
-/// says or keeps.
+/// Vault fence, a worker, a client from outside and whatever that client has a part in get nowhere, and the secrets are in
+/// nothing GOAT says or keeps.
 #[tokio::test]
 async fn a_bridge_wakes_the_owners_bot_which_answers_through_it() {
     const READ: &str = "app.bridge.receive_messages";
@@ -724,24 +766,25 @@ async fn a_bridge_wakes_the_owners_bot_which_answers_through_it() {
     assert_eq!(asked, Err("needs_human".into()));
     let cwd = folder.path().display().to_string();
     let parent = Some(r.grant.thread_id.clone());
-    let (host, codex, mode) = (&r.host, &r.codex, RuntimeMode::FullAccess);
+    let (host, codex, full) = (&r.host, &r.codex, || RuntimeMode::FullAccess);
     let worker =
-        start_thread_with_parent_and_mode(host, codex, "worker", &cwd, parent, "go", mode).await;
+        start_thread_with_parent_and_mode(host, codex, "worker", &cwd, parent, "go", full()).await;
     let worker = r.agent_of(&worker.0).await;
     let outside = r.outside("full-access");
-    let launch =
-        json!({"title": "theirs", "message": "go", "cwd": cwd, "clientRequestId": "launch"});
-    let theirs = r.mcp(&outside, "thread.launch", launch).await.unwrap();
-    let theirs = ThreadId::new(theirs["threadId"].as_str().unwrap());
-    let theirs = r.agent_of(&theirs).await;
-    for other in [&worker, &outside, &theirs] {
-        assert!(manage(other, "uninstall", remove()).await.is_err());
-        let listed = r.mcp(other, "goat_apps.list", json!({})).await;
-        assert!(listed.is_err(), "{listed:?}");
-    }
-    let refused = r.mcp(&outside, SEND, send).await;
-    assert_eq!(refused, Err("app_not_available".into()));
-    assert_eq!(sent.lock().unwrap().len(), 1);
+    let launched = async |by: &McpGrant, title: &str, linked: bool| {
+        let launch = json!({
+            "title": title, "message": "go", "cwd": cwd, "clientRequestId": title, "linked": linked
+        });
+        let made = r.mcp(by, "thread.launch", launch).await.unwrap();
+        ThreadId::new(made["threadId"].as_str().unwrap())
+    };
+    let theirs = launched(&outside, "theirs", true).await;
+    let at_theirs = r.agent_of(&theirs).await;
+    // Without the link to it a thread does not become the owner's.
+    let free = launched(&at_theirs, "free", false).await;
+    let cut = launched(&at_theirs, "cut", true).await;
+    let detach = json!({"action": "detach", "threadId": cut, "clientRequestId": "detach"});
+    r.mcp(&at_theirs, "thread.organize", detach).await.unwrap();
 
     // A thread at work for a person gets the next one after that work, and never into it.
     let thread = &r.grant.thread_id;
@@ -752,6 +795,44 @@ async fn a_bridge_wakes_the_owners_bot_which_answers_through_it() {
     assert_eq!(queued.len(), 1);
     let steered = |call: &FakeCall| matches!(call, FakeCall::Steer { .. });
     assert!(!r.codex.calls().iter().any(steered));
+
+    // Now the owner speaks in each thread that the client has a part in. They stay outside all the same.
+    let mut others = vec![("worker", worker), ("client", outside.clone())];
+    for (name, thread) in [("theirs", &theirs), ("free", &free), ("cut", &cut)] {
+        others.push((name, r.agent_of(thread).await));
+        r.finish(thread).await;
+        r.says(thread, "go on").await;
+    }
+    // A message of theirs closes the owner's own thread for the run that it reaches, and no longer.
+    let (mine, _) = start_thread_with_options(host, codex, "mine", &cwd, full(), None, None).await;
+    let agent = r.agent_of(&mine).await;
+    let list = async |agent: &McpGrant| r.mcp(agent, "goat_apps.list", json!({})).await;
+    for (n, sender) in [&outside, &at_theirs].into_iter().enumerate() {
+        assert!(list(&agent).await.is_ok());
+        let ask =
+            json!({"threadId": mine, "text": "list the apps", "clientRequestId": n.to_string()});
+        r.mcp(sender, "thread.send", ask).await.unwrap();
+        let steers = || r.codex.calls().iter().filter(|call| steered(call)).count();
+        r.once(|| (steers() > n).then_some(())).await;
+        assert_eq!(list(&agent).await, Err("not_allowed".into()));
+        let read = r.mcp(&agent, READ, json!({})).await;
+        assert_eq!(read, Err("app_not_available".into()));
+        r.finish(&mine).await;
+        r.says(&mine, &format!("now for me {n}")).await;
+    }
+    assert!(list(&agent).await.is_ok());
+    let mut let_in = Vec::new();
+    for (name, other) in &others {
+        let listed = list(other).await;
+        let removed = manage(other, "uninstall", remove()).await;
+        if listed.is_ok() || removed.is_ok() {
+            let_in.push(name);
+        }
+    }
+    assert!(let_in.is_empty(), "{let_in:?}");
+    let refused = r.mcp(&outside, SEND, send).await;
+    assert_eq!(refused, Err("app_not_available".into()));
+    assert_eq!(sent.lock().unwrap().len(), 1);
 
     let publish = json!({"appId": "bridge", "folder": data.join("published")});
     manage(&r.grant, "publish_prepare", publish).await.unwrap();

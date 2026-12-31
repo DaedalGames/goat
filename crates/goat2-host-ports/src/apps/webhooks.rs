@@ -74,8 +74,8 @@ struct Proven {
     target: GoatAppWebhookTarget,
     text: String,
     signed: ProvenOnce,
-    /// The Vault entry of the key.
-    entry: String,
+    /// What tells the key apart from others, also when two entries of the Vault hold it.
+    key_sha256: String,
 }
 
 /// What the bot or the thread reads. Only the frame around the body is GOAT's own.
@@ -158,11 +158,11 @@ impl AppsHub {
             target,
             text,
             signed,
-            entry,
+            key_sha256,
         } = proven;
-        // One at a time for each key, so two equal requests cannot both find that nobody took the other. Only the
-        // entries of the Vault get this far, so names somebody made up leave no lock behind.
-        let turn = self.lock(&format!("vault/{entry}"));
+        // One at a time for each key, so two equal requests cannot both find that nobody took the other. Only a key of
+        // the Vault gets this far, so names somebody made up leave no lock behind.
+        let turn = self.lock(&format!("key/{key_sha256}"));
         let _alone = turn.write().await;
         let delivery = sha256_hex(signed.key.as_bytes());
         let seen = delivery.clone();
@@ -222,7 +222,7 @@ impl AppsHub {
             target,
             text,
             signed,
-            entry: value.entry,
+            key_sha256: sha256_hex(value.value.as_str().as_bytes()),
         })
     }
 

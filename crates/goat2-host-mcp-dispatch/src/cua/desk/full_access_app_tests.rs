@@ -602,6 +602,41 @@ async fn an_outsiders_request_relayed_through_an_owners_thread_still_asks() {
     h.assert_no_card(&task, "its task").await;
 }
 
+/// What only the owner may do asks for the outsider alone, in any mode. A run that nobody sent anything into, such as a
+/// goal that goes on or a wake, counts as the run before it.
+#[tokio::test]
+async fn an_outsider_is_found_in_any_mode_and_behind_what_a_run_arranged() {
+    let h = Harness::open().await;
+    let asks = |title: &str| h.new_thread(h.plain(title, RuntimeMode::ApprovalRequired), None);
+    for is_inside in [true, false] {
+        let thread = asks("first");
+        if is_inside {
+            h.input(&thread, "k", InputSource::System, None).await;
+        } else {
+            h.remote_agent_send(&thread, "mcp:client:send:k", None).await;
+        }
+        let first = h.caller(&thread, None).await;
+        let relayed = h.relays(&first, &asks("next")).await;
+        h.finish(&thread, &first).await;
+        h.pr_watch_wake(&thread, "background-wait:k", None).await;
+        let woken = h.caller(&thread, None).await;
+        h.finish(&thread, &woken).await;
+        // Last, because the host ends a run that it did not start itself as soon as the thread hears anything.
+        let goal = Caller { run_id: RunId::new("run_goal"), ..first.clone() };
+        let start = goat2_contracts::RunStarted {
+            run_id: goal.run_id.clone(),
+            input_ids: Vec::new(),
+            generation: 1,
+            engine_ref: None,
+        };
+        h.host.append(&thread, vec![LogEvent::RunStarted(start)]).unwrap();
+        for run in [first, relayed, woken, goal] {
+            let found = crate::cua::desk::is_inside_run(&h.host, &run.thread_id, &run.run_id);
+            assert_eq!(found.await, is_inside, "{run:?}");
+        }
+    }
+}
+
 /// A bot that works in rounds of task and report for a long time, and the same after a restart, when
 /// nothing in memory names the sending runs any more.
 #[tokio::test]

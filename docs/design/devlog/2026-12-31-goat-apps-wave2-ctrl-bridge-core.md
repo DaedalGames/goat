@@ -45,13 +45,22 @@ The plan was audited three times by a reviewer who did not write it (3 P1, then 
   share a key, a request that one of them took is refused at the other with 409. GOAT cannot tell a server that means
   both from somebody who passes on what they saw, and this way the server hears of it.
 - **A sender that hangs up changes nothing.** The part from the look at the remembered deliveries to the new entry runs
-  in a task of its own, one delivery of a Vault entry at a time.
+  in a task of its own, one delivery of a key at a time.
 - **A webhook speaks for nobody.** Its text reaches the thread in the frame for outside data, as a run of its own that
   no rule counts as a person's. Managing an app from such a run asks with a card, also in full access.
-- **One owner.** Bots of the owner and agents of the owner have the same rights (CTRL-1). A thread whose lineage the
-  owner does not own is outside, also when it is a bot's. So is a thread that a client from outside GOAT started, or
-  another machine: that machine does not say whether such a client stands behind it there. These threads see an app only
-  with `externalAcp` and manage none.
+- **One owner.** Bots of the owner and agents of the owner have the same rights (CTRL-1). Two things are outside, see an
+  app only with `externalAcp` and manage none:
+  - A thread whose lineage the owner does not own, also when it is a bot's, and a thread that a client from outside GOAT
+    or another machine started. The mark of such a client is on the thread before its first run, whether the store of the
+    external jobs opens or not, and it goes along when a launch has no link or a link is cut.
+  - A run that somebody outside has a part in: a message of an outside client or a guest of a channel, directly or
+    through any number of other threads. The host already had this walk for the per-app card of computer use
+    (`app_admission.rs`), and apps now use the same one in every mode. A run that nobody sent anything into, such as a
+    wake the thread arranged or a goal that goes on, counts as the run before it. When the owner speaks in that thread
+    again, the run is the owner's. For computer use the walk answers as before.
+
+  Two outsiders were let in by the owner before, and stay so. A bot API key that acts as the owner has the owner's
+  rights for apps too. A key without that right starts sessions that have no GOAT tools at all.
 - **Window events are not part of the mobile contract.** `goat_apps.changed` and `goat_apps.window` go only to the
   windows of this machine, as a type of their own.
 - **A Vault value is read for one use.** `resolve_for_app` is the only function that gives one to an app, and
@@ -68,9 +77,10 @@ The plan was audited three times by a reviewer who did not write it (3 P1, then 
   `goat_apps.<action>` is the same call. The gate runs before the key of the call is taken, so the same call can come
   again once a person answered. A refused call gives its key back, because everything is decided before the first change.
 - **What was agreed to is what happens.** The change is described again under the lock of the app. When the words are not
-  the same any more, nothing changes and the call is refused with `app_changed`. A folder counts in the version it has
-  when it is described. The words name the server, every origin, the slot whose secret goes there and the whole command of
-  a program.
+  the same any more, nothing changes and the call is refused with `app_changed`. That also holds for a call that nobody
+  was asked about because it changed nothing, such as an install of the version that is there. A folder counts in the
+  version it has when it is described. The words name the server, every origin, the slot whose secret goes there and the
+  whole command of a program.
 - **An unknown field is refused.** An agent that names another machine or misspells a list would else change something it
   did not mean.
 
@@ -138,7 +148,19 @@ NOT RUN: everything, the work has just started.
     has none, so `resolve_for_app` has to write its line there when the branches meet.
 11. The window takes public https addresses only (`BridgeSettings.tsx`). It shows an app that an agent connected to a
     server on this computer as blocked, although it works.
-12. A thread that a client from outside starts is known by the mark `thread.launch` writes on it. When the store of
-    external jobs does not open, the mark is missing (`external_jobs.rs`) and the thread counts as the owner's. The check
-    that other tools of this machine use alone, `authorize_local_owner`, does not look at the mark at all. Both are so in
-    `goat2` and are not changed here.
+12. Other tools that manage this machine use `authorize_local_owner` alone. It looks neither at who started a thread nor
+    at who is behind a run. It is so in `goat2` and not changed here.
+
+Follow-ups of low priority, from the reviews:
+
+- The comments of `OriginClient` and `ThreadCard.origin_client` in the contracts still say "display only". They are in ten
+  generated schemas, so they wait for the next change of that contract.
+- The log does not say which run asked for a goal or a wake, so such a run counts as the one right before it. A note on a
+  board wakes its owner without a sender in the log and counts as the host's own.
+- A message from another machine counts as the owner's only when that machine vouches for it, which it does for runs in
+  full access. A message a person approved after its run ended counts as from outside.
+- A fork whose original was deleted no longer says who started it, so its agent has no apps.
+- A misspelled `secretSlot` in `remoteMcp` is ignored. With two bearer slots the server then gets no secret.
+- A server that reports a forgotten session with a JSON-RPC error in a 200 stays stuck until its address or secret
+  changes, or GOAT restarts.
+- An entry the owner tightens after it was bound is no longer read, so it is no longer taken out of webhook bodies either.

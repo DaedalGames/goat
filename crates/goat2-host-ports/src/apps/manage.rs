@@ -52,6 +52,11 @@ impl Fetched {
         Err(refusal(ErrorCode::Conflict, "bundle_changed", message))
     }
 
+    /// Whether `app` is exactly this one.
+    pub fn is_installed_as(&self, app: &AppRecord) -> bool {
+        app.source.is_same_place(&self.source) && app.bundle_id == self.bundle_id
+    }
+
     /// What a person reads before they install it.
     fn preview(&self) -> Value {
         let files = &self.app.files;
@@ -123,10 +128,10 @@ impl AppsHub {
             let installed = (hub.store).install(&app.manifest_text, &source, &app.files);
             installed.map_err(store_refusal)
         };
-        Ok(self.changed(&self.change(&app_id, None, install).await?))
+        self.change(&app_id, None, install).await.map(shown)
     }
 
-    /// Installs the app in a folder. The same folder again is its next version.
+    /// Installs the app in a folder. The same folder again is its next version, and nothing when it is still the same.
     pub(super) async fn install_local(
         self: &Arc<Self>,
         request: FolderRef,
@@ -134,28 +139,29 @@ impl AppsHub {
     ) -> Result<Value, Box<SurfaceError>> {
         let new = self.read_folder(request.path).await?;
         new.is_shown(request.bundle_id.as_deref())?;
-        let Fetched { source, app, .. } = new;
-        let app_id = app.manifest.id.clone();
+        let app_id = new.app.manifest.id.clone();
         let install = move |hub: &Self| {
+            let (source, app) = (&new.source, &new.app);
             let (text, files) = (&app.manifest_text, &app.files);
             let installed = match hub.store.get(&app.manifest.id) {
-                Ok(old) if old.source.is_same_place(&source) => {
+                Ok(old) if new.is_installed_as(&old) => Ok(old),
+                Ok(old) if old.source.is_same_place(source) => {
                     // They would lie over the new files, and what runs would not be what was previewed.
                     if !old.modified.is_empty() {
                         let message = "This app has changes made on this machine. Reset them with remix_local first.";
                         return Err(refusal(ErrorCode::Conflict, "remix_active", message));
                     }
-                    hub.store.update(text, &source, files)
+                    hub.store.update(text, source, files)
                 }
-                _ => hub.store.install(text, &source, files),
+                _ => hub.store.install(text, source, files),
             };
             installed.map_err(store_refusal)
         };
-        Ok(self.changed(&self.change(&app_id, agreed, install).await?))
+        self.change(&app_id, agreed, install).await.map(shown)
     }
 
     /// One change of an installed app. The windows and the program of the app as it was end with it, and
-    /// none opens before it is done. A refused change ends nothing.
+    /// none opens before it is done. A change that is refused, or that changes nothing, ends nothing.
     async fn change(
         self: &Arc<Self>,
         app_id: &str,
@@ -163,8 +169,17 @@ impl AppsHub {
         change: impl FnOnce(&Self) -> Result<AppRecord, Box<SurfaceError>> + Send + 'static,
     ) -> Result<AppRecord, Box<SurfaceError>> {
         let _alone = self.alone(app_id, agreed).await?;
-        let app = self.blocking(change).await?;
-        self.end(app_id).await;
+        let id = app_id.to_owned();
+        let changed = self.blocking(move |hub| {
+            let before = hub.store.get(&id).ok();
+            let after = change(hub)?;
+            Ok((before.as_ref() != Some(&after), after))
+        });
+        let (is_other, app) = changed.await?;
+        if is_other {
+            self.end(app_id).await;
+            self.tell_changed(app_id);
+        }
         Ok(app)
     }
 
@@ -207,7 +222,7 @@ impl AppsHub {
             (hub.store).update(&app.manifest_text, &source, &app.files)
         };
         let update = move |hub: &Self| update(hub).map_err(store_refusal);
-        Ok(self.changed(&self.change(&app_id, agreed, update).await?))
+        self.change(&app_id, agreed, update).await.map(shown)
     }
 
     pub(super) async fn remix(
@@ -222,9 +237,8 @@ impl AppsHub {
                     app.settings.remixing = true;
                     Ok(())
                 };
-                let start = move |hub: &Self| hub.store.configure(&app_id, start);
-                self.blocking(move |hub| start(hub).map_err(store_refusal))
-                    .await?
+                self.configure(app_id.clone(), agreed, start).await?;
+                self.record(&app_id).await?
             }
             step => {
                 let change = move |hub: &Self| {
@@ -249,7 +263,7 @@ impl AppsHub {
                 self.change(&request.app_id, agreed, change).await?
             }
         };
-        let mut answer = self.changed(&app);
+        let mut answer = json!({ "app": app.info() });
         let diff = answer["app"]["remix"]["diffSummary"]
             .as_str()
             .unwrap_or_default();
@@ -343,6 +357,10 @@ impl AppsHub {
         })
         .await
     }
+}
+
+fn shown(app: AppRecord) -> Value {
+    json!({ "app": app.info() })
 }
 
 fn bundle(files: &[AppFile]) -> Bundle {

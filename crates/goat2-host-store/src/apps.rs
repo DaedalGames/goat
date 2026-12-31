@@ -56,7 +56,7 @@ CREATE TABLE IF NOT EXISTS app_settings (
   app_id TEXT PRIMARY KEY NOT NULL REFERENCES apps(app_id) ON DELETE CASCADE,
   settings TEXT NOT NULL
 ) STRICT;
-CREATE TABLE IF NOT EXISTS app_deliveries (
+CREATE TABLE IF NOT EXISTS app_webhook_requests (
   delivery TEXT PRIMARY KEY NOT NULL,
   webhook TEXT NOT NULL,
   until_ms INTEGER NOT NULL
@@ -334,7 +334,8 @@ impl AppStore {
 
     /// The webhook that took the request `delivery` before, while the request could still be sent again.
     pub fn taken_by(&self, delivery: &str) -> Result<Option<String>, AppStoreError> {
-        let taken = "SELECT webhook FROM app_deliveries WHERE delivery = ?1 AND until_ms > ?2";
+        let taken =
+            "SELECT webhook FROM app_webhook_requests WHERE delivery = ?1 AND until_ms > ?2";
         let of = params![delivery, self.now()];
         Ok(self
             .db()
@@ -352,9 +353,12 @@ impl AppStore {
         let now = self.now();
         let until = i64::try_from(repeatable_for.as_millis()).unwrap_or(i64::MAX);
         let db = self.db();
-        db.execute("DELETE FROM app_deliveries WHERE until_ms <= ?1", [now])?;
         db.execute(
-            "INSERT OR REPLACE INTO app_deliveries VALUES (?1, ?2, ?3)",
+            "DELETE FROM app_webhook_requests WHERE until_ms <= ?1",
+            [now],
+        )?;
+        db.execute(
+            "INSERT OR REPLACE INTO app_webhook_requests VALUES (?1, ?2, ?3)",
             params![delivery, webhook, now.saturating_add(until)],
         )?;
         Ok(())

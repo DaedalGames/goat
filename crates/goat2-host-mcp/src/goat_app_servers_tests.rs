@@ -115,17 +115,14 @@ async fn an_app_talks_to_its_server_in_one_session() {
     let asked = format!("gone s-2, {}, gone s-3", opened(3));
     assert_eq!(fake.asked(), asked);
 
-    for tool in ["lost", "busy", "away"] {
+    // The last one is how many servers answer about a session they have forgotten.
+    for tool in ["lost", "busy", "away", "forgotten"] {
         let failed = call(BEARER, tool).await.unwrap_err();
         assert!(matches!(failed, RemoteError::Protocol(_)), "{failed:?}");
         assert_eq!(fake.asked(), format!("{tool} s-3"));
     }
     assert_eq!(elsewhere.asked(), "");
 
-    // Not every server says 404 about a session it has forgotten. The call is not repeated, but the next one works.
-    let refused = Err(RemoteError::Protocol("HTTP 400".into()));
-    assert_eq!(call(BEARER, "forgotten").await, refused);
-    assert_eq!(fake.asked(), "forgotten s-3");
     assert!(call(BEARER, "echo").await.is_ok());
     assert_eq!(fake.asked(), format!("{}, echo s-4", opened(4)));
 

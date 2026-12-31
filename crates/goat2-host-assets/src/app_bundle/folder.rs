@@ -26,9 +26,11 @@ fn elsewhere() -> GoatAppInvalid {
     invalid("path must be the absolute path of a folder on this machine")
 }
 
-/// Whether a link on the way to `path` leads to another computer. It is read here, not followed.
+/// Whether a link on the way to `path` leads to another computer. It is read here, not followed, and so is one on the way
+/// to it: that is why the walk starts at the root.
 fn leads_away(path: &Path, links: &mut u32) -> bool {
-    path.ancestors().any(|at| {
+    let way: Vec<_> = path.ancestors().collect();
+    way.into_iter().rev().any(|at| {
         let Ok(to) = std::fs::read_link(at) else {
             return false;
         };
@@ -62,7 +64,7 @@ pub fn read_folder(path: &str) -> Result<(GoatAppOrigin, Unpacked), GoatAppInval
 }
 
 /// Writes the code of an app into the folder at the absolute `path`, which this makes. One that is there already stays
-/// as it is.
+/// as it is, and one that could not be filled is taken away again.
 pub fn write_folder(
     path: &str,
     manifest_text: &str,
@@ -73,12 +75,17 @@ pub fn write_folder(
     std::fs::create_dir(root).map_err(unwritten)?;
     let manifest = (GOAT_APP_MANIFEST_FILE, manifest_text.as_bytes());
     let files = files.iter().map(|file| (file.path.as_str(), &*file.bytes));
-    for (path, bytes) in std::iter::once(manifest).chain(files) {
-        let to = root.join(path);
-        std::fs::create_dir_all(to.parent().unwrap_or(root)).map_err(unwritten)?;
-        std::fs::write(to, bytes).map_err(unwritten)?;
-    }
-    Ok(())
+    let written = std::iter::once(manifest)
+        .chain(files)
+        .try_for_each(|(path, bytes)| {
+            let to = root.join(path);
+            std::fs::create_dir_all(to.parent().unwrap_or(root))?;
+            std::fs::write(to, bytes)
+        });
+    written.map_err(|error| {
+        let _ = std::fs::remove_dir_all(root);
+        unwritten(error)
+    })
 }
 
 struct Folder(HeldFolder);
