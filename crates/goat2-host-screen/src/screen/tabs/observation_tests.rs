@@ -202,9 +202,8 @@ fn a_scrolled_page_says_where_it_is_in_one_line() {
     ]);
     for case in list(&cases) {
         let built = at(case[0].clone(), None);
-        let scroll = text_of(&built)
-            .lines()
-            .find(|line| line.starts_with("scroll:"));
+        let mut lines = text_of(&built).lines();
+        let scroll = lines.find(|line| line.starts_with("scroll:"));
         assert_eq!(scroll, case[1].as_str(), "{case}");
     }
 }
