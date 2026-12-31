@@ -69,7 +69,7 @@ interface PageCall {
   readonly loaderId: string | undefined;
 }
 
-/** How often a page is looked at again when its frames keep moving on. */
+/** How often one command looks at a page whose frames keep moving on. */
 const MAX_PAGE_LOOKS = 3;
 
 /**
@@ -87,6 +87,7 @@ export function guardPage(
   const starts = startsInput(method, params);
   const isJudged = starts || (!method.startsWith("Input.") && isSensitiveSurfaceMutation(method, params, effect));
   let lookedAt = -1;
+  let looks = 0;
   const assertSame = (): void => {
     const isNamed = starts && loaderId !== undefined && runtime.mainLoaderId !== null;
     const isReplaced = (isNamed && loaderId !== runtime.mainLoaderId) || (isJudged && runtime.navigations !== lookedAt);
@@ -95,8 +96,9 @@ export function guardPage(
     throw new BridgeOperationError({ code: "stale_generation", message, nothingSent: true });
   };
   return async () => {
-    // A frame that moves on meanwhile, such as an ad, only needs another look.
-    for (let count = 0; count < MAX_PAGE_LOOKS && runtime.navigations !== lookedAt && runtime.mainLoaderId === documentId; count += 1) {
+    // A frame that moves on meanwhile, such as an ad, only needs another look. What ends an input gets just the first.
+    while (looks < (isJudged ? MAX_PAGE_LOOKS : 1) && runtime.navigations !== lookedAt && runtime.mainLoaderId === documentId) {
+      looks += 1;
       lookedAt = runtime.navigations;
       // An iframe target's id is the id of the frame it holds.
       const frameId = target.sessionId === undefined ? runtime.mainFrameId : (runtime.childSessions.get(target.sessionId)?.targetId ?? null);
@@ -124,8 +126,9 @@ export function isAllowedCdpMethod(method: string, params?: Record<string, unkno
 
 /** Follows the main frame: its document, and whether live frames of it are held back. */
 export function trackMainFrame(runtime: AttachedTabRuntime, sessionId: string | undefined, method: string, params: Record<string, unknown>, isBlocked: boolean): void {
-  // A frame that moves to another process sends the last two, and its own navigation may come before anyone listens.
-  const isMove = method === "Page.frameNavigated" || method === "Target.attachedToTarget" || (method === "Page.frameDetached" && params["reason"] === "swap");
+  // A page can show another view without loading. A frame that moves to another process sends the last two, and its own
+  // navigation may come before anyone listens.
+  const isMove = method === "Page.frameNavigated" || method === "Page.navigatedWithinDocument" || method === "Target.attachedToTarget" || (method === "Page.frameDetached" && params["reason"] === "swap");
   if (isMove) runtime.navigations += 1;
   // A picture shows every frame, so a blocked one inside the page counts until the page itself is replaced.
   if (isBlocked && method === "Page.frameNavigated") runtime.isPageBlocked = true;

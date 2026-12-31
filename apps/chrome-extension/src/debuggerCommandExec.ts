@@ -508,8 +508,9 @@ export async function executeSendCommandLocked(
   }
 
   try {
+    // Everything above may have waited for the page while the person took the tab, and so may another look.
+    ctx.humanYield.assertCommandAllowed(tabId, method, params, effect);
     await lookAtPage();
-    // Everything above may have waited for the page while the person took the tab.
     assertWanted();
     ctx.humanYield.assertCommandAllowed(tabId, method, params, effect);
     const result = await ctx.api.sendCommand(target, method, commandParams(params, effect));

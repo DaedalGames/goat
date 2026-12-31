@@ -234,12 +234,7 @@ describe("nativePort: heartbeat, sleep-wake grace, LRU dedupe, budget margin, an
     port.emitMessage(listTabs(clock, "req_tight", 800));
     await clock.advanceAsync(0);
     expect(lifecycleSpy).not.toHaveBeenCalled();
-    expect(port.sent.at(-1)).toMatchObject({
-      t: "lifecycle.res",
-      reqId: "req_tight",
-      ok: false,
-      error: { code: "timeout", nothingSent: true },
-    });
+    expect(port.sent.at(-1)).toMatchObject({ t: "lifecycle.res", reqId: "req_tight", ok: false, error: { code: "timeout", nothingSent: true } });
 
     // 2. Valid request passes budgetMs - 1000 and duplicate reqId does not re-execute handler
     port.emitMessage(listTabs(clock, "req_dup_1"));
@@ -448,12 +443,7 @@ describe("nativePort: heartbeat, sleep-wake grace, LRU dedupe, budget margin, an
     p4.emitMessage({ ...listTabs(clock, "req_hang_cdp", 3_000), t: "cdp.call", tabId: 10, method: "DOM.getDocument" });
     await clock.advanceAsync(2_050);
     expect(p4.sent.length).toBeGreaterThan(beforeCdpSent);
-    expect(p4.sent[p4.sent.length - 1]).toMatchObject({
-      t: "cdp.res",
-      reqId: "req_hang_cdp",
-      ok: false,
-      error: { code: "timeout" },
-    });
+    expect(p4.sent[p4.sent.length - 1]).toMatchObject({ t: "cdp.res", reqId: "req_hang_cdp", ok: false, error: { code: "timeout" } });
 
     // host_status running: false resets auth & stops heartbeat; running: true re-sends hello
     const sentBeforeHostDrop = p4.sent.length;

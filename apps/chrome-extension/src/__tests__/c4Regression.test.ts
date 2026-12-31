@@ -211,7 +211,7 @@ describe("Input and pictures of the page the agent looked at", () => {
     const emit = (method: string, params: Record<string, unknown>) => () => h.dbg.handleDebuggerEvent({ tabId: 10 }, method, params);
     const looks = () => h.sent.filter(({ method, params }) => method === "Runtime.evaluate" && params?.["contextId"] === 1).length;
     // A frame that moves on once, such as an ad, needs another look. One that never stops is refused.
-    for (const move of [goSub, emit("Page.frameDetached", { frameId: "sub", reason: "swap" }), emit("Target.attachedToTarget", { sessionId: "s", targetInfo: { targetId: "sub", type: "iframe", url: "https://b.test/" } })]) {
+    for (const move of [goSub, emit("Page.navigatedWithinDocument", { frameId: "main", url: "https://app.example.com/login" }), emit("Page.frameDetached", { frameId: "sub", reason: "swap" }), emit("Target.attachedToTarget", { sessionId: "s", targetInfo: { targetId: "sub", type: "iframe", url: "https://b.test/" } })]) {
       for (const [method, params] of commands) {
         during = () => { during = () => {}; move(); };
         const before = looks();
@@ -224,7 +224,9 @@ describe("Input and pictures of the page the agent looked at", () => {
       for (const [method, params] of commands) {
         during = navigate;
         const sent = h.sent.length;
+        const looked = looks();
         await expect(h.dbg.sendCommand(10, method, params), method).rejects.toMatchObject({ code: "stale_generation", nothingSent: true });
+        expect(looks() - looked).toBeLessThanOrEqual(3);
         expect(h.sent.slice(sent).filter((call) => call.method === method && call.params?.["contextId"] === undefined)).toEqual([]);
         during = () => {};
         await expect(h.dbg.sendCommand(10, method, params), method).resolves.toBeDefined();
@@ -233,11 +235,15 @@ describe("Input and pictures of the page the agent looked at", () => {
     during = () => goTo(h, "C");
     await expect(h.dbg.sendCommand(10, "Input.dispatchMouseEvent", { ...press, type: "mouseReleased" })).resolves.toBeDefined();
     during = () => {};
-    vi.spyOn(h.humanYield, "openAgentInputWindow").mockImplementationOnce(async () => goTo(h, "D")).mockImplementationOnce(async () => goSub());
+    vi.spyOn(h.humanYield, "openAgentInputWindow").mockImplementationOnce(async () => goTo(h, "D")).mockImplementationOnce(async () => goSub()).mockImplementationOnce(async () => goSub()).mockImplementationOnce(async () => { void h.dbg.handleDebuggerDetach({ tabId: 10 }, "canceled_by_user"); });
     await expect(h.dbg.sendCommand(10, "Input.dispatchMouseEvent", press)).rejects.toMatchObject({ code: "stale_generation", nothingSent: true });
     const before = looks();
     await expect(h.dbg.sendCommand(10, "Input.dispatchMouseEvent", press)).resolves.toBeDefined();
     expect(looks() - before).toBe(2);
+    // What ends an input is looked at once, and a person who took the tab is named as the reason.
+    await expect(h.dbg.sendCommand(10, "Input.dispatchMouseEvent", { ...press, type: "mouseReleased" })).resolves.toBeDefined();
+    expect(looks() - before).toBe(3);
+    await expect(h.dbg.sendCommand(10, "Input.dispatchMouseEvent", press)).rejects.toMatchObject({ code: "user_in_control" });
   });
 
   it("hands over no picture that a navigation overtook, and keeps the wait for a new look", async () => {

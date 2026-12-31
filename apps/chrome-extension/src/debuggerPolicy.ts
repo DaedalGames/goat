@@ -107,7 +107,7 @@ export interface AttachedTabRuntime {
   hostEnabledNetwork: boolean;
   /** The document of the main frame, null until it navigates while attached. */
   mainLoaderId: string | null;
-  /** How often the page or a frame in it navigated or moved to another process while attached. */
+  /** How often the page or a frame in it navigated, also without loading, or moved to another process while attached. */
   navigations: number;
   /** The page is a payment or authorization page, or one the network guard blocked: live frames of it stay here. */
   isPageSensitive: boolean;
