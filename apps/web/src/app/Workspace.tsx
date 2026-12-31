@@ -88,9 +88,7 @@ import { HostedFullScreenOverlay, HostedPrimaryHubOfflineBanner, HostedTempSessi
 import { DockedSidebar, WorkspaceCardSync, WithHostCards, botRowsEqual, Disconnected, DesktopHostDownBanner } from "./workspaceParts.tsx";
 import { WorkspaceBannerRows } from "./WorkspaceBannerRows.tsx";
 import { BotChatRoute, GoatAppsRoute, SplitThreadPaneRoute, TerminalsRoute, ThreadModeRoute, WorkerPanelRoute } from "./workspaceRoutes.tsx";
-import { followInstalledApps } from "../goat-apps/appPins.tsx";
-import { onOpenGoatAppsHub } from "../goat-apps/navigation.ts";
-import { useRailAppsModel } from "../goat-apps/railApps.tsx";
+import { followInstalledApps, useRailApps } from "../goat-apps/deferredApps.ts";
 import { useModeOverlays } from "./modeOverlays.ts";
 import { HelpDocsDialog, ReportProblemDialog } from "../help/deferredHelpDialogs.ts";
 import { openHelpDocs, openReportProblem, useHelpDialogsState } from "../help/helpDialogsStore.ts";
@@ -125,17 +123,16 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   const { client, desktop, build, now, rawTransport } = useHostContext();
   // ratchet-allow react-effect-hooks -- Artifact links, the shelf and source threads navigate for the app's lifetime; saved copies are followed for as long.
   useEffect(() => {
-    const stopFollowing = followSavedArtifacts(client), stopApps = followInstalledApps(rawTransport);
+    const stopFollowing = followSavedArtifacts(client), stopApps = followInstalledApps(rawTransport, () => setUi({ mode: "apps" }));
     const open = () => setUi({ mode: "artifacts" });
     const stopLink = onOpenInArtifacts((artifact) => {
       openArtifactInThreadPanel(ARTIFACTS_PAGE_PANEL_ID, artifactPanelTab(artifact));
       open();
     });
     const stopShelf = onOpenArtifactsStudio(open);
-    const stopAppsHub = onOpenGoatAppsHub(() => setUi({ mode: "apps" }));
     // A source thread opens on the machine that owns it.
     const stopSource = onOpenArtifactSourceThread((id, machine) => setUi(sourceThreadPatch(id, machine)));
-    return () => { stopLink(); stopShelf(); stopAppsHub(); stopSource(); stopFollowing(); stopApps(); };
+    return () => { stopLink(); stopShelf(); stopSource(); stopFollowing(); stopApps(); };
   }, [setUi, client, rawTransport]);
   // ratchet-allow react-effect-hooks -- Apply a revision request to the composer before navigating to its thread.
   useEffect(() => onRequestArtifactRevision((id, machine, prompt) => { appendArtifactRevisionDraft(id, prompt); setUi(sourceThreadPatch(id, machine)); }), [setUi]);
@@ -378,7 +375,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   const resolvedRailDestinations = resolveGoat2RailDestinations(ui.railPrefs, { pullRequestsSupported: forgeEnabled, artifactsAvailable }).map((item) =>
     item.id === "scheduled" && !explicitlyHiddenScheduled ? { ...item, shown: true } : item,
   );
-  const railApps = useRailAppsModel(ui, setUi);
+  const railApps = useRailApps(ui, setUi);
   const railOrder = workspaceRailOrder(ui.railBots, ui.railPrefs?.order, railApps.pinnedIds);
   const defaultOrder = workspaceRailOrder(ui.railBots, [], railApps.pinnedIds);
   const knownIcons = new Set(defaultOrder);

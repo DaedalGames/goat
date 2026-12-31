@@ -13,6 +13,7 @@ import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { cardNeedsYouCount } from "../requests/needsYouCount.ts";
 import { mergeProps } from "@base-ui/react/merge-props";
 import { useV1InboxSummary } from "../surfaces.shell.ts";
+import { AppsMark } from "../goat-apps/AppsMark.tsx";
 import type { Goat2RailDestinationId } from "../surfaces.types.ts";
 import { t as webTForLocale, useWebLocale } from "../i18n/index.ts";
 import { modShortcutLabel } from "../ui-state/shortcuts.ts";
@@ -43,24 +44,14 @@ const RAIL_ITEM_ACTIVE_STYLE = { ...RAIL_ITEM_STYLE, backgroundColor: "var(--sur
 const RAIL_ACTIVE: P.El = { "data-active": true, "aria-current": "page" };
 const RAIL_IDLE: P.El = { "data-active": false };
 
-/** The GOAT Apps workspace's mark: a clean 2x2 geometric grid, 1.75px monochrome stroke (ICON-SYSTEM-01, PHIL-02). */
-const appsMark = (size: number, active = false) => (
-  <svg width={size} height={size} viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke={active ? "var(--fg-primary)" : "var(--fg-muted)"} strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" style={RAIL_MARK_STYLE}>
-    <rect x="2.75" y="2.75" width="5.75" height="5.75" rx="1.5" />
-    <rect x="11.5" y="2.75" width="5.75" height="5.75" rx="1.5" />
-    <rect x="2.75" y="11.5" width="5.75" height="5.75" rx="1.5" />
-    <rect x="11.5" y="11.5" width="5.75" height="5.75" rx="1.5" />
-  </svg>
-);
-
 /** The GOAT Apps destination, built outside the hook so its rail item costs the entry no memo slots. */
 function appsDestination(active: boolean, open: () => void, label: string) {
   return {
     label,
     live: true,
-    icon: appsMark(14),
+    icon: <AppsMark size={14} stroke="var(--fg-muted)" />,
     onOpen: open,
-    renderRailItem: (trigger: P.El) => <div key="apps" {...railTrigger(btn(label, open, active ? RAIL_ACTIVE : RAIL_IDLE), trigger)} data-rail-apps="" style={active ? RAIL_ITEM_ACTIVE_STYLE : RAIL_ITEM_STYLE}>{appsMark(15, active)}</div>,
+    renderRailItem: (trigger: P.El) => <div key="apps" {...railTrigger(btn(label, open, active ? RAIL_ACTIVE : RAIL_IDLE), trigger)} data-rail-apps="" style={active ? RAIL_ITEM_ACTIVE_STYLE : RAIL_ITEM_STYLE}><AppsMark size={15} stroke={active ? "var(--fg-primary)" : "var(--fg-muted)"} /></div>,
   };
 }
 

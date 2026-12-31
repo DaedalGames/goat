@@ -1,10 +1,10 @@
 import type { ReactNode } from "react";
 import { btn, railTrigger } from "../app/rail.tsx";
 import { RailDestinationTooltip } from "../shell/RailDestinationTooltip.tsx";
-import type { RailMoreAppEntry } from "../surfaces.types.ts";
+import type { RailMoreAppEntry, RailMorePopoverProps } from "../sidebar/RailMorePopover.tsx";
 import { addAppToRail, removeAppFromRail, type UiState } from "../ui-state/uiState.ts";
 import { appRailIcon } from "../ui-state/workspaceRailOrder.ts";
-import { goatAppsStore, useGoatAppsState } from "./GoatAppsStore.ts";
+import { goatAppsStore, type GoatAppsStoreSnapshot } from "./GoatAppsStore.ts";
 import { AppKindIcon } from "./GoatAppsIcons.tsx";
 import { SidebarPin } from "./appPins.tsx";
 import { openGoatAppInRightPanel } from "./navigation.ts";
@@ -88,11 +88,19 @@ function PinnedRailAppIcon({
   );
 }
 
-export function useRailAppsModel(
-  ui: Pick<UiState, "railApps" | "threadId">,
-  setUi: (patch: Partial<UiState> | ((state: UiState) => Partial<UiState>)) => void,
-) {
-  const appsState = useGoatAppsState();
+export type SetUi = (patch: Partial<UiState> | ((state: UiState) => Partial<UiState>)) => void;
+
+export interface RailAppsModel {
+  readonly pinnedIds: readonly string[];
+  readonly pinnedIconIds: readonly string[];
+  readonly popoverProps: Pick<RailMorePopoverProps, "apps" | "railApps" | "onPinApp" | "onUnpinApp" | "onOpenApp" | "onBrowseApps">;
+  readonly addRailIcons: (
+    railIcons: Map<string, ReactNode>,
+    railSlot: (id: string, name: string) => { readonly index: number; readonly name: string; readonly shortcut: string | null },
+  ) => void;
+}
+
+export function railAppsModel(appsState: GoatAppsStoreSnapshot, ui: Pick<UiState, "railApps" | "threadId">, setUi: SetUi): RailAppsModel {
   const interactive = appsState.installed.filter(app => app.manifest.ui);
   const pinned = new Set(ui.railApps);
   for (const app of appsState.installed) {
@@ -137,10 +145,7 @@ export function useRailAppsModel(
         setUi({ mode: "apps" });
       },
     },
-    addRailIcons(
-      railIcons: Map<string, ReactNode>,
-      railSlot: (id: string, name: string) => { readonly index: number; readonly name: string; readonly shortcut: string | null },
-    ) {
+    addRailIcons(railIcons, railSlot) {
       for (const app of pinnedRows) {
         const iconId = appRailIcon(app.manifest.id);
         railIcons.set(

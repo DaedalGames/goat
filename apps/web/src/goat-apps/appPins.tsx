@@ -1,33 +1,11 @@
 import { useState } from "react";
 import { HintTooltip } from "../HintTooltip.tsx";
-import { onAccountBoundary } from "../host/hostIdentity.ts";
-import type { Transport } from "../host/transport.ts";
-import { onHostedHttpReady, onClearHostedAssetBlobs } from "../hosted/hostedHttp.ts";
 import { useWebT } from "../i18n/index.ts";
 import { goatAppsStore } from "./GoatAppsStore.ts";
 import { PanelLeftIcon } from "../components/solar/index.tsx";
 import { sidebarDeclaration } from "./sidebarItems.ts";
 import type { InstalledGoatApp } from "./types.ts";
 import "./sidebarApps.css";
-
-export function followInstalledApps(transport?: Transport) {
-  const reset = () => goatAppsStore.reset();
-  const reload = () => { void goatAppsStore.refresh(); };
-  const stopAccount = onAccountBoundary(() => { reset(); goatAppsStore.ensureLoaded(); });
-  const stopClear = onClearHostedAssetBlobs(reset);
-  const stopReady = onHostedHttpReady(reload);
-  const stopState = transport?.onState(state => { if (state === "open") reload(); });
-  const stopFrames = transport?.onFrame(frame => goatAppsStore.hostEvent(frame));
-  goatAppsStore.ensureLoaded();
-  return () => {
-    stopFrames?.();
-    stopState?.();
-    stopAccount();
-    stopClear();
-    stopReady();
-    reset();
-  };
-}
 
 export function SidebarPin({ app, compact }: { app: InstalledGoatApp; compact?: boolean }) {
   const t = useWebT();

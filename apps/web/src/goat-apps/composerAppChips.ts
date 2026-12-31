@@ -29,10 +29,6 @@ export function setActiveComposerDraftKey(draftKey: string | null | undefined): 
   activeComposerDraftKey = draftKey && draftKey.trim().length > 0 ? draftKey : NEW_THREAD_DRAFT_KEY;
 }
 
-export function getActiveComposerDraftKey(): string {
-  return activeComposerDraftKey;
-}
-
 export function getAppComposerChips(draftKey: string): readonly AttachedAppChip[] {
   return chipsByDraftKey.get(draftKey) ?? EMPTY_CHIPS;
 }

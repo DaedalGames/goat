@@ -1,6 +1,6 @@
 import { useWebT } from "../i18n/index";
 import { ArtifactsIcon } from "../artifacts/ArtifactIcons.tsx";
-import { AppsGridIcon } from "../goat-apps/GoatAppsIcons.tsx";
+import { AppsMark } from "../goat-apps/AppsMark.tsx";
 import { BoardGlyph } from "../board/BoardGlyph.tsx";
 import { GalleryIcon } from "../media-gen/GalleryIcon.tsx";
 import { scopeProjectRef } from "@goat2/client/scoped-refs";
@@ -184,7 +184,7 @@ function SurfaceIcon({
     case "artifact":
       return <ArtifactsIcon size={12} />;
     case "goat-app":
-      return <AppsGridIcon size={12} />;
+      return <AppsMark size={12} />;
     case "media":
       return <GalleryIcon className="size-3 shrink-0" />;
     case "device":

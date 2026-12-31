@@ -49,13 +49,7 @@ import {
 } from "./promptStashStore.ts";
 import { noteSentSecrets } from "./composerSecretUi.ts";
 import type { ComposerEditorHandle } from "./ComposerPromptEditor.tsx";
-import {
-  clearAppComposerChips,
-  formatAppComposerChipsForSend,
-  getAppComposerChips,
-  setActiveComposerDraftKey,
-  useAppComposerChips,
-} from "../goat-apps/composerAppChips.ts";
+import { clearAppChips, setActiveAppDraft, useHasAppChips, withAppChips } from "../goat-apps/deferredApps.ts";
 
 export interface ThreadComposerState {
   readonly draftKey: string;
@@ -152,7 +146,7 @@ export function useThreadComposerState(input: {
   const historyScopeKey = explicitDraftKey ?? threadId;
   const chatKey = input.chatKey ?? historyScopeKey;
   const persisted = useComposerDraft(draftKey);
-  const appChips = useAppComposerChips(draftKey);
+  const hasAppChips = useHasAppChips(draftKey);
   const { text: draft, largePastes, contextRecords } = persisted;
 
   const draftRef = useRef(draft);
@@ -168,7 +162,7 @@ export function useThreadComposerState(input: {
   const deferReleasesRef = useRef(deferReleases);
   // ratchet-allow react-effect-hooks -- useLatestRef's commit-time write for refs the handlers below also write ahead of a render
   useInsertionEffect(() => {
-    setActiveComposerDraftKey(draftKey);
+    setActiveAppDraft(draftKey);
     draftRef.current = draft;
     pastesRef.current = largePastes;
     contextRecordsRef.current = contextRecords;
@@ -304,12 +298,9 @@ export function useThreadComposerState(input: {
     uploadedPasteChipIds?: ReadonlySet<string>,
   ) => {
     const base = textOverride ?? draftRef.current;
-    const expanded = expandCapabilityChipsForSend(
+    return withAppChips(draftKey, expandCapabilityChipsForSend(
       expandComposerPayload(base, pastesRef.current, uploadedPasteChipIds),
-    );
-    const chipBlock = formatAppComposerChipsForSend(getAppComposerChips(draftKey));
-    if (!chipBlock) return expanded;
-    return expanded.trim().length > 0 ? `${chipBlock}\n\n${expanded}` : chipBlock;
+    ));
   };
 
   const snapshotForSend = () => {
@@ -432,7 +423,7 @@ export function useThreadComposerState(input: {
     if (nextText === "") {
       clearLiveEditorIfMatching();
     }
-    clearAppComposerChips(draftKey);
+    clearAppChips(draftKey);
   };
 
   const recordSent = (prompt: string, createdThreadKey?: string, keepInHistory = true) => {
@@ -535,7 +526,7 @@ export function useThreadComposerState(input: {
 
   if (stashEntries.length === 0 && stashMenuOpen) setStashMenuOpen(false);
 
-  const hasContent = draft.trim().length > 0 || largePastes.length > 0 || appChips.length > 0;
+  const hasContent = draft.trim().length > 0 || largePastes.length > 0 || hasAppChips;
 
   return {
     draftKey,
