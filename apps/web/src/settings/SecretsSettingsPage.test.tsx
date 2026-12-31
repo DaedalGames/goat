@@ -19,6 +19,7 @@ import {
   type SecretsMutationResult,
   type SecretsStorePort,
 } from "./SecretsSettingsPage.tsx";
+import { ForgetSecretValueOnFailure } from "./secrets/forgetOnFailure.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -81,14 +82,21 @@ function makeMemoryStore(initial: readonly SecretEntry[], overrides?: Partial<Se
     createSecret: overrides?.createSecret ?? createSpy,
     rotateSecret: overrides?.rotateSecret ?? rotateSpy,
     revokeSecret: overrides?.revokeSecret ?? revokeSpy,
+    updateSecret: overrides?.updateSecret ?? vi.fn(),
   };
   return { store, listSpy, createSpy, rotateSpy, revokeSpy };
 }
+
+const roots = new WeakMap<HTMLElement, Root>();
+/** The same page for another machine's Vault. */
+const showAsRemote = (container: HTMLElement, store: SecretsStorePort) =>
+  roots.get(container)?.render(<ForgetSecretValueOnFailure.Provider value={true}><SecretsSettingsMain store={store} /></ForgetSecretValueOnFailure.Provider>);
 
 async function renderSecretsPage(store?: SecretsStorePort): Promise<{ readonly container: HTMLDivElement; readonly root: Root }> {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
+  roots.set(container, root);
   await act(async () => { root.render(store ? <SecretsSettingsMain store={store} /> : <SecretsSettingsMain />); });
   cleanups.push(() => { act(() => root.unmount()); container.remove(); });
   await flush();
@@ -143,7 +151,7 @@ describe("SecretsSettingsPage", () => {
     let resolveList: ((result: SecretsListResult) => void) | null = null;
     const store: SecretsStorePort = {
       listSecrets: () => new Promise((resolve) => { resolveList = resolve; }),
-      createSecret: vi.fn(), rotateSecret: vi.fn(), revokeSecret: vi.fn(),
+      createSecret: vi.fn(), rotateSecret: vi.fn(), revokeSecret: vi.fn(), updateSecret: vi.fn(),
     };
     const { container } = await renderSecretsPage(store);
     expect(container.querySelector('[role="status"]')?.textContent).toContain("Loading secrets");
@@ -178,36 +186,78 @@ describe("SecretsSettingsPage", () => {
     expect(container.textContent).toContain("release-key");
   });
 
-  it("filters secrets by scope tab and domain/name search query", async () => {
+  it("groups secrets by what they are and filters them by site and name", async () => {
     const { store } = makeMemoryStore([
-      makeSecret({ id: "s1", name: "global-key", scope: "global", domain: "api.example.com" }),
-      makeSecret({ id: "s2", name: "mcp-auth", scope: "mcp", domain: "tools.example.net" }),
-      makeSecret({ id: "s3", name: "hook-signing", scope: "webhook", domain: "hooks.example.org" }),
+      makeSecret({ id: "s1", name: "plain", domain: "hooks.example.org" }),
+      makeSecret({ id: "s2", name: "shop", itemKind: "login", hasTotp: true }),
+      makeSecret({ id: "s3", name: "codes", itemKind: "totp_only" }),
+      makeSecret({ id: "s4", name: "visa", itemKind: "payment_card" }),
+      makeSecret({ id: "s5", name: "key", itemKind: "api_key", allowedHosts: ["eu.example.net"] }),
+      makeSecret({ id: "s6", name: "from-a-newer-host", itemKind: "passkey" }),
     ]);
     const { container } = await renderSecretsPage(store);
-    expect(container.querySelectorAll("[data-secret-row]")).toHaveLength(3);
-
-    const clickTab = async (label: string) => {
-      const tab = [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((t) => t.textContent?.includes(label));
-      expect(tab).toBeDefined();
-      await act(async () => { tab?.click(); });
-    };
-
-    await clickTab("MCP");
-    expect(container.querySelectorAll("[data-secret-row]")).toHaveLength(1);
-    expect(container.textContent).toContain("mcp-auth");
-
-    await clickTab("All");
-    const searchInput = container.querySelector<HTMLInputElement>('input[type="search"]');
-    expect(searchInput).not.toBeNull();
-    await act(async () => { if (searchInput) setNativeValue(searchInput, "hooks.example.org"); });
-    expect(container.querySelectorAll("[data-secret-row]")).toHaveLength(1);
-    expect(container.textContent).toContain("hook-signing");
-
-    await act(async () => { if (searchInput) setNativeValue(searchInput, "no-such-domain"); });
-    expect(container.textContent).toContain("No matching secrets");
+    const shown = () => [...container.querySelectorAll("[data-secret-row]")].map((row) => row.getAttribute("data-secret-row"));
+    for (const [category, ids] of [
+      ["login", ["s2"]], ["card", ["s4"]], ["apiKey", ["s5"]], ["totp", ["s2", "s3"]], ["other", ["s1", "s6"]],
+      ["all", ["s1", "s2", "s3", "s4", "s5", "s6"]],
+    ] as const) {
+      const button = container.querySelector<HTMLButtonElement>(`[data-vault-category="${category}"]`)!;
+      await act(async () => { button.click(); });
+      expect(button.getAttribute("aria-pressed")).toBe("true");
+      expect(button.textContent).toContain(String(ids.length));
+      expect(shown(), category).toEqual(ids);
+      const rotate = [...container.querySelectorAll<HTMLElement>("[data-secret-row]")].filter((row) => findButton(row, "Rotate"));
+      expect(rotate.map((row) => row.dataset.secretRow), category).toEqual(ids.filter((id) => id !== "s3" && id !== "s4"));
+    }
+    const search = container.querySelector<HTMLInputElement>('input[type="search"]')!;
+    for (const [query, ids] of [["hooks.example.org", ["s1"]], ["eu.example.net", ["s5"]], ["no-such-domain", []]] as const) {
+      await act(async () => { setNativeValue(search, query); });
+      expect(shown(), query).toEqual(ids);
+    }
     await clickButton(container, "Clear filters");
-    expect(container.querySelectorAll("[data-secret-row]")).toHaveLength(3);
+    expect(shown()).toHaveLength(6);
+  });
+
+  it("sends only what the edit form changed, and never offers it for another machine", async () => {
+    const plain = makeSecret({ id: "s1", name: "deploy" });
+    const key = makeSecret({ id: "s2", name: "maps", itemKind: "api_key", agentAccess: "rule-from-a-newer-host", allowedHosts: ["eu.example.net"] });
+    const command = vi.fn(async (body: { type: string; id?: string }) =>
+      ({ ok: true, value: body.type === "list_secrets" ? { secrets: [plain, { ...key, vault: key }] } : { secret: body.id === "s1" ? plain : key } }));
+    const store = createHostSecretsStore(makeHostClient({ command }));
+    const { container } = await renderSecretsPage(store);
+    const edit = async (id: string, fields: Readonly<Record<string, string>>) => {
+      await act(async () => { findButton(container.querySelector<HTMLElement>(`[data-secret-row="${id}"]`)!, "Edit")?.click(); });
+      for (const [name, value] of Object.entries(fields)) {
+        const field = container.querySelector<HTMLInputElement>(`[name="${name}"]`)!;
+        await act(async () => {
+          if (field.tagName !== "TEXTAREA") return setNativeValue(field, value);
+          Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, value);
+          field.dispatchEvent(new Event("input", { bubbles: true }));
+        });
+      }
+      await clickButton(container, "Save changes");
+      await flush();
+    };
+    await edit("s1", { editKind: "api_key", editRule: "ask_every_time", editHosts: "https://example.com/path" });
+    expect(container.querySelector('[role="dialog"] [role="alert"]')?.textContent).toContain("Enter plain host names");
+    expect(command).toHaveBeenCalledTimes(1);
+    await edit("s1", { editHosts: "EU.example.net\nus.example.net." });
+    expect(command).toHaveBeenLastCalledWith({
+      type: "update_secret_metadata", id: "s1",
+      patch: { itemKind: "api_key", agentAccess: "ask_every_time", allowedHosts: ["eu.example.net", "us.example.net"] },
+    });
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
+    // The host refuses the change to a plain value while the key has other sites, so they are cleared with it.
+    await edit("s2", { editKind: "secret" });
+    expect(command).toHaveBeenLastCalledWith({ type: "update_secret_metadata", id: "s2", patch: { itemKind: "secret", allowedHosts: [] } });
+    await edit("s1", {});
+    expect(command).toHaveBeenCalledTimes(3);
+
+    await act(async () => { showAsRemote(container, store); });
+    await flush();
+    expect(container.querySelectorAll("[data-secret-row]")).toHaveLength(2);
+    expect(findButton(container, "Edit")).toBeUndefined();
+    expect(container.textContent).not.toContain("GOAT encrypts each value");
   });
 
   it("validates secret creation, blocks copy/cut, clears raw values, and preserves input on server error", async () => {
@@ -374,17 +424,16 @@ describe("SecretsSettingsPage", () => {
 });
 
 describe("SecretsSettingsPage honest vault status (agents use stored secrets only through GOAT)", () => {
-  it("says that agents use secrets only through GOAT, with no encryption or runtime-access claim", async () => {
+  it("says that agents use secrets only through GOAT, that GOAT encrypts values, and when it asks", async () => {
     const { container } = await renderSecretsPage(
       makeMemoryStore([makeSecret({ id: "s1", name: "deploy-token", domain: "ci.example.com" })]).store,
     );
     const status = container.querySelector<HTMLElement>('[data-secrets-agent-access="through-goat"]');
     expect(status?.textContent).toContain("Agents ask GOAT to use a secret");
-    expect(status?.textContent).toContain("GOAT asks you first and doesn't show the value to the agent.");
+    expect(status?.textContent).toContain("GOAT doesn't show the value to the agent. In full access GOAT asks you only when the secret's rule says so.");
 
     const text = container.textContent ?? "";
-    expect(text).toContain("They are not encrypted, and GOAT never shows or copies a value again after you save it.");
-    expect(text).not.toContain("encrypted on the host");
+    expect(text).toContain("GOAT encrypts each value before it saves it on this host. GOAT doesn't show or copy a value again after you save it.");
     expect(text).not.toContain("runtime access");
 
     await clickButton(container, "Revoke");
@@ -404,14 +453,13 @@ describe("SecretsSettingsPage honest vault status (agents use stored secrets onl
     expect(noHost.querySelector('[data-secrets-agent-access="through-goat"]')).not.toBeNull();
   });
 
-  it("renders the agent access status in Korean without the old encryption claim", async () => {
+  it("renders the agent access status in Korean", async () => {
     const { container } = await renderSecretsPage(makeMemoryStore([makeSecret({ id: "s1", name: "ops-token" })]).store);
     await act(async () => { document.documentElement.lang = "ko"; });
     await vi.waitFor(() => {
       const status = container.querySelector<HTMLElement>('[data-secrets-agent-access="through-goat"]');
       expect(status?.textContent).toContain("에이전트는 GOAT에 시크릿 사용을 요청해요");
     });
-    expect(container.textContent).not.toContain("암호화해 저장");
     expect(container.textContent).not.toContain("에이전트에는 허용된 범위 내에서만 전달돼요");
   });
 
@@ -424,15 +472,15 @@ describe("SecretsSettingsPage honest vault status (agents use stored secrets onl
     const enSecrets = read("en", "settings.secrets.json");
     expect(enSecrets["settings.secrets.agentAccessTitle"]).toBe("Agents ask GOAT to use a secret");
     const deniedClaims: Readonly<Record<string, readonly string[]>> = {
-      en: ["encrypted on the host", "runtime access", "stop authenticating", "without placing raw tokens"],
-      de: ["auf dem Host verschlüsselt", "Laufzeitzugriff", "nicht mehr authentifiziert", "ohne Roh-Tokens", "Schreibgeschützt"],
-      es: ["se cifran en el host", "acceso en tiempo de ejecución", "dejará de autenticarse", "sin poner tokens"],
-      fr: ["chiffrées sur l’hôte", "accès d’exécution", "cessera immédiatement", "sans placer de jetons"],
-      ja: ["ホスト上で暗号化され", "実行時アクセス", "認証できなくなります", "生のトークン"],
-      ko: ["암호화해 저장", "허용된 범위 내에서만 전달", "인증이 중단", "안전하게 보관", "토큰을 직접 적지 않고도"],
-      "pt-BR": ["criptografados no host", "acesso de execução", "deixará de se autenticar", "sem colocar tokens"],
-      ru: ["шифруются на хосте", "доступ во время работы", "перестанут проходить аутентификацию", "не вставляя токены"],
-      zh: ["在主机上加密", "运行时访问", "无法认证", "无需把原始令牌"],
+      en: ["runtime access", "stop authenticating", "without placing raw tokens"],
+      de: ["Laufzeitzugriff", "nicht mehr authentifiziert", "ohne Roh-Tokens", "Schreibgeschützt"],
+      es: ["acceso en tiempo de ejecución", "dejará de autenticarse", "sin poner tokens"],
+      fr: ["accès d’exécution", "cessera immédiatement", "sans placer de jetons"],
+      ja: ["実行時アクセス", "認証できなくなります", "生のトークン"],
+      ko: ["허용된 범위 내에서만 전달", "인증이 중단", "안전하게 보관", "토큰을 직접 적지 않고도"],
+      "pt-BR": ["acesso de execução", "deixará de se autenticar", "sem colocar tokens"],
+      ru: ["доступ во время работы", "перестанут проходить аутентификацию", "не вставляя токены"],
+      zh: ["运行时访问", "无法认证", "无需把原始令牌"],
     };
     for (const locale of locales) {
       const secrets = read(locale, "settings.secrets.json");

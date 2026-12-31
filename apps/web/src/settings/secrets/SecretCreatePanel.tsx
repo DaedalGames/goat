@@ -7,11 +7,8 @@ import { FAINT, INK, MUTED, text } from "../../providers/ui.tsx";
 import { consumeEscape, ESCAPE_OWNER_SELECTOR, isNonBlockingOverlay, MODAL_SELECTOR } from "../../ui-state/escapeStack.ts";
 import { isImeComposingEvent } from "../../ui-state/ime.ts";
 import {
-  CARD_STYLE,
-  CardHeader,
   disabledStyle,
   INPUT_STYLE,
-  PRIMARY_BUTTON,
   SECONDARY_BUTTON,
   SELECT_STYLE,
 } from "../projects/styles.tsx";
@@ -27,6 +24,8 @@ import {
   type SecretEntry,
 } from "./types.ts";
 import { useImeSafeFormProps } from "../../ui-state/imeForm.ts";
+import { attachModalFocusTrap } from "../../ui-state/modalFocusTrap.ts";
+import { VaultDialogFrame } from "./VaultDialogFrame.tsx";
 import { keptPlace, unlessChanged, useKeptText } from "../../ui-state/keptText.ts";
 
 const FORM_GRID: CSSProperties = {
@@ -115,7 +114,10 @@ export function SecretCreatePanel({ copy, onSubmit, onCancel, machineId }: Secre
       onCancelRef.current();
     };
     document.addEventListener("keydown", onKeyDown);
+    const release = panelRef.current ? attachModalFocusTrap(panelRef.current) : undefined;
+    panelRef.current?.querySelector("input")?.focus();
     return () => {
+      release?.();
       document.removeEventListener("keydown", onKeyDown);
       clearSecretInput();
     };
@@ -173,9 +175,20 @@ export function SecretCreatePanel({ copy, onSubmit, onCancel, machineId }: Secre
   };
 
   return (
-    <section ref={panelRef} role="dialog" aria-label={copy.createTitle} style={CARD_STYLE}>
-      <CardHeader title={copy.createTitle} description={copy.createSubtitle} />
-      <form {...imeForm} onSubmit={(event) => void handleSubmit(event)} noValidate style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+    <VaultDialogFrame
+      frameRef={panelRef}
+      title={copy.createTitle}
+      description={copy.createSubtitle}
+      closeLabel={copy.closeFormButton}
+      busy={submitting}
+      onClose={() => {
+        // What names the secret comes back with the form. Cancel is the button that forgets it.
+        clearSecretInput();
+        onCancel();
+      }}
+    >
+      <form {...imeForm} onSubmit={(event) => void handleSubmit(event)} noValidate className="goat2-vault-form">
+        <div className="goat2-modal-body goat2-vault-fields">
         <div style={FORM_GRID}>
           <div style={FIELD_STYLE}>
             <label htmlFor={nameId} style={text(12, INK, 500)}>
@@ -355,29 +368,30 @@ export function SecretCreatePanel({ copy, onSubmit, onCancel, machineId }: Secre
           </div>
         ) : null}
 
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 8 }}>
+        </div>
+        <div className="goat2-modal-footer">
           <button
             type="button"
-            data-secret-btn="secondary"
+            className="goat2-modal-btn"
             disabled={submitting}
             onClick={() => {
               clearSecretInput();
               setLabels(undefined);
               onCancel();
             }}
-            style={{ ...SECONDARY_BUTTON, ...disabledStyle(submitting) }}
           >
             {copy.cancelButton}
           </button>
           <button
             type="submit"
+            className="goat2-modal-btn"
+            data-variant="primary"
             disabled={submitting}
-            style={{ ...PRIMARY_BUTTON, ...disabledStyle(submitting) }}
           >
             {submitting ? copy.savingSecretButton : copy.saveSecretButton}
           </button>
         </div>
       </form>
-    </section>
+    </VaultDialogFrame>
   );
 }

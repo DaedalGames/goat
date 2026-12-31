@@ -1,14 +1,14 @@
 import { CardPreview } from "../../CardPreview.tsx";
 import { useContext, useEffect, useId, useRef, useState, type CSSProperties, type FormEvent } from "react";
-import { useWebT, type WebLocale } from "../../i18n/index.ts";
+import type { SecretMetadataPatch } from "@goat2/contracts-rs";
+import { useWebT, type WebLocale, type WebTranslationKey } from "../../i18n/index.ts";
 import { HostErrorText } from "../../i18n/HostErrorText.tsx";
 import { useProtectedSecret } from "../../lib/useProtectedSecret.ts";
-import { FAINT, INK, LINE, MUTED, text } from "../../providers/ui.tsx";
+import { FAINT, INK, MUTED, text } from "../../providers/ui.tsx";
 import { consumeEscape, ESCAPE_OWNER_SELECTOR, isNonBlockingOverlay, MODAL_SELECTOR } from "../../ui-state/escapeStack.ts";
 import { isImeComposingEvent } from "../../ui-state/ime.ts";
 import { useImeSafeFormProps } from "../../ui-state/imeForm.ts";
 import {
-  CARD_STYLE,
   disabledStyle,
   INPUT_STYLE,
   MONO_TEXT,
@@ -18,6 +18,7 @@ import {
 } from "../projects/styles.tsx";
 import { getScopeLabel, type SecretsCopy } from "./copy.ts";
 import { ForgetSecretValueOnFailure } from "./forgetOnFailure.ts";
+import { ruleLabel, SecretEditDialog } from "./SecretEditDialog.tsx";
 import {
   formatSecretTimestamp,
   MASKED_SECRET_DISPLAY,
@@ -62,20 +63,30 @@ const MASK_CHIP: CSSProperties = {
   letterSpacing: "0.08em",
 };
 
+const KIND_LABEL: Readonly<Record<string, WebTranslationKey>> = {
+  login: "settings.secrets.kind.login",
+  payment_card: "settings.secrets.kind.card",
+  api_key: "settings.secrets.kind.apiKey",
+  totp_only: "settings.secrets.kind.totp",
+};
+
 export interface SecretRowCardProps {
   readonly entry: SecretEntry;
   readonly locale: WebLocale;
   readonly copy: SecretsCopy;
   readonly onRotate: (id: string, value: string) => Promise<SecretsMutationResult<SecretEntry>>;
   readonly onRevoke: (id: string) => Promise<SecretsMutationResult>;
+  /** Absent for another machine's Vault: this command reaches only the connected host. */
+  readonly onUpdate?: ((id: string, patch: SecretMetadataPatch) => Promise<SecretsMutationResult<SecretEntry>>) | undefined;
 }
 
-export function SecretRowCard({ entry, locale, copy, onRotate, onRevoke }: SecretRowCardProps) {
+export function SecretRowCard({ entry, locale, copy, onRotate, onRevoke, onUpdate }: SecretRowCardProps) {
   const forgetOnFailure = useContext(ForgetSecretValueOnFailure);
   const webT = useWebT();
   const idPrefix = useId();
   const rotateInputId = `${idPrefix}-rotate`;
 
+  const [editing, setEditing] = useState(false);
   const [rotatingOpen, setRotatingOpen] = useState(false);
   const protectedRotate = useProtectedSecret({ active: rotatingOpen });
   const imeRotateForm = useImeSafeFormProps({
@@ -213,6 +224,9 @@ export function SecretRowCard({ entry, locale, copy, onRotate, onRevoke }: Secre
     });
   };
 
+  // The host replaces one value. A card has several, and a code generator is set up again.
+  const canRotate = entry.itemKind !== "payment_card" && entry.itemKind !== "totp_only";
+  const kindLabel = KIND_LABEL[entry.itemKind ?? ""];
   const sourceLabel = entry.providerHint
     ? `${copy.sources[entry.source]} · ${entry.providerHint}`
     : copy.sources[entry.source];
@@ -222,7 +236,8 @@ export function SecretRowCard({ entry, locale, copy, onRotate, onRevoke }: Secre
       aria-label={entry.name}
       data-secret-row={entry.id}
       style={{
-        ...CARD_STYLE,
+        display: "flex",
+        flexDirection: "column",
         padding: "14px 16px",
         gap: 8,
       }}
@@ -240,6 +255,12 @@ export function SecretRowCard({ entry, locale, copy, onRotate, onRevoke }: Secre
           <div style={{ display: "flex", alignItems: "baseline", gap: 8, flexWrap: "wrap" }}>
             <span style={{ ...text(14, INK, 600), ...MONO_TEXT }}>{entry.name}</span>
             <span style={{ display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "wrap", ...text(12, MUTED) }}>
+              {kindLabel ? (
+                <>
+                  <span style={{ color: INK, fontWeight: 500 }}>{webT(kindLabel)}</span>
+                  <span aria-hidden="true" style={{ color: FAINT }}>·</span>
+                </>
+              ) : null}
               <span style={{ color: INK, fontWeight: 500 }}>{getScopeLabel(copy, entry.scope)}</span>
               <span aria-hidden="true" style={{ color: FAINT }}>·</span>
               <span>{sourceLabel}</span>
@@ -268,16 +289,33 @@ export function SecretRowCard({ entry, locale, copy, onRotate, onRevoke }: Secre
           >
             {MASKED_SECRET_DISPLAY}
           </span>
-          <button
-            ref={rotateTriggerRef}
-            type="button"
-            data-secret-btn="secondary"
-            disabled={rotatePending || revokePending}
-            onClick={rotatingOpen ? handleCloseRotate : handleOpenRotate}
-            style={{ ...QUIET_ROW_BUTTON, ...disabledStyle(rotatePending || revokePending) }}
-          >
-            {copy.rotateButton}
-          </button>
+          {onUpdate ? (
+            <button
+              type="button"
+              data-secret-btn="secondary"
+              disabled={rotatePending || revokePending}
+              onClick={() => {
+                handleCloseRotate();
+                setConfirmingRevoke(false);
+                setEditing(true);
+              }}
+              style={{ ...QUIET_ROW_BUTTON, ...disabledStyle(rotatePending || revokePending) }}
+            >
+              {webT("settings.secrets.editButton")}
+            </button>
+          ) : null}
+          {canRotate ? (
+            <button
+              ref={rotateTriggerRef}
+              type="button"
+              data-secret-btn="secondary"
+              disabled={rotatePending || revokePending}
+              onClick={rotatingOpen ? handleCloseRotate : handleOpenRotate}
+              style={{ ...QUIET_ROW_BUTTON, ...disabledStyle(rotatePending || revokePending) }}
+            >
+              {copy.rotateButton}
+            </button>
+          ) : null}
           <button
             ref={revokeTriggerRef}
             type="button"
@@ -302,31 +340,35 @@ export function SecretRowCard({ entry, locale, copy, onRotate, onRevoke }: Secre
           display: "flex",
           flexWrap: "wrap",
           alignItems: "center",
-          gap: "4px 10px",
-          paddingTop: 6,
-          borderTop: `1px solid ${LINE}`,
+          gap: "4px 16px",
           ...TABULAR_META,
         }}
       >
         <span style={{ display: "inline-flex", alignItems: "center", gap: 4, minWidth: 0 }}>
           <span style={text(12, FAINT, 500)}>{copy.domainMetaLabel}:</span>
           <span style={{ ...text(12, entry.domain ? INK : MUTED), ...MONO_TEXT }}>
-            {entry.domain ?? "*"}
+            {[entry.domain, ...(entry.allowedHosts ?? [])].filter(Boolean).join(", ") || webT("settings.secrets.noDomain")}
           </span>
         </span>
-        <span aria-hidden="true" style={{ color: FAINT }}>·</span>
         <span>
           <span style={text(12, FAINT, 500)}>{copy.createdLabel}: </span>
           {formatSecretTimestamp(entry.createdAt, locale)}
         </span>
-        <span aria-hidden="true" style={{ color: FAINT }}>·</span>
         <span>
           <span style={text(12, FAINT, 500)}>{copy.rotatedLabel}: </span>
           {entry.rotatedAt
             ? formatSecretTimestamp(entry.rotatedAt, locale)
             : copy.notRotatedLabel}
         </span>
+        {entry.agentAccess ? (
+          <span>
+            <span style={text(12, FAINT, 500)}>{webT("settings.secrets.ruleLabel")}: </span>
+            {webT(ruleLabel(entry.agentAccess))}
+          </span>
+        ) : null}
       </div>
+
+      {editing && onUpdate ? <SecretEditDialog entry={entry} copy={copy} onSave={onUpdate} onClose={() => setEditing(false)} /> : null}
 
       {rotatingOpen ? (
         <form
