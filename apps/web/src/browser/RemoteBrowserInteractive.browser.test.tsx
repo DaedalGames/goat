@@ -234,31 +234,16 @@ it.each(["local", "remote"])("opens, decodes, and controls a %s tab in Light and
   const img = document.querySelector<HTMLImageElement>("img[data-remote-browser-frame]")!;
   const rect = img.getBoundingClientRect();
   const stage = document.querySelector<HTMLDivElement>("[data-remote-browser-stage]")!;
-  stage.dispatchEvent(
-    new PointerEvent("pointerdown", {
-      bubbles: true,
-      clientX: rect.left + rect.width / 2,
-      clientY: rect.top + rect.height / 2,
-      button: 0,
-      detail: 1,
-    }),
-  );
-  stage.dispatchEvent(
-    new WheelEvent("wheel", {
-      bubbles: true,
-      cancelable: true,
-      clientX: rect.left + rect.width / 2,
-      clientY: rect.top + rect.height / 2,
-      deltaX: 0,
-      deltaY: 160,
-    }),
-  );
+  const center = { bubbles: true, clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2 };
+  stage.dispatchEvent(new PointerEvent("pointerdown", { ...center, button: 0, detail: 1 }));
+  stage.dispatchEvent(new WheelEvent("wheel", { ...center, cancelable: true, deltaX: 0, deltaY: 160 }));
 
   await expect.poll(() => inputs.length).toBeGreaterThanOrEqual(2);
   expect(inputs[0]).toMatchObject({ type: "mouse", action: "down" });
-  expect(Math.abs((inputs[0] as { x: number }).x - 720)).toBeLessThanOrEqual(2);
-  expect(Math.abs((inputs[0] as { y: number }).y - 405)).toBeLessThanOrEqual(2);
   expect(inputs[1]).toMatchObject({ type: "wheel", deltaY: 160 });
-  expect(Math.abs((inputs[1] as { x: number }).x - 720)).toBeLessThanOrEqual(2);
-  expect(Math.abs((inputs[1] as { y: number }).y - 405)).toBeLessThanOrEqual(2);
+  for (const input of inputs.slice(0, 2)) {
+    if (input.type !== "mouse" && input.type !== "wheel") throw new Error("Expected a pointer event");
+    expect(Math.abs(input.x - 720)).toBeLessThanOrEqual(2);
+    expect(Math.abs(input.y - 405)).toBeLessThanOrEqual(2);
+  }
 });

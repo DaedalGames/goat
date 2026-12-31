@@ -130,6 +130,7 @@ describe("masks on real Chrome", { skip: TEST_CHROME === undefined ? "no Chrome 
   });
 
   it("covers generated text in a recording until it is found harmless", async () => {
+    const split = "<span>4111 1111 </span><span>1111 1111</span>";
     await show(GENERATED + `<p id=plain>ten</p><p id=card></p><button id=tip data-tip="${CARD}">copy</button><p id=later class=x>later</p>
       <style>.on::before{content:"${CARD}"}
         #trigger{position:fixed;left:16px;top:12px;width:100px;height:36px}
@@ -138,14 +139,20 @@ describe("masks on real Chrome", { skip: TEST_CHROME === undefined ? "no Chrome 
         #popup::before{content:attr(data-tip);position:absolute;top:0;left:0;transform:translateX(20px);white-space:nowrap;opacity:0}
         #trigger:hover ~ #popup::before{opacity:1}
         #joined{position:fixed;top:100px;left:400px;transform:translateX(20px)}#joined span{display:none}
-        #trigger:hover ~ #joined span{display:inline}
+        #trigger:hover ~ #joined span,#budget:hover + div span{display:inline}
+        #budget{position:fixed;top:530px;left:20px}#budget + div span{display:none}
+        #dynamic span{display:none}#dynamic.visible span{display:inline}
         #late::after{content:"${CARD}";position:fixed;top:370px;left:420px;white-space:nowrap;opacity:0;transition:opacity .1s .25s}
         #trigger:hover ~ #late::after{opacity:1}
         #fault{position:fixed;top:420px;left:20px}#fault:hover::before{content:"${CARD}";position:fixed;top:380px;left:20px;rotate:10deg}
       </style><button id=trigger aria-describedby=popup><span>Hover</span></button>
-      <div id=joined><span>4111 1111 </span><span>1111 1111</span></div>
+      <div id=joined>${split}</div><button id=budget>Budget</button><div id=recovery>${split}</div>
+      <div id=dynamic>${split}</div>
       ${"<i></i>".repeat(150)}<div id=popup role=tooltip data-tip="${CARD}"></div><div id=shadow></div><div id=late></div><button id=fault>Rotate</button>`,
-      `shadow.attachShadow({mode:'closed'}).innerHTML = '<style>button{position:fixed;top:480px;left:20px}button:hover + span::before{content:"${CARD}";position:fixed;top:500px;left:320px}</style><button>Hover</button><span id=inside></span>';
+      `const root = shadow.attachShadow({mode:'closed'});
+       root.innerHTML = '<style>button{position:fixed;top:480px;left:20px}button:hover + span::before{content:"${CARD}";position:fixed;top:500px;left:320px}' +
+         'div span{display:block;visibility:hidden}button:hover ~ div span{animation:join .1s .25s forwards}@keyframes join{to{display:inline;visibility:visible}}</style>' +
+         '<button>Hover</button><span id=inside></span><div>${split}</div>';
        window.addEventListener('mouseover', e => e.stopImmediatePropagation(), true)`);
     const redaction = await prepareRecordingRedaction({ debuggee: page, tabId: "fixture", webContentsId: 1, log: () => undefined, timers, onPrivate: () => undefined });
     const covered = async (target: string | Box): Promise<boolean> => {
@@ -171,12 +178,21 @@ describe("masks on real Chrome", { skip: TEST_CHROME === undefined ? "no Chrome 
       };
       await hover(30);
       for (const id of ["trigger", "popup"]) assert.equal(await covered(id), true, id);
-      for (const box of await evaluate("[...joined.children].map(el => el.getBoundingClientRect().toJSON())") as Box[]) assert.equal(await covered(box), true);
+      const checkRun = async (selector: string) => {
+        const boxes = await evaluate(`[...${selector}.children].map(el => el.getBoundingClientRect().toJSON())`) as Box[];
+        assert.equal(boxes.length, 2);
+        for (const box of boxes) assert.equal(await covered(box), true, selector);
+      };
+      await checkRun("joined");
       assert.equal(await covered("plain"), false);
       await evaluate("Promise.all(document.getAnimations().map(a => a.finished)).then(() => " + paint + ")");
       assert.equal(await covered("late"), true);
+      await evaluate("dynamic.className = 'visible'; " + paint);
+      await checkRun("dynamic");
       await hover(490);
       assert.equal(await covered("inside"), true);
+      await evaluate("Promise.all(root.getAnimations().map(a => a.finished)).then(() => " + paint + ")");
+      await checkRun("root.querySelector('div')");
       await hover(30);
       assert.equal(await covered("popup"), true);
       await hover(430);
@@ -188,6 +204,13 @@ describe("masks on real Chrome", { skip: TEST_CHROME === undefined ? "no Chrome 
       assert.equal(redaction.isPrivate(), false);
       assert.equal(await evaluate("getComputedStyle(document.documentElement).opacity"), "1");
       assert.equal(await covered("plain"), false);
+      await evaluate("const tail = document.createElement('div'); for (let i=0;i<4100;i++) tail.append(' '); document.body.append(tail)");
+      await hover(540);
+      assert.equal(redaction.isPrivate(), true);
+      await assert.rejects(redaction.verify(), /verification-mismatch/);
+      await redaction.verify();
+      assert.equal(redaction.isPrivate(), false);
+      await checkRun("recovery");
     } finally {
       await redaction.cleanup();
     }
