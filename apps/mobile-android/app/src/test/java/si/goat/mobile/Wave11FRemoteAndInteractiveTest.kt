@@ -3299,10 +3299,10 @@ class Wave11FRemoteBrowserReviewR1Test {
         assertFalse(vm.uiState.value.canTakeControl)
         client.takeGate!!.complete(base.copy(controller = RemoteBrowserController.YOU, canOperate = true))
         finishing.join()
-        client.releaseError = null // Or it is tried again for ever.
+        client.apply { releaseError = null; releases.clear() } // Or the release is tried again for ever.
         assertEquals("The computer still holds the page for this phone", 2 to true, answers.size to (step.error != null))
         step.finish(vm)
-        assertEquals("Refused", 1 to false, answers.size to step.isDone)
+        assertEquals("Refused, after also ending control whose grant never arrived", Triple(1, false, true), Triple(answers.size, step.isDone, null in client.releases))
         step.finish(vm)
         assertTrue(step.isDone)
     }

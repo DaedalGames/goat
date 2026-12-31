@@ -25,7 +25,7 @@ import si.goat.mobile.features.liveview.RustLiveViewTargetKind
 import si.goat.mobile.features.liveview.overlay.Wave11FText
 
 class RemoteBrowserViewModel(
-    private val client: RemoteBrowserClient,
+    internal val client: RemoteBrowserClient,
     initialControl: RemoteBrowserControlState,
     private val releaseScope: CoroutineScope = RemoteBrowserControlQueue.scope,
     internal val controlQueue: RemoteBrowserControlQueue = RemoteBrowserControlQueue.shared,

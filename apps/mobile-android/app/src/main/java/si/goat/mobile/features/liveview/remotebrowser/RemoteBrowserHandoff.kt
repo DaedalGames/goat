@@ -87,14 +87,14 @@ class RemoteBrowserHandoff(
 
 private const val RELEASE_WAIT_MS = 5_000L
 
-/** Returns whether this phone holds no control any more. */
+/** Returns whether this phone holds no control of the thread's pages any more. */
 private suspend fun RemoteBrowserViewModel.handBackControl(): Boolean {
-    val now = uiState.value
-    if (now.hasControlLease || now.takeInFlight || now.addressOpening) releaseControl() else cancelAndReleaseControl()
-    // Takes and releases of a page run in turn. After this one, also a take that a change of the tab gave up is settled.
-    val target = RemoteBrowserControlTarget(now.control.threadId, now.control.surface)
-    val settled = controlQueue.enqueue(target) { controlQueue.reconcileInLockedSlot(target, overrideClient = null) }
-    return withTimeoutOrNull(RELEASE_WAIT_MS) { settled.await() } == RemoteBrowserReconcileOutcome.Ok
+    cancelAndReleaseControl()
+    val target = uiState.value.control.let { RemoteBrowserControlTarget(it.threadId, it.surface) }
+    // Takes and releases run in turn, so this comes after a take that is still open. Without a tab the computer ends every control of this
+    // phone in the thread, also one whose grant never arrived here.
+    val released = controlQueue.enqueue(target) { runCatching { client.releaseControl(target.threadId, target.surface, null) }.isSuccess }
+    return withTimeoutOrNull(RELEASE_WAIT_MS) { released.await() } == true
 }
 
 /** Hands a step from its card to the browser view that the card opens. A route carries plain data only. Main thread. */
