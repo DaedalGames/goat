@@ -157,6 +157,30 @@ export interface AppEventTriggerFormProps {
   readonly disabled?: boolean;
 }
 
+function EventPayloadFilters({
+  original, value, onChange, locale, copy,
+}: Omit<AppEventTriggerFormProps, "disabled" | "catalog">) {
+  if (!original?.filters?.length) return null;
+  return (
+    <div style={FIELD_STYLE}>
+      {original.filters.map((row, index) => (
+        <code key={index} style={{ ...text(12, INK), overflowWrap: "anywhere" }}>{row.path} {row.op} {JSON.stringify(row.value)}</code>
+      ))}
+      {value.connection && (original.provider !== value.provider || original.connectionId !== value.connection.connectionId) ? (
+        <label style={{ ...FIELD_STYLE, ...text(12, INK, 500) }}>
+          {copy.appEvent.errors.chooseFilters}
+          <select className="goat2-select" style={SELECT_STYLE} value={value.filterChoice ?? ""}
+            onChange={(e) => onChange({ ...value, filterChoice: e.target.value === "keep" ? "keep" : "remove" })}>
+            <option disabled value="">—</option>
+            <option value="keep">{t("settings.routines.appEvent.keepFilters", undefined, locale)}</option>
+            <option value="remove">{t("settings.routines.appEvent.removeFilters", undefined, locale)}</option>
+          </select>
+        </label>
+      ) : <span style={text(12, MUTED)}>{t("settings.routines.webhook.retainedFilters", undefined, locale)}</span>}
+    </div>
+  );
+}
+
 export function AppEventTriggerForm({
   value, original, onChange, catalog, locale, copy, disabled = false,
 }: AppEventTriggerFormProps) {
@@ -222,7 +246,9 @@ export function AppEventTriggerForm({
               ...value,
               filterChoice: undefined,
               connection: connections.find((item) => item.connectionId === event.target.value) ?? null,
-              eventType: "*",
+              eventType: original?.provider === value.provider && original.connectionId === event.target.value
+                ? original.eventType
+                : "*",
             })}
           >
             <option value="">{labels.connectionPlaceholder}</option>
@@ -261,24 +287,7 @@ export function AppEventTriggerForm({
         </div>
       </div>
 
-      {original?.filters?.length ? (
-        <div style={FIELD_STYLE}>
-          {original.filters.map((row, index) => (
-            <code key={index} style={{ ...text(12, INK), overflowWrap: "anywhere" }}>{row.path} {row.op} {JSON.stringify(row.value)}</code>
-          ))}
-          {value.connection && (original.provider !== value.provider || original.connectionId !== value.connection.connectionId) ? (
-            <label style={{ ...FIELD_STYLE, ...text(12, INK, 500) }}>
-              {labels.errors.chooseFilters}
-              <select className="goat2-select" style={SELECT_STYLE} value={value.filterChoice ?? ""}
-                onChange={(e) => onChange({ ...value, filterChoice: e.target.value === "keep" ? "keep" : "remove" })}>
-                <option disabled value="">—</option>
-                <option value="keep">{t("settings.routines.appEvent.keepFilters", undefined, locale)}</option>
-                <option value="remove">{t("settings.routines.appEvent.removeFilters", undefined, locale)}</option>
-              </select>
-            </label>
-          ) : <span style={text(12, MUTED)}>{t("settings.routines.webhook.retainedFilters", undefined, locale)}</span>}
-        </div>
-      ) : null}
+      <EventPayloadFilters value={value} original={original ?? null} onChange={onChange} locale={locale} copy={copy} />
 
       <div style={FORM_GRID}>
         {LIST_KEYS[value.provider].map((key) => {

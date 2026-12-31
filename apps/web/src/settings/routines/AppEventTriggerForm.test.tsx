@@ -2,7 +2,10 @@
 import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { RoutineAppEventSchedule } from "./types.ts";
+import { V1I18n } from "../../i18n.tsx";
+import type { HostClient } from "../../host/client.ts";
+import { RoutineCreatePanel } from "./RoutineCreatePanel.tsx";
+import type { RoutineAppEventSchedule, RoutineEntry } from "./types.ts";
 import type { AppEventCatalogItem, AppEventProvider } from "@goat2/contracts-rs";
 import "../../i18n/groups/settings.ts";
 import {
@@ -181,6 +184,21 @@ describe("AppEventTriggerForm", () => {
       />,
     ));
     expect(mount.querySelector("[data-app-event-connection]")?.textContent).toContain("Sign in required");
+  });
+
+  it("waits for the original connection before accepting trigger edits", async () => {
+    const catalog = Promise.withResolvers<unknown>();
+    const hostClient = { getSnapshot: () => ({ connection: "open" }), command: () => catalog.promise } as unknown as HostClient;
+    const schedule: RoutineAppEventSchedule = { type: "app_event", provider: "discord", connectionId: "discord-1", eventType: "message.direct", sameConversation: false, config: {} };
+    const editing = { id: "task", title: "Direct", prompt: "Review", schedule, boundThreadId: null, notificationPolicy: "all_runs" } as RoutineEntry;
+    await act(async () => root.render(<V1I18n><RoutineCreatePanel editing={editing} locale="en" hostClient={hostClient}
+      bots={[]} onCancel={() => {}} onUpdate={async () => { throw new Error("Unexpected save"); }} /></V1I18n>));
+    const wait = document.querySelector<HTMLInputElement>("[data-app-event-coalesce]")!;
+    expect(wait.matches(":disabled")).toBe(true);
+    await act(async () => catalog.resolve({ ok: true, value: { appEventCatalog: [connection("discord")] } }));
+    expect(wait.matches(":disabled")).toBe(false);
+    expect(document.querySelector<HTMLSelectElement>("[data-app-event-connection]")?.value).toBe("discord-1");
+    expect(document.querySelector<HTMLSelectElement>("[data-app-event-type]")?.value).toBe("message.direct");
   });
 
   it("keeps a comma inside a saved keyword when another is added", async () => {

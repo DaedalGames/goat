@@ -625,7 +625,7 @@ export function RoutineCreatePanel({ locale, copy = getRoutinesCopy(locale), bot
               catalog={appEventCatalog}
               locale={locale}
               copy={copy}
-              disabled={submitting}
+              disabled={submitting || catalogState !== "ready"}
               onChange={(next) => {
                 setAppEventValue(next);
                 setScheduleError(null);

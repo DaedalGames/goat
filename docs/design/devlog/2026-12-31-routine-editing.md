@@ -65,6 +65,12 @@ form fields now survive in the owner's existing memory-only draft store, scoped 
 bot thread and task. Cancel and save clear the draft. The credential field is component state only.
 A failing remount regression and filter tests now pass in the focused run (63 tests across three suites).
 
+The production build of `d8fbdf33a9a` kept the bot edit across a WebSocket interruption.
+Saving the recovered draft changed the weekday time to 09:15 with notifications and enabled
+state intact. The review found an app event race while loading the connection catalog.
+The new pending-read test failed before repair and passed with the trigger fields disabled until
+the catalog is ready. Selecting the original connection restores its event type.
+
 ## Native follow-up
 
 At the same base, scheduled tasks already edit through
