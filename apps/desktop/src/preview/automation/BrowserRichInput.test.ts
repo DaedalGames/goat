@@ -179,6 +179,30 @@ test("select says nothing was sent only before the focus, and a list that left w
   }
 });
 
+test("a dialog the page opens on focus ends the select once, and its late answer chooses nothing", async () => {
+  const epoch = newAutomationEpoch(), ref: AgentTabRef = { threadId: "env:t1", tabId: "tab-1", generation: 1 };
+  const latch = mock.fn(), cancel = mock.fn(), ledger = createReceiptLedger(epoch, 64).forThread("env:t1");
+  let open = (): void => {}, answered = (): void => {}, admitted: boolean | undefined;
+  const { selectOption } = createAutomationActions({
+    threadKey: ref.threadId, now: () => 1000, live: () => ({}), ledger: () => ledger, fence: {},
+    collabGuards: { checkMutationAllowed: () => null, latchUnknownEffect: latch },
+    tabs: {
+      waitForDialogOpen: () => ({ promise: new Promise<void>((resolve) => { open = resolve; }), cancel }),
+      selectOption: async (_tab: string, _node: number, opts: { admit: () => boolean }) => {
+        assert.equal(opts.admit(), true);
+        open();
+        await new Promise<void>((resolve) => { answered = resolve; });
+        admitted = opts.admit();
+        return "ok";
+      },
+    },
+  } as unknown as Parameters<typeof createAutomationActions>[0]);
+  assert.equal((await selectOption(`${epoch}.c:1`, ref, 10, { index: 0 })).kind, "unknown");
+  answered();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual([admitted, latch.mock.callCount(), cancel.mock.callCount(), ledger.get(`${epoch}.c:1`).kind], [false, 1, 1, "unknown"]);
+});
+
 test("specialized input rejects disabled controls and passes plain fields back to the caller", async () => {
   const { session, node } = domSession("INPUT", ["type", "text"], {});
   assert.equal(await setSpecializedInputViaCdp(session, 55, "hello"), "not_specialized");

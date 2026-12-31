@@ -75,10 +75,11 @@
 
   if (args.phase === "choose") {
     // Used once: the host may repeat a call whose answer it did not get.
-    if (pin.says !== null || !list.isConnected) return "gone";
+    if (pin.says !== null || !list.isConnected || !list.ownerDocument.defaultView) return "gone";
     var chosen = pick(list);
     if (typeof chosen === "string") return chosen;
     pin.says = sayOf(new Set(chosen));
+    pin.chosen = chosen;
     var previous = list.value;
     if (list.multiple) {
       Array.from(list.options).forEach(function(opt) { opt.selected = chosen.indexOf(opt) !== -1; });
@@ -107,6 +108,9 @@
       if (again.length !== 1) return "gone";
       list = again[0];
     }
-    return sayOf(list.selectedOptions) === pin.says ? "ok" : "reverted";
+    // The same options may have new labels: a language menu translates itself. New ones are known by what they say.
+    var now = Array.from(list.selectedOptions);
+    var same = now.length === new Set(pin.chosen).size && now.every(function(opt) { return pin.chosen.indexOf(opt) !== -1; });
+    return same || sayOf(now) === pin.says ? "ok" : "reverted";
   });
 })

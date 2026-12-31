@@ -79,7 +79,7 @@ export function createDomFormActions(
       if ("kind" in rechecked) return ctx.ledger().settle(requestId, rechecked);
       const blocked = ctx.collabGuards?.checkMutationAllowed(ref.tabId);
       if (blocked) return ctx.ledger().settle(requestId, blocked);
-      // A dialog the page opens ends the call, and a late answer to it lets nothing more happen.
+      // A dialog the page opens ends the call. What went out before it may still land once it is answered, but no step follows.
       const opening = ctx.tabs.waitForDialogOpen?.(ref.tabId);
       let dialog = false;
       const stopped = opening?.promise.then(() => { dialog = true; return "unknown_after_effect" as const; });

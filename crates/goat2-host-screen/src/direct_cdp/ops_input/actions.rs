@@ -459,11 +459,12 @@ pub(super) async fn run_select(handle: &TabHandle, request: &Map<String, Value>)
     if expired(&on) || step("choose").await != "ok" {
         return lost_channel();
     }
-    let dialog = || on.with_tab(|t| t.dialog.is_some()) == Some(true);
+    // Some(false): the tab is still there, and no dialog holds it.
+    let dialog = || on.with_tab(|t| t.dialog.is_some());
     match step("kept").await.as_str() {
         // "gone": the list or its page went away with the choice, as a menu that navigates does.
         "ok" | "gone" => dispatched_ok(&handle.request_id, None),
-        "" if !dialog() && documents_of(&on) != documents => {
+        "" if dialog() == Some(false) && documents_of(&on) != documents => {
             dispatched_ok(&handle.request_id, None)
         }
         _ => lost_channel(),

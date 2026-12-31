@@ -723,29 +723,6 @@ async fn target_retries_pause_on_the_ladder_and_never_past_the_end() {
     assert_eq!(pauses, [20, 100, 100, 500, 500, 280, 0]);
 }
 
-/// A styled checkbox or radio lies under its label's own drawing: the click lands on the label, which toggles it.
-#[tokio::test]
-async fn a_click_on_a_checkbox_or_radio_under_its_label_toggles_it() {
-    let Some(port) = port_or_skip() else { return };
-    let (_server, tab) = open_page(
-        &port,
-        r#"<style>.row{position:relative;display:block;width:200px;height:40px;margin:10px}
-        .row input{position:absolute;left:10px;top:10px;width:16px;height:16px;margin:0}
-        .row .art{position:absolute;inset:0;background:#ccc}</style>
-        <label class="row"><input type="checkbox" id="inside"><span class="art">Inside</span></label>
-        <div class="row"><input type="radio" id="beside"><label class="art" for="beside">Beside</label></div>"#,
-    ).await;
-    for id in ["#inside", "#beside"] {
-        let click =
-            json!({"op": "click", "checked": true, "timeoutMs": 2000, "target": selector(id)});
-        ok_parts(run_op(&port, &tab, click).await);
-        let on = json!({"op": "wait_for", "timeoutMs": 2000,
-            "condition": {"target": selector(id), "checked": true}});
-        let (_, value) = ok_parts(run_op(&port, &tab, on).await);
-        assert_eq!(value.unwrap()["met"], true, "{id}");
-    }
-    port.shutdown().await;
-}
 // Browser wave 3: actionability, drag and drop, form and shadow parity.
 
 /// Serves "/" with every __CROSS__ replaced by the address of another origin, and /frame on both.
@@ -917,18 +894,22 @@ async fn a_left_click_passes_through_a_label_or_an_editor_and_a_right_one_does_n
         &port,
         r#"<body style="margin:0"><label style="position:relative;display:block;width:200px;height:40px">
         <input type="checkbox" id="box" style="position:absolute;left:10px;top:10px;margin:0" onchange="out.textContent='box:'+this.checked">
-        <span style="position:absolute;inset:0;background:#ccc">Art</span></label><div style="position:relative"><input id="name" onfocus="out.textContent='in name'">
+        <span style="position:absolute;inset:0;background:#ccc">Art</span></label><div style="position:relative;width:200px;height:40px"><input type="radio" id="ring" onchange="out.textContent='ring:'+this.checked">
+        <label for="ring" style="position:absolute;inset:0;background:#ccc">Ring</label></div><div style="position:relative"><input id="name" onfocus="out.textContent='in name'">
         <label for="name" style="position:absolute;inset:0;background:#ccc">Name</label></div><div class="ace_editor" style="position:relative;height:60px"><textarea id="keys"
         onfocus="out.textContent='in keys'" style="position:absolute;z-index:-1"></textarea><div style="height:60px" onmousedown="event.preventDefault(); keys.focus()">code</div></div><p id="out">-</p>"#,
     ).await;
     for (id, shows) in [
         ("#box", "box:true"),
+        ("#ring", "ring:true"),
         ("#name", "in name"),
         ("#keys", "in keys"),
     ] {
         let right = json!({"op": "click", "target": selector(id), "button": "right"});
         assert_eq!(refusal(run_op(&port, &tab, right).await), "occluded");
-        ok_parts(run_op(&port, &tab, click_on(id)).await);
+        let checked = (id == "#ring").then_some(true);
+        let left = json!({"op": "click", "target": selector(id), "checked": checked});
+        ok_parts(run_op(&port, &tab, left).await);
         assert!(read_until(&port, &tab, shows).await, "{id}");
     }
     port.shutdown().await;
@@ -943,6 +924,8 @@ const LISTS: &str = r#"<!doctype html><p id="out">log:</p>
 <select id="anew" onchange="const next = this.cloneNode(true); next.value = this.value; this.replaceWith(next)"><option>a</option><option>b</option></select>
 <select id="back" onchange="this.value = 'a'"><option>a</option><option>b</option></select>
 <select id="later" onchange="setTimeout(() => this.value = 'a')"><option>a</option><option>b</option></select>
+<select id="speaks" onchange="for (const o of this.options) o.label = o.value + '!'"><option>a</option><option>b</option></select>
+<iframe srcdoc="<select id='torn' onfocus='frameElement.remove()'><option>a</option><option>b</option></select>"></iframe>
 <select id="shuts" onfocus="this.disabled = true"><option>a</option><option>b</option></select>
 <select id="asks" onfocus="confirm('Sure?')"><option>a</option><option>b</option></select>
 <select id="asksLate" onchange="confirm('Sure?')"><option>a</option><option>b</option></select>
@@ -982,6 +965,8 @@ async fn select_refuses_what_is_unclear_and_reports_what_the_page_did() {
         ("#gone", json!({"value": "b"}), "ok"),
         ("#veiled", json!({"value": "b"}), "ok"),
         ("#anew", json!({"value": "b"}), "ok"),
+        ("#speaks", json!({"value": "b"}), "ok"),
+        ("#torn", json!({"value": "b"}), "lost_channel"),
         ("#back", json!({"value": "b"}), "lost_channel"),
         ("#later", json!({"value": "b"}), "lost_channel"),
         ("#shuts", json!({"value": "b"}), "lost_channel"),
@@ -1001,7 +986,8 @@ async fn select_refuses_what_is_unclear_and_reports_what_the_page_did() {
             ok_parts(run_op(&port, &tab, json!({"op": "dialog", "accept": true})).await);
         }
     }
-    let log = "log: many=0,3 one=1 one=2 one=4 gone=1 veiled=1 anew=1 back=1 later=1 asksLate=1";
+    let log =
+        "log: many=0,3 one=1 one=2 one=4 gone=1 veiled=1 anew=1 speaks=1 back=1 later=1 asksLate=1";
     let text = page_text(&port, &tab).await;
     assert!(text.contains(log) && !text.contains("shuts="), "{text}");
     let leaves = json!({"op": "select", "target": selector("#leaves"), "value": "b"});
@@ -1554,17 +1540,9 @@ async fn a_checked_retry_does_not_press_a_replacement_control() {
     let Some(port) = port_or_skip() else { return };
     let (_server, tab) = open_page(
         &port,
-        r#"<!doctype html><input id="choice" type="checkbox">
-        <p id="out">initial</p><script>
-        document.addEventListener('click', event => {
-          if (event.target.id !== 'choice') return;
-          if (out.textContent === 'initial') {
-            event.target.replaceWith(event.target.cloneNode());
-            document.querySelector('#choice').checked = false;
-            out.textContent = 'replaced';
-          } else out.textContent = 'duplicate';
-        });
-        </script>"#,
+        r#"<!doctype html><input id="choice" type="checkbox"><p id="out">initial</p><script>document.addEventListener('click', ({target}) => {
+        if (target.id !== 'choice') return; if (out.textContent !== 'initial') return void (out.textContent = 'duplicate');
+        target.replaceWith(target.cloneNode()); document.querySelector('#choice').checked = false; out.textContent = 'replaced'; });</script>"#,
     )
     .await;
     let request = json!({"op":"click","target":selector("#choice"),"checked":true});
