@@ -161,16 +161,19 @@ fn code(chars: &mut std::str::Chars<'_>, digits: usize) -> Option<char> {
 /// The fields with long texts cut. None when another value is as long.
 pub(crate) fn bounded(fields: Map<String, Value>) -> Option<Map<String, Value>> {
     let bounded = fields.into_iter().map(|(key, value)| match value {
-        Value::String(text) => {
-            let text = match key.as_str() {
-                "command" => text,
-                _ => without_data(&text),
-            };
-            Some((key, Value::String(BoundedText::arguments(&text))))
-        }
+        Value::String(text) => Some((key, Value::String(BoundedText::arguments(&text)))),
         value => (value.to_string().len() <= MAX_ARGUMENT_BYTES).then_some((key, value)),
     });
     bounded.collect()
+}
+
+/// The fields as a row shows them, with short data URLs. A command stays as it is.
+pub(crate) fn shortened(fields: &Map<String, Value>) -> Map<String, Value> {
+    let shortened = fields.iter().map(|(key, value)| match value {
+        Value::String(text) if key != "command" => (key.clone(), json!(without_data(text))),
+        value => (key.clone(), value.clone()),
+    });
+    shortened.collect()
 }
 
 /// The text with the long data of each data URL replaced by its size.
@@ -205,8 +208,12 @@ pub(crate) fn row_title(name: &str, fields: Option<&Map<String, Value>>) -> Stri
         (!text.is_empty()).then(|| text.chars().take(120).collect::<String>())
     };
     let file = |verb: &str, key: &str| {
-        let path = text(key)?;
-        Some(format!("{verb} {}", path.rsplit(['/', '\\']).next()?))
+        let mut parts = fields?.get(key)?.as_str()?.rsplit(['/', '\\']);
+        let name = parts.find(|part| !part.trim().is_empty())?;
+        Some(format!(
+            "{verb} {}",
+            name.chars().take(120).collect::<String>()
+        ))
     };
     match name {
         "write_file" => file("Write", "file_path").unwrap_or_else(|| name.to_owned()),
@@ -237,11 +244,14 @@ pub(crate) fn tool_input(
         None if printed.is_empty() => json!({}),
         None => json!({ "args": printed }),
     };
+    let has =
+        |key: &str| fields.is_some_and(|fields| fields.get(key).is_some_and(Value::is_string));
     // A file counts as changed only when the result says so.
     let kind = match name {
         "bash" => "execute",
-        "websearch" => "search",
-        "webfetch" => "fetch",
+        // These rows show nothing but this one text.
+        "websearch" if has("query") => "search",
+        "webfetch" if has("url") => "fetch",
         _ => "other",
     };
     (kind, input)

@@ -357,7 +357,9 @@ fn session_folder(sessions: &Path, id: &str) -> Option<PathBuf> {
     let mut found = std::fs::read_dir(sessions).ok()?.filter_map(|entry| {
         let name = entry.ok()?.file_name().into_string().ok()?;
         let start = name.strip_suffix(id)?;
-        (start.is_empty() || start.ends_with('_')).then_some(name)
+        let is_date =
+            |date: &str| date.len() == 10 && date.chars().all(|c| c.is_ascii_digit() || c == '-');
+        (start.is_empty() || start.strip_suffix('_').is_some_and(is_date)).then_some(name)
     });
     let name = found.next()?;
     found.next().is_none().then(|| sessions.join(name))

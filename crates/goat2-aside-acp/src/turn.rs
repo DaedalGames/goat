@@ -7,7 +7,7 @@ use tokio::sync::{mpsc, watch};
 
 use crate::catalog::{SessionSelection, TransportMode};
 use crate::cli::{self, CliStreamEvent, CliTurnRequest, ResultImages, cli_event_to_acp_update};
-use crate::cli_batch::DISPLAYED;
+use crate::cli_batch::{DISPLAYED, is_image_note};
 use crate::errors::AsideError;
 use crate::local_media::{ArtifactWatch, is_unchanged};
 use crate::media::tool_images;
@@ -676,7 +676,9 @@ async fn run_cli_turn(
     let (result, ()) = tokio::join!(turn, feed.run());
 
     let observed_sid = forward_task.await.ok().flatten();
-    if let (Some(gone), None, Err(error)) = (&resume_id, &observed_sid, &result)
+    // Some CLIs name the session before they look for it.
+    if let (Some(gone), Err(error)) = (&resume_id, &result)
+        && observed_sid.as_ref().is_none_or(|sid| sid == gone)
         && error.to_string() == "Session not found"
     {
         if let Some(live) = ctx.sessions.lock().await.get_mut(&snap.acp_session_id) {
@@ -758,7 +760,7 @@ fn without_shown(text: &str, paths: &[String]) -> String {
         if let Some(path) = path {
             notes += 1;
             kept.push(path.rsplit('/').next().unwrap_or_default());
-        } else if notes > 0 && line.starts_with("[image image/") {
+        } else if notes > 0 && is_image_note(line) {
             notes -= 1;
         } else {
             kept.push(line);

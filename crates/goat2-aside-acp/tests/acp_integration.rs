@@ -24,6 +24,10 @@ struct MockRemoteState {
     payment_required: bool,
 }
 
+fn hosts(id: &str) -> Value {
+    json!({ "hosts": [{ "id": id, "deviceName": "Test-Mac", "online": true, "remoteControlEnabled": true }] })
+}
+
 async fn mock_hosts(
     State(st): State<Arc<MockRemoteState>>,
     headers: HeaderMap,
@@ -42,17 +46,7 @@ async fn mock_hosts(
             ),
         );
     }
-    (
-        StatusCode::OK,
-        Json(json!({
-            "hosts": [{
-                "id": "host-mac-1",
-                "deviceName": "Test-Mac",
-                "online": true,
-                "remoteControlEnabled": true
-            }]
-        })),
-    )
+    (StatusCode::OK, Json(hosts("host-mac-1")))
 }
 
 async fn mock_subscription() -> impl IntoResponse {
@@ -345,16 +339,7 @@ async fn remote_control_cancel_during_suspension_and_premature_close_error() {
     let app = Router::new()
         .route(
             "/remote/hosts",
-            get(|| async {
-                Json(json!({
-                    "hosts": [{
-                        "id": "host-cancel-1",
-                        "deviceName": "Test-Mac",
-                        "online": true,
-                        "remoteControlEnabled": true
-                    }]
-                }))
-            }),
+            get(|| async { Json(hosts("host-cancel-1")) }),
         )
         .route("/billing/v2/subscription", get(mock_subscription))
         .route(
@@ -472,23 +457,18 @@ async fn remote_control_cancel_during_suspension_and_premature_close_error() {
         .send_request("session/cancel", json!({ "sessionId": sid }))
         .await;
 
-    let (mut got_dup_cancelled, mut got_mode_ok, mut got_cancel_ok, mut got_p1_cancelled) =
-        (false, false, false, false);
-    while !(got_dup_cancelled && got_mode_ok && got_cancel_ok && got_p1_cancelled) {
+    let mut waiting = vec![p1, dup_id, mode_id, cancel_id];
+    while !waiting.is_empty() {
         let msg = client.read_msg().await;
-        if msg.get("id") == Some(&json!(dup_id)) {
-            assert_eq!(msg["result"]["stopReason"], "cancelled");
-            got_dup_cancelled = true;
-        } else if msg.get("id") == Some(&json!(mode_id)) {
-            assert!(msg.get("error").is_none());
-            got_mode_ok = true;
-        } else if msg.get("id") == Some(&json!(cancel_id)) {
-            assert!(msg.get("error").is_none());
-            got_cancel_ok = true;
-        } else if msg.get("id") == Some(&json!(p1)) {
-            assert_eq!(msg["result"]["stopReason"], "cancelled");
-            got_p1_cancelled = true;
-        }
+        let Some(at) = waiting.iter().position(|id| msg["id"] == json!(id)) else {
+            continue;
+        };
+        let prompt = [p1, dup_id].contains(&waiting.remove(at));
+        assert!(msg.get("error").is_none(), "{msg}");
+        assert!(
+            !prompt || msg["result"]["stopReason"] == "cancelled",
+            "{msg}"
+        );
     }
     assert!(*interrupted.lock().await >= 1);
     let cancelled = json!({ "outcome": { "outcome": "cancelled" } });

@@ -123,10 +123,9 @@ Limits:
   short or GOAT refused its `goatTurn`. Aside cuts an output near 16,000 characters and GOAT answers up to 32 KiB, so a long
   answer is not recognised either. The code of such a call stays visible, as for every other server.
 - The title of a `bash` call is not shown.
-- A failed call has no mark of its own, only its text. The row of `websearch` and `webfetch` shows the query or the address and
-  the links of the result, but not an error or a list of queries.
-- The line count of a change can be too low: empty last lines are not counted, a new file always reads as one without a line end
-  at its end, and several edits at once are counted as one text.
+- A failed call other than an edit or a search has no mark of its own, only its text. The errors of `websearch` and `webfetch`
+  were not seen. One that does not start with "Error: " or "EACCES: " is not shown in their rows.
+- An append counts its own lines. Whether the file ended with a line end before is not known.
 
 Verification: a recorded turn replayed through throwaway hosts before and after, with its code mode call run on that
 host. Before: "Ran bash", ".get", "Mcp__goat2__goat_run". After: the commands and "Ran code mode, 2 calls (docs.search)".
@@ -143,7 +142,10 @@ tests of `goat2-host-mcp` fail with and without these changes.
    workspace. Not when the file changed since the call started. No new folder became readable.
 3. The session folder is named by the id or by a date, "_" and the id. More than one match counts as none.
 
-Both only when Aside runs on this machine. Reading a file does not need Aside's data folder. Beside a shown image the text
+Both only when Aside runs on this machine. A default host saved with `aside host use` is not known to GOAT, which then takes
+the turn for a local one. This is older than these changes. Reading a file does not need Aside's data folder.
+
+Beside a shown image the text
 that only says there is one is left out, and of a displayed one the file name stays. Without the image the text stays.
 
 Not shown: images of MCP tools, since the CLI prints only `[image image/png 0 bytes]` for them. Such a line reads
@@ -156,12 +158,18 @@ shown. The shorter texts beside them came after that turn and were checked with 
 ## A session that is gone (fourth change)
 A resumed turn that ends with exactly "Session not found" makes the bridge forget the session. The person reads that it no
 longer exists, and the message is not sent again by itself. The next message starts a new session, which is told what was
-said before, as after a change of the model. No other error does this.
+said before, as after a change of the model. No other error does this. It works with and without a line that names the session
+before the error. The review reports it for CLI 1.26.1126.1735. Whether 2.26.1224.1830 prints it was not noted.
 
 ## Data texts and failed edits (fifth change)
-The data of a data URL in the arguments is replaced by its size, but never in a command. The row of an edit names the file. It
-has the status "failed" when the result starts with "Error: " or "EACCES: ", the errors seen for these two tools. Any other text
-that is not a success stays a plain finished row.
+The row shows the data of a data URL in the arguments as its size, but never in a command. A diff is made from the full text.
+The row of an edit names the file. An edit or a search has the status "failed" when the result starts with "Error: " or
+"EACCES: ". Any other text that is not a success stays a plain finished row. A search row shows nothing but one query or
+address and the links, so a list of queries and an error get a plain row.
+
+A diff keeps empty last lines and the line end of the file. Several edits stand in one diff, and only when it counts the same
+lines as each edit alone, and when no edit joins two lines of the file. Otherwise the row shows the edits as text, without
+a number.
 
 NOT RUN for the third to fifth change: Windows, Linux, a real turn after the review.
 

@@ -5,6 +5,7 @@
 
 use std::time::SystemTime;
 
+use goat2_engine_api::tool_redaction::unified_diff::line_counts;
 use serde_json::{Map, Value, json};
 
 use crate::cli::{CliStreamEvent, ResultImages};
@@ -65,18 +66,17 @@ impl Call {
         ResultImages::None
     }
 
-    /// Whether this is one of the errors the CLI was seen to print for a file it did not change.
+    /// Whether this is one of the errors the CLI was seen to print, for a tool whose row could hide it.
     fn failed(&self, output: &str) -> bool {
-        matches!(self.name.as_str(), "write_file" | "edit_file")
-            && ["Error: ", "EACCES: "]
-                .iter()
-                .any(|error| output.starts_with(error))
+        let tools = ["write_file", "edit_file", "websearch", "webfetch"];
+        let mut errors = ["Error: ", "EACCES: "].iter();
+        tools.contains(&self.name.as_str()) && errors.any(|error| output.starts_with(error))
     }
 
     /// The CLI prints "[image image/png 0 bytes]" for an image it leaves out, which reads like a broken one.
     fn shown(&self, output: &str) -> String {
         let line = |line: &str| match line.strip_suffix(" 0 bytes]") {
-            Some(image) if self.name != "bash" && image.starts_with("[image image/") => {
+            Some(image) if self.name != "bash" && is_image_note(&format!("{image}]")) => {
                 format!("{image}]")
             }
             _ => line.to_owned(),
@@ -95,11 +95,7 @@ impl Call {
         let done = output.trim().strip_prefix("Successfully ")?;
         let has_only = |own: &[&str]| self.fields.keys().all(|key| own.contains(&key.as_str()));
         let edits = self.fields.get("edits").and_then(Value::as_array);
-        let texts = |key: &str| {
-            let edits = edits.into_iter().flatten();
-            let texts = edits.map(|edit| edit.get(key)?.as_str().filter(|text| !is_cut(text)));
-            Some(texts.collect::<Option<Vec<_>>>()?.join("\n"))
-        };
+        let edits = edits.map_or(&[][..], Vec::as_slice);
         let (path, expected, old, new) = match self.name.as_str() {
             "write_file" if has_only(&["file_path", "content"]) => {
                 let (path, new) = (self.text("file_path"), self.text("content"));
@@ -107,14 +103,17 @@ impl Call {
             }
             "edit_file" if has_only(&["path", "edits", "appendText"]) => {
                 let (path, added) = (self.text("path"), self.text("appendText"));
-                let (count, old) = (edits.map_or(0, Vec::len), Some(texts("oldText")?));
-                match added {
-                    "" => {
+                let (old, new) = edited(edits)?;
+                match (edits.len(), added) {
+                    (0, _) => (
+                        path,
+                        format!("appended to {path}."),
+                        Some(old),
+                        added.to_owned(),
+                    ),
+                    (count, "") => {
                         let expected = format!("replaced {count} block(s) in {path}.");
-                        (path, expected, old, texts("newText")?)
-                    }
-                    _ if count == 0 => {
-                        (path, format!("appended to {path}."), old, added.to_owned())
+                        (path, expected, Some(old), new)
                     }
                     // The CLI was not seen to say that it did both.
                     _ => return None,
@@ -125,6 +124,36 @@ impl Call {
         (done == expected && !path.is_empty() && !is_cut(&new))
             .then(|| json!({ "type": "diff", "path": path, "oldText": old, "newText": new }))
     }
+}
+
+/// The old and the new lines of the edits of a file. None when a diff of them would not count the lines of the file.
+fn edited(edits: &[Value]) -> Option<(String, String)> {
+    let (mut old, mut new, mut sum) = (String::new(), String::new(), (0, 0));
+    for edit in edits {
+        let text = |key: &str| edit.get(key)?.as_str().filter(|text| !is_cut(text));
+        let (before, after) = (text("oldText")?, text("newText")?);
+        let whole = before.ends_with('\n');
+        // The next line of the file would become a part of the last one.
+        if whole != after.ends_with('\n') && !(whole && after.is_empty()) {
+            return None;
+        }
+        let end = if whole { "" } else { "\n" };
+        let (before, after) = (format!("{before}{end}"), format!("{after}{end}"));
+        let (added, removed) = line_counts(&before, &after)?;
+        sum = (sum.0 + added, sum.1 + removed);
+        old += &before;
+        new += &after;
+    }
+    // A line that one edit removes and another adds would count as kept.
+    (line_counts(&old, &new) == Some(sum)).then_some((old, new))
+}
+
+/// "[image image/png]", which the CLI prints in place of an image.
+pub(crate) fn is_image_note(line: &str) -> bool {
+    let kind = line
+        .strip_prefix("[image image/")
+        .and_then(|line| line.strip_suffix(']'));
+    kind.is_some_and(|kind| !kind.contains([' ', ']']))
 }
 
 /// Whether a text ends in the note of the CLI or of [BoundedText] about what is missing.
@@ -178,7 +207,10 @@ impl BoundedText {
     pub(crate) fn arguments(text: &str) -> String {
         let mut arguments = Self::new(MAX_ARGUMENT_BYTES);
         arguments.push(text);
-        arguments.shown()
+        match arguments.cut {
+            0 => arguments.text,
+            _ => arguments.shown(),
+        }
     }
 
     fn push(&mut self, text: &str) {

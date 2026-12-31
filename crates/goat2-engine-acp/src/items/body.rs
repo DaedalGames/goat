@@ -490,8 +490,12 @@ pub(super) fn append_tool_images(body: &mut TurnItemBody, images: Vec<Value>) {
 /// "[image image/png]".
 pub(super) fn drop_read_note(body: &mut TurnItemBody) {
     let is_note = |line: &str| {
-        (line.starts_with("Read image file [") || line.starts_with("[image image/"))
-            && line.ends_with(']')
+        ["Read image file [", "[image "].iter().any(|start| {
+            let kind = line
+                .strip_prefix(start)
+                .and_then(|line| line.strip_suffix(']'));
+            kind.is_some_and(|kind| kind.starts_with("image/") && !kind.contains([' ', ']']))
+        })
     };
     if let TurnItemBody::DynamicTool { output, .. } = body
         && let Some(Value::String(text)) = output
