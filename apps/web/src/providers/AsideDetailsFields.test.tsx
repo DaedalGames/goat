@@ -8,6 +8,7 @@ vi.mock("../surfaces.ts", () => ({
 }));
 import { AccountSection } from "./AccountSection.tsx";
 import { AsideDetailsFields } from "./AsideDetailsFields.tsx";
+import { AsideGoatToolsSection } from "./AsideGoatToolsSection.tsx";
 import { ProvidersProvider } from "./context.tsx";
 import type { HostProviderPort } from "./hostProviderPort.ts";
 import { ModelPickerSetup } from "./ModelPickerSetup.tsx";
@@ -432,9 +433,15 @@ describe("Aside diagnostics & folder grants panel", () => {
       { state: "missing", address: "http://127.0.0.1:4242/mcp" },
     );
 
-    const { container } = mountDiagnostics("aside-cli-only", []);
+    const config: string[] = [];
+    const { container } = view.mount(
+      <>
+        <AsideGoatToolsSection instanceId="aside-cli-only" config={config} />
+        {details(vi.fn().mockResolvedValue(undefined), asideEntry({ instanceId: "aside-cli-only", config }))}
+      </>,
+    );
     await act(async () => {});
-    const goatTools = rowByLabel(container, "GOAT tools in Aside").textContent;
+    const goatTools = container.querySelector('section[aria-label="GOAT tools in Aside"] [role="status"]')?.textContent;
     expect(goatTools).toContain("no GOAT tools. Add it in the MCP settings of Aside with the address http://127.0.0.1:4242/mcp");
 
     await toggleDiagnostics(container);
@@ -458,7 +465,7 @@ describe("Aside diagnostics & folder grants panel", () => {
         folderGrantsOmitted: 2,
         discoveryErrors: [{ scope: "profiles", kind: "signed_out", message: "Aside CLI is signed out." }],
       }, { onThisMachine: true });
-    });
+    }, { state: "connected" });
 
     const { container } = mountDiagnostics("aside-abort");
 
@@ -467,6 +474,7 @@ describe("Aside diagnostics & folder grants panel", () => {
     await toggleDiagnostics(container);
     await toggleDiagnostics(container);
     expect(attempts).toBe(2);
+    expect(rowByLabel(container, "GOAT tools in Aside").textContent).toContain("Connected");
     expect(container.querySelector('[data-aside-folder-grant="/Users/dev/recovered"]')).not.toBeNull();
     expect(container.querySelector("[data-aside-folder-grants-omitted]")?.textContent).toContain("2");
     expect(container.querySelector("[data-aside-discovery-errors]")?.textContent).toContain("profiles");

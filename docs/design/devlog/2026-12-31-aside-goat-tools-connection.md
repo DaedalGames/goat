@@ -19,7 +19,7 @@ Baseline `31e4a6814f`, CLI 2.26.1224.1830 on macOS.
 2. The script prints no sign-in, no name and no query of an address, because other servers may keep secrets there.
 3. It runs only with a current CLI, for the Aside of this machine and while the app runs. It gives up after 2 s. In a thread it runs
    beside the turn and is dropped with it. A found entry counts for 10 minutes.
-4. A thread says it once. Settings > Providers > Aside always shows the state. No button is shown before it works.
+4. A thread says it once. Settings > Providers > Aside shows a problem above the account, and a working connection in Details. No button is shown before it works.
 5. Next, a client token of a new kind for this one purpose. Alone it lists GOAT's tools. With the ID of a running Aside turn it
    has the rights of that thread. Today only a full-access token can act as an Aside thread.
 6. Then the button. GOAT opens Aside's settings, shows the values to copy, and the person adds the entry. It is not reachable for an agent.

@@ -4,18 +4,11 @@ import { useId, useState, type ReactNode } from "react";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
 import { AsideDiagnosticsPanel, useAsideMachineId } from "./AsideDiagnosticsPanel.tsx";
 import { invalidateAsideDiagnostics, useAsideGoatTools } from "./asideDiagnosticsStore.ts";
-import { Button, ErrorLine, FAINT, INK, Row, Toggle, text } from "./ui.tsx";
+import { Button, ErrorLine, FAINT, Row, Toggle, text } from "./ui.tsx";
 
 const MIN_ASIDE_API_TOKEN_LENGTH = 6;
 
 type OverrideKey = "asideAccount" | "asideProfile" | "asideHost";
-
-const GOAT_TOOLS_TEXT = {
-  connected: "providers.aside.goatTools.connected",
-  missing: "providers.aside.goatTools.missing",
-  off: "providers.aside.goatTools.off",
-  no_tools: "providers.aside.goatTools.noTools",
-} as const satisfies Record<string, WebTranslationKey>;
 
 const TEXT_OVERRIDES: ReadonlyArray<readonly [OverrideKey, WebTranslationKey, string]> = [
   ["asideAccount", "providers.aside.account", "ASIDE_ACCOUNT"],
@@ -62,8 +55,6 @@ export function AsideDetailsFields({ instanceId, config, sharesActiveThread, bus
   }
 
   const goatTools = useAsideGoatTools(instanceId, useAsideMachineId(), [...config].sort().join(","));
-  // Another machine may run a newer GOAT and answer with a state this one does not know.
-  const goatToolsText = goatTools.state ? GOAT_TOOLS_TEXT[goatTools.state] : undefined;
   const tokenErrorId = useId();
   const urlErrorId = useId();
   const hasToken = config.includes("apiToken");
@@ -189,11 +180,9 @@ export function AsideDetailsFields({ instanceId, config, sharesActiveThread, bus
         );
       })}
 
-      {goatToolsText ? (
+      {goatTools.state === "connected" ? (
         <Row label={tr("providers.aside.goatTools")}>
-          <span role="status" style={text(12, goatTools.state === "connected" ? FAINT : INK)}>
-            {tr(goatToolsText, { address: goatTools.address ?? "" })}
-          </span>
+          <span style={text(12, FAINT)}>{tr("providers.aside.goatTools.connected")}</span>
         </Row>
       ) : null}
 
