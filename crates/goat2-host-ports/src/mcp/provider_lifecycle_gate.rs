@@ -367,6 +367,7 @@ pub fn gate_policy_spec(
                 ),
             })
         }
+        super::goat_apps::MANAGE => super::goat_apps::gate_spec(target),
         _ => {
             if let Some((node_id, label)) = target
                 .and_then(|t| t.strip_prefix("host:"))

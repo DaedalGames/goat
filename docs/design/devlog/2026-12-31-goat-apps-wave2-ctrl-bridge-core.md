@@ -1,0 +1,144 @@
+# GOAT Apps Wave 2: owner control and bridges in the host
+
+## Goal
+
+The owner's agents and bots manage apps the way a person does in the window. An app can live on another server or
+have no page at all. It gets its secrets from the Vault only at the moment they are used, and a signed webhook of
+its server wakes the bot or the thread the owner chose. This entry covers the host. The window is
+[Wave 2-Web](https://github.com/goat-si/goat/tree/feat/goat-apps-wave2-sidebar-bridge-web), the base is
+[Wave 1](2026-12-31-goat-apps-platform-core.md).
+
+## Baseline & Audit Evidence
+
+- Baseline `005c7ecbbf7` (2026-12-31), the tip of `feat/goat-apps-platform-core`. GOAT 1 has no apps.
+- The client this has to match is `ea0c316f8d7` (`apps/web/src/goat-apps/{appsApi,types}.ts`).
+- Read from code: the Wave 1 host and that client disagree in seven places, whatever Wave 2 adds.
+
+| # | Client at `ea0c316f8d7` | Host at `005c7ecbbf7` | Now |
+|---|---|---|---|
+| 1 | `close` sends `appId` and `frameGeneration` | wants `bridgeHandle`, and every app frame had generation 1 | takes the client's form, and a generation names one frame |
+| 2 | reads `manifest.remixOf.commitSha` | sends `sha` | `commitSha`, `sha` is still read |
+| 3 | refuses a preview without `mcp` | leaves it out when there are no tools | always there |
+| 4 | needs `bundleId` in the preview of a level 2 app | not sent | sent, the same id the installed app has |
+| 5 | enables a remix without files | refuses it | answers the app with `remix.active` |
+| 6 | reads sidebar pages with `fetch` | no CORS on the render route | the shell the page was opened for may read it |
+| 7 | writes such a page into its own frame page, whose lockdown removes every child frame | puts each page inside a sealing frame | a page that is read comes without the seal |
+
+## Decisions
+
+The plan was audited three times by a reviewer who did not write it (3 P1, then 1 P1, then PASS). What decides:
+
+- **The author's manifest never changes.** The owner's settings lie over it in what a window sees: the endpoint and the
+  list of origins (`set_bridge`), pins, rows and bindings. They are in a table of their own, so an older build still
+  opens the file. What protects a secret is checked when the secret is used, because such a build updates an app
+  without knowing the table.
+- **A binding belongs to a place.** It keeps the slot's target and, for a bearer, the origin it was bound for. If either
+  differs at use, the app has no secret. `set_bridge` to another origin unbinds it.
+- **Nothing outside without the owner.** `set_bridge` is the network grant. A manifest names public https names only. A
+  server on this machine counts only when the owner set it. The caller is the guard of the MCP sign-in: one name
+  resolution, pinned, no redirect, no proxy.
+- **One webhook check in the repository.** The gateway's constant-time HMAC runs for one endpoint and one request and
+  keeps neither. The signed text is `<timestamp>.<body>` when the sender sends a timestamp, else the body, which then
+  has to be a JSON object. A delivery that was accepted is remembered only after the thread took it, in the store of the
+  apps, so a restart does not forget it.
+- **A signed request counts at one webhook.** The signature does not say which one it was made for. Where two webhooks
+  share a key, a request that one of them took is refused at the other with 409. GOAT cannot tell a server that means
+  both from somebody who passes on what they saw, and this way the server hears of it.
+- **A sender that hangs up changes nothing.** The part from the look at the remembered deliveries to the new entry runs
+  in a task of its own, one delivery of a Vault entry at a time.
+- **A webhook speaks for nobody.** Its text reaches the thread in the frame for outside data, as a run of its own that
+  no rule counts as a person's. Managing an app from such a run asks with a card, also in full access.
+- **One owner.** Bots of the owner and agents of the owner have the same rights (CTRL-1). A thread whose lineage the
+  owner does not own is outside, also when it is a bot's. So is a thread that a client from outside GOAT started, or
+  another machine: that machine does not say whether such a client stands behind it there. These threads see an app only
+  with `externalAcp` and manage none.
+- **Window events are not part of the mobile contract.** `goat_apps.changed` and `goat_apps.window` go only to the
+  windows of this machine, as a type of their own.
+- **A Vault value is read for one use.** `resolve_for_app` is the only function that gives one to an app, and
+  `scripts/secret-access.tsv` pins its one caller. It refuses entries that ask before a use or are never shared, logins and
+  cards, values under 8 bytes, and an entry saved for a site when the use does not provably go there. The site of an
+  entry is authenticated with its ciphertext.
+- **What an app says is scrubbed.** The values it was given are taken out of results, errors, sidebar rows and the bodies
+  of webhooks, raw, escaped, URL-encoded, hex and base64, before anything is cut to length, stored or shown.
+- **One session for each app.** The client keeps the MCP session of a server until the server ends it or the address or
+  the secret changes. It sends a request twice only when the server says with 404 that the session is gone, because then
+  nobody looked at it. After a 400 the next call opens a new session. A call whose answer got lost may have run and is
+  not repeated.
+- **One tool to manage apps.** `goat_apps.manage` has one action for each request of the window, and
+  `goat_apps.<action>` is the same call. The gate runs before the key of the call is taken, so the same call can come
+  again once a person answered. A refused call gives its key back, because everything is decided before the first change.
+- **What was agreed to is what happens.** The change is described again under the lock of the app. When the words are not
+  the same any more, nothing changes and the call is refused with `app_changed`. A folder counts in the version it has
+  when it is described. The words name the server, every origin, the slot whose secret goes there and the whole command of
+  a program.
+- **An unknown field is refused.** An agent that names another machine or misspells a list would else change something it
+  did not mean.
+
+## The wire
+
+`POST /api/apps/rpc/{op}` with the UI token, as `appsApi.ts` at `ea0c316f8d7` sends and reads it. An error is
+`{code, message}`. A body may be `{}` or missing where nothing is required.
+
+| Request | Body | Answer |
+|---|---|---|
+| `preview_local` | `{path}` | `{path, manifest, bundleId, bundleBytes}`, the path as it was sent |
+| `install_local` | `{path, bundleId?}` | `{app}`. `bundle_changed` when the folder is not what was previewed |
+| `pin_rail` | `{appId, slot: rail or sidebar, pinned}` | `{app}` |
+| `set_bridge` | `{appId, remoteMcp?, network: {allowlist}}` | `{app}` |
+| `bind_secret` | `{appId, slot, vaultKeyRef}`, null unbinds | `{app}` with the id of the entry, never a value |
+| `bind_webhook` | `{appId, hookId, target}`, null unbinds | `{app}` |
+| `call_tool` | `{appId, tool, args?}` | `{ok, app, notice, result}`. `ok` is false when the tool says `isError` |
+
+`app` is `InstalledGoatApp` of `types.ts`, with `railPinned`, `sidebarPinned`, `sidebarItems`, `secretBindings` and
+`webhookBindings`.
+
+## For authors of a bridge
+
+- The server speaks MCP over Streamable HTTP with `initialize`, and gets `Authorization: Bearer <secret>` with each request.
+  A tool has 60 seconds, an answer 1 MiB. Rows for the sidebar go into `_meta["goat/sidebarItems"]` of a result.
+- A webhook is `POST /api/apps/webhooks/{appId}/{hookId}` with at most 64 KiB and 60 times a minute. `<name>-Signature`
+  holds the HMAC-SHA256 in hex, with or without `sha256=`. The key is the text of the secret as it is shown, a
+  `whsec_` included.
+- Send `<name>-Timestamp` in Unix seconds and sign `<timestamp>.<body>`. It may be five minutes old and one minute
+  ahead. Without it the body is signed alone and has to be a JSON object with an id of its own, because the same body
+  counts as a repetition for 72 hours.
+- Send one event to one webhook. The address is not signed, so a second webhook with the same key refuses the same time
+  and body with 409 `used_elsewhere`. A name of the webhook in the body makes it another request.
+- 200 means taken, with `repeated: true` when it was taken before. 401, 404 and 409 will not change by trying again. 429
+  and 503 say in `Retry-After` when to try again.
+
+## Active Branches/SHAs
+
+| Branch | Owner | Scope | Tip |
+|---|---|---|---|
+| `feat/goat-apps-wave2-ctrl-bridge-core` | Wave 2-Core | this entry | in work |
+
+## Verification Proofs
+
+NOT RUN: everything, the work has just started.
+
+## Open Gaps
+
+1. The pull request will be over the 500-line limit, as Wave 1 was.
+2. The hosted web has no route to any request of apps over Pen. It was so in Wave 1.
+3. The web client does not know `goat_apps.window` yet, so an agent that opens an app asks a window that does not
+   answer. An app that declares `ui.sidebar` is written into the client's own frame page. That page's policy and lockdown
+   come first, so there the allowlist, WebAssembly and `fetch` of bundle files do not work.
+4. A server elsewhere reaches the webhook route only through a tunnel that keeps the local Host name. The isolated
+   listener and the Pen relay serve `/v1/hooks` only. `GOAT2_ALLOWED_HOSTS` can name the Host of a tunnel.
+5. MCP servers that speak only revision 2026-07-28, which has no `initialize`, are refused.
+6. A server can hand a secret it was given back in pieces. Scrubbing covers whole values only.
+7. The bot or thread a webhook wakes reads a stranger's words with the rights it has. The frame around them and the card
+   for managing apps do not stop an agent in full access from following them with its other tools. The owner should
+   choose a bot with few rights for a bridge that strangers can write to.
+8. A crash between the wake and the new entry in the store lets the same delivery wake once more.
+9. A page that is on screen keeps the network policy it came with after `set_bridge` until its window loads it again. It
+   loses storage and tools at once.
+10. `goat2` writes a history of the uses of Vault entries since 2026-12-31 (`vault/audit.rs`). The baseline of this branch
+    has none, so `resolve_for_app` has to write its line there when the branches meet.
+11. The window takes public https addresses only (`BridgeSettings.tsx`). It shows an app that an agent connected to a
+    server on this computer as blocked, although it works.
+12. A thread that a client from outside starts is known by the mark `thread.launch` writes on it. When the store of
+    external jobs does not open, the mark is missing (`external_jobs.rs`) and the thread counts as the owner's. The check
+    that other tools of this machine use alone, `authorize_local_owner`, does not look at the mark at all. Both are so in
+    `goat2` and are not changed here.

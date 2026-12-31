@@ -34,8 +34,11 @@ use items::{Identity, VaultItem, is_listed_by_name, is_read_by_name};
 use records::{MigrationState, VaultCore};
 
 pub(crate) mod envelope;
+mod for_app;
 pub mod items;
 pub(crate) mod records;
+
+pub use for_app::{AppUse, AppValue, AppValueError};
 
 /// Metadata index filename inside `<data_dir>/secrets`.
 const INDEX_FILENAME: &str = "managed-secrets.json";

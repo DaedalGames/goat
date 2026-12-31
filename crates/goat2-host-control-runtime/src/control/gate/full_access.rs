@@ -15,7 +15,7 @@ use crate::core::Host;
 /// asks. Gates that already ran directly in full-access keep doing so for every full-access
 /// caller.
 pub(super) fn lifted_for_person(path: &str, target: Option<&str>) -> bool {
-    matches!(path, "bot.create" | "bot.update")
+    matches!(path, "bot.create" | "bot.update" | "goat_apps.manage")
         || (path == "provider.login" && target.is_some_and(|t| t.starts_with("aside:")))
 }
 

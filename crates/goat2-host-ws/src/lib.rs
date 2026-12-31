@@ -17,6 +17,7 @@ pub mod channel_oauth_http;
 pub mod chrome_bridge_http;
 pub mod connectors_http;
 pub mod fleet_routing_http;
+pub mod goat_apps_http;
 pub mod google_disconnect_http;
 #[cfg(test)]
 mod google_disconnect_http_tests;
