@@ -16,10 +16,8 @@ import { agentName, agentTask } from "./agentTitle.ts";
 import "./workerGraph.css";
 
 interface Row {
-  node: WorkerNode;
-  status: string;
-  children: Row[];
-  parent: WorkerNode;
+  node: WorkerNode; parent: WorkerNode;
+  status: string; children: Row[];
 }
 
 function title({ card, agent, key }: WorkerNode) {
@@ -78,13 +76,23 @@ export function useWorkerGraph(client: HostClient, threadId: string, entries: re
     if (!page.remaining || !id) return [];
     const owner = threadKey(id, page.nodeId ? { nodeId: page.nodeId } : null);
     if (!graph.owners.has(owner)) return [];
-    return [{ page, owner, name: cards[owner]?.title || id, load: () =>
-      pager.nextChildren(id, page.nodeId, Boolean(page.subagents)) }];
+    return [{ page, owner, name: cards[owner]?.title || id, load: () => pager.nextChildren(id, page.nodeId, Boolean(page.subagents)) }];
   });
   return { ...graph, tree, machine, held };
 }
 
 type Graph = NonNullable<ReturnType<typeof useWorkerGraph>>;
+
+export function AgentStopButton({ graph, onStop }: { graph: Graph | undefined; onStop: () => void }) {
+  const t = useWebT();
+  const scoped = graph && (graph.launched > 0 || graph.liveDetails.some(entry => entry.parentThreadId !== graph.tree.key));
+  const label = t(scoped ? "agents.graph.stopDirect" : "agents.stopAll");
+  const button = <button type="button" aria-label={label} onClick={onStop}
+    className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-2">
+    <svg aria-hidden="true" viewBox="0 0 12 12" className="size-3 fill-current"><rect x="2" y="2" width="8" height="8" rx="1.5" /></svg>
+  </button>;
+  return <Tooltip><TooltipTrigger render={button} /><TooltipPopup>{label}</TooltipPopup></Tooltip>;
+}
 
 export function HistoryPages({ graph }: { graph: Graph }) {
   const t = useWebT();

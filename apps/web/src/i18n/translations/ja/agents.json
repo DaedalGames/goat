@@ -49,6 +49,7 @@
   "agents.graph.live": "ライブグラフ",
   "agents.graph.noSubs": "実行中のサブエージェントはいません",
   "agents.graph.root": "親スレッド",
+  "agents.graph.stopDirect": "このスレッドのサブエージェントを停止",
   "agents.graph.subs": "サブエージェントのみ",
   "agents.group.attention": "要確認",
   "agents.group.completed": "完了",

@@ -49,6 +49,7 @@
   "agents.graph.live": "Live-Graph",
   "agents.graph.noSubs": "Keine aktiven Unteragenten",
   "agents.graph.root": "Koordinator",
+  "agents.graph.stopDirect": "Unteragenten dieses Threads stoppen",
   "agents.graph.subs": "Nur Unteragenten",
   "agents.group.attention": "Aufmerksamkeit nötig",
   "agents.group.completed": "Abgeschlossen",

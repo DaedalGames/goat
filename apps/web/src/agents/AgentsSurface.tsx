@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import type { BotProfile, ServerProviderEntry } from '@goat2/contracts-rs'
 import { useWebT, webT } from '../i18n/index.ts'
-import { WorkerGraph, HistoryPages, type useWorkerGraph } from './WorkerGraph.tsx'
+import { WorkerGraph, HistoryPages, AgentStopButton, type useWorkerGraph } from './WorkerGraph.tsx'
 import { AgentDetail, type LoadAgentDetail } from './AgentDetail'
 import { AgentsVirtualList, orderAgentsForList } from './AgentsVirtualList'
 import type { AgentEntry, AgentProjection } from './model'
@@ -114,18 +114,7 @@ export function AgentsSurface(props: AgentsSurfaceProps) {
   const partial = !projection.complete || projection.nativeAgentsTruncated || projection.nativeAgentsDropped > 0
   const canStopAll = Boolean(controller && projection.entries.some(entry => stopTarget(entry)))
   const hasNotice = partial || projection.stale || pending.size > 0 || results.size > 0
-  const stopAllButton = canStopAll ? (
-    <button
-      type="button"
-      aria-label={t('agents.stopAll')}
-      className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-      onClick={() => void submit(projection.entries)}
-    >
-      <svg aria-hidden="true" viewBox="0 0 12 12" className="size-3 fill-current">
-        <rect x="2" y="2" width="8" height="8" rx="1.5" />
-      </svg>
-    </button>
-  ) : null
+  const stopAllButton = canStopAll ? <AgentStopButton graph={graph} onStop={() => void submit(projection.entries)} /> : null
   const activeProvider = active ? (providers.find(p => p.instanceId === active.providerInstanceId) ?? null) : null
   return <section ref={section} aria-label={t('agents.surfaceAria')} className="flex h-full min-h-0 min-w-0 flex-col bg-background text-foreground">
     {hasNotice && (

@@ -147,6 +147,7 @@ it('keeps only live workers in the graph and restores searchable history for 190
     expect(panel.querySelectorAll('[data-agent-row]')).toHaveLength(0)
     expect(panel.textContent).toContain('Launched 2 · Subagents 3')
     expect(panel.textContent).toContain('190 past workers hidden')
+    expect(panel.querySelector('button[aria-label="Stop this thread’s subagents"]')).not.toBeNull()
     expect(panel.querySelector('li li button')?.textContent).toContain('Check narrow panels')
     await userEvent.click(page.getByRole('button', { name: 'Subagents only' }))
     expect(panel.querySelectorAll('button[data-worker]')).toHaveLength(3)

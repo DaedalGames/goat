@@ -49,6 +49,7 @@
   "agents.graph.live": "Graphe en direct",
   "agents.graph.noSubs": "Aucun sous-agent actif",
   "agents.graph.root": "Coordinateur",
+  "agents.graph.stopDirect": "Arrêter les sous-agents de ce fil",
   "agents.graph.subs": "Sous-agents seuls",
   "agents.group.attention": "Attention requise",
   "agents.group.completed": "Terminés",

@@ -822,7 +822,7 @@ export function V1AgentsDetailsSection({
                           (candidate) => candidate.instanceId === agent.providerInstanceId,
                         ) ?? null
                       }
-                      onSelect={() => openAgentAndClose(agent.key)}
+                      onSelect={() => openAgentAndClose(agent.key, true)}
                     />
                   ))}
                 </ul>

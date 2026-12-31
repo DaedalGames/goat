@@ -49,6 +49,7 @@
   "agents.graph.live": "Grafo ao vivo",
   "agents.graph.noSubs": "Nenhum subagente ativo",
   "agents.graph.root": "Coordenador",
+  "agents.graph.stopDirect": "Parar os subagentes desta conversa",
   "agents.graph.subs": "Só subagentes",
   "agents.group.attention": "Requer atenção",
   "agents.group.completed": "Concluídos",

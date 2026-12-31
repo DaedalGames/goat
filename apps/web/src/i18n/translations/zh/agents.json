@@ -49,6 +49,7 @@
   "agents.graph.live": "实时图谱",
   "agents.graph.noSubs": "当前没有活动的子代理",
   "agents.graph.root": "协调线程",
+  "agents.graph.stopDirect": "停止此会话的子代理",
   "agents.graph.subs": "仅子代理",
   "agents.group.attention": "需要关注",
   "agents.group.completed": "已完成",
