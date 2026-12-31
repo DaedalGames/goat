@@ -20,7 +20,8 @@ export async function resolveSelector(
     const match = findByRoleSelector(obs, roleQuery);
     if (!match) return { backendNodeId: null };
     const others = { ...obs, elements: obs.elements.filter((el) => el !== match) };
-    return !named && findByRoleSelector(others, roleQuery) ? "target_ambiguous" : match;
+    if (!named && findByRoleSelector(others, roleQuery)) return "target_ambiguous";
+    return { backendNodeId: match.backendNodeId, frameId: match.frameId };
   }
   const found = await port.querySelector(tabRef, selector);
   if ("kind" in found) return found.reason;
