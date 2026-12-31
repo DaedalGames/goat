@@ -18,7 +18,19 @@ site, the kind and the owner's rule together with the value.
 - **A use is written down before the value leaves.** If the line in `vault-audit.jsonl` cannot be written, the value stays. The
   lines are a hash chain: a changed or missing line shows, but somebody who can write the file can make the whole chain again.
 
+- **A rule makes a raw value a typed item.** Only an item seals its rule, so the value is sealed again as one. A new name or
+  description alone changes nothing about the record. A card can never be used without asking.
+- **The rule and the history line share one lock.** The rule is read again under the lock that writes the line, so nobody can
+  change or delete the entry in between.
+- **A lock needs a passphrase.** A locked Vault gives no value until the passphrase is entered. The MCP sign-ins, which share its
+  key, go on. With the system keychain nothing could unlock it before the next start, so it cannot be locked there.
+- **A secret typed into a message stays in memory.** The message carries a one-time ref for 15 minutes. A ref works in desktop
+  and phone apps, not on web pages, because the command names no site.
+
 ## Known limits
+
+- Showing a stored value needs a confirmation on this computer, which no host can ask for yet. The command answers
+  `confirmation_required`.
 
 - Media generation and speech read their own provider key by name, also when an agent starts the generation. The key goes only to
   that provider. "Never share" stops this use, but "ask every time" does not, and it is not written down.

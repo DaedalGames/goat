@@ -756,6 +756,12 @@ fn a_person_changes_the_rule_of_an_entry_and_its_value_stays() {
         (sealed.domain.as_deref(), value().as_str()),
         (Some("api.example"), CANARY_INITIAL)
     );
+    for (site, found) in [("api", 1), ("cdn", 1), ("www", 0)] {
+        let listed = place
+            .vault
+            .items_for_origin(&format!("https://{site}.example"));
+        assert_eq!(listed.unwrap().len(), found, "{site}");
+    }
     // Only what the change names is different.
     let asks = change(
         &raw.id,
@@ -874,4 +880,52 @@ fn a_shown_code_and_every_use_stand_in_the_history() {
         .vault
         .record_use(&key.id, None, "https://api.example", false);
     assert_eq!(gone, Err(VaultError::NotFound));
+}
+
+#[test]
+fn a_locked_vault_gives_nothing_until_the_right_passphrase() {
+    let dir = tempfile::tempdir().unwrap();
+    let phrase = |text: &str| HostSecret::new(text.to_owned());
+    let keys = VaultBackend::PassphraseKdf(phrase("correct horse")).into_keys();
+    let open = || {
+        let clock = fixed_clock(1_764_637_200_000).0;
+        ManagedSecretsVault::open_with_keys(dir.path().into(), clock, keys.clone()).unwrap()
+    };
+    let vault = open();
+    let raw = vault.create(secret("KEY", Some("api.example"))).unwrap();
+    vault.lock().unwrap();
+    // Each command opens the Vault anew.
+    for vault in [vault, open()] {
+        assert!(vault.is_locked());
+        assert_eq!(vault.list().unwrap().len(), 1);
+        let site = vault.resolve_for_origin(&raw.id, "https://api.example");
+        assert_eq!(
+            site.unwrap_err(),
+            ResolveSecretError::Vault(VaultError::Locked)
+        );
+        assert_eq!(
+            vault.read_secret_value_by_name("KEY"),
+            Err(VaultError::Locked)
+        );
+        assert_eq!(vault.rotate(&raw.id, "new".into()), Err(VaultError::Locked));
+        assert_eq!(vault.current_code(&raw.id), Err(VaultError::Locked));
+        assert_eq!(vault.create(secret("NEW", None)), Err(VaultError::Locked));
+        let auto = serde_json::from_str(r#"{"agentAccess": "auto_use"}"#).unwrap();
+        assert_eq!(
+            vault.update_metadata(&raw.id, auto),
+            Err(VaultError::Locked)
+        );
+        vault.unlock(phrase("wrong horse")).unwrap();
+        assert!(vault.is_locked());
+    }
+    // The MCP sign-ins use the same key and go on.
+    let other = VaultCore::new(dir.path(), keys.clone().unwrap());
+    let record = managed_record(&raw);
+    assert!(other.open_record(&record).unwrap().is_some());
+    open().unlock(phrase("correct horse")).unwrap();
+    assert!(open().read_secret_value_by_name("KEY").unwrap().is_some());
+
+    let place = Place::new();
+    assert_eq!(place.vault.lock(), Err(VaultError::Unavailable));
+    assert!(!place.vault.is_locked());
 }

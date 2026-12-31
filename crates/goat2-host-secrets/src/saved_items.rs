@@ -17,7 +17,7 @@ use zeroize::Zeroizing;
 
 use crate::authenticator::AuthenticatorSetup;
 use crate::requests::{Clock, normalize_secret_origin};
-use crate::vault::items::{fits_site, is_never_shared, is_read_by_name, listed_kind};
+use crate::vault::items::{is_listed_for, is_never_shared, is_read_by_name, listed_kind};
 use crate::vault::{ManagedSecretsVault, Picked, VaultError};
 
 /// Most items offered for one request. Clients show no more.
@@ -115,8 +115,7 @@ impl SavedItems {
                     None => is_read_by_name(&kind),
                     Some(wanted) => kind == *wanted,
                 };
-                fits && !is_never_shared(entry)
-                    && fits_site(&kind, entry.domain.as_deref(), &origin)
+                fits && !is_never_shared(entry) && is_listed_for(entry, &origin)
             });
             let choices = entries.into_iter().map(|entry| VaultChoiceSummary {
                 id: entry.id,

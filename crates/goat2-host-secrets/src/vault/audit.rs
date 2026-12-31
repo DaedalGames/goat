@@ -226,6 +226,10 @@ impl ManagedSecretsVault {
         let _dir_guard = self.dir_lock.lock().unwrap_or_else(|p| p.into_inner());
         blocking(|| {
             let held = self.core.hold()?;
+            // A raw value is not opened again below.
+            if self.is_locked() {
+                return Err(VaultError::Locked);
+            }
             let mut index = self.read_index()?;
             let entry = index.entries.iter_mut().find(|entry| entry.id == id);
             let entry = entry.ok_or(VaultError::NotFound)?;

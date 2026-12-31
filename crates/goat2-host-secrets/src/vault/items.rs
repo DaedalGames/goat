@@ -341,6 +341,13 @@ pub(crate) fn fits_site(kind: &VaultItemKind, domain: Option<&str>, origin: &str
     pays_anywhere || saved_for_origin(domain, origin)
 }
 
+/// [fits_site] by the list alone, with the other hosts of an API key.
+pub(crate) fn is_listed_for(entry: &ManagedSecretEntry, origin: &str) -> bool {
+    let mut hosts = entry.vault.iter().flat_map(|vault| &vault.allowed_hosts);
+    fits_site(&listed_kind(entry), entry.domain.as_deref(), origin)
+        || hosts.any(|host| saved_for_origin(Some(host), origin))
+}
+
 /// What two items may not share.
 pub(super) struct Identity<'a> {
     pub kind: VaultItemKind,

@@ -30,7 +30,10 @@ use super::migration::{managed_record, plaintext_names};
 use super::requests::{Clock, normalize_secret_origin};
 use super::store::{FileSecretStore, write_verified};
 use envelope::Format;
-use items::{Identity, VaultItem, fits_site, is_listed_by_name, is_never_shared, is_read_by_name};
+use items::{
+    Identity, VaultItem, fits_site, is_listed_by_name, is_listed_for, is_never_shared,
+    is_read_by_name,
+};
 use records::{MigrationState, VaultCore};
 
 mod audit;
@@ -425,7 +428,7 @@ impl ManagedSecretsVault {
         entries.retain(|entry| {
             is_listed_by_name(entry)
                 && !is_never_shared(entry)
-                && saved_for_origin(entry.domain.as_deref(), canonical_origin)
+                && is_listed_for(entry, canonical_origin)
         });
         Ok(entries)
     }
