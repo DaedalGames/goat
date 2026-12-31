@@ -414,25 +414,21 @@ describe("debugger: error mapping & orphan reconciliation", () => {
       nothingSent: true,
     });
 
-    // 5. Compositor screenshot timeout -> capture_surface_unavailable
-    const captureStarted = deferred();
-    const h4 = createHarness({
-      sendCommandHandler: async (_t, method) => {
-        if (method === "Page.captureScreenshot") {
-          captureStarted.resolve();
-          return new Promise<Record<string, unknown>>(() => {}); // A hung compositor
-        }
-        return {};
-      },
-    });
-    await h4.dbg.attachTab(10);
-    const shotPromise = h4.dbg.sendCommand(10, "Page.captureScreenshot");
-    const caughtPromise = shotPromise.catch((e: unknown) => e);
-    await captureStarted.promise;
-    await h4.clock.advanceAsync(CAPTURE_SCREENSHOT_TIMEOUT_MS + 50);
-    const err = await caughtPromise;
-    expect(err).toBeInstanceOf(BridgeOperationError);
-    expect((err as BridgeOperationError).code).toBe("capture_surface_unavailable");
+    // 5. A hung capture ends with its budget, or at once when a person takes the tab
+    for (const [budgetMs, waitMs, code] of [[4_000, 4_000, "capture_surface_unavailable"], [60_000, CAPTURE_SCREENSHOT_TIMEOUT_MS, "capture_surface_unavailable"], [4_000, 3_500, "user_in_control"]] as const) {
+      const chrome = new FakeChromeDebugger();
+      const h4 = createHarness({ chrome });
+      await h4.dbg.attachTab(10);
+      const capture = chrome.hold("Page.captureScreenshot");
+      let ended: unknown;
+      void h4.dbg.sendCommand(10, "Page.captureScreenshot", {}, undefined, budgetMs).catch((e: unknown) => { ended = e; });
+      await capture.started;
+      await h4.clock.advanceAsync(waitMs - 1);
+      expect(ended).toBeUndefined();
+      if (code === "user_in_control") await h4.humanYield.triggerYield(10, "take_over_button");
+      else await h4.clock.advanceAsync(1);
+      expect(ended).toMatchObject({ code });
+    }
 
     // 6. Discarded tab -> tab_discarded
     const h5 = createHarness({

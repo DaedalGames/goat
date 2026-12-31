@@ -376,6 +376,8 @@ pub(crate) async fn freeze(handle: &TabHandle, on: bool) -> Result<(), ()> {
 
 /// Longest a capture waits for a page that still moves although its scripts and animations are off.
 const SETTLE_BUDGET: std::time::Duration = std::time::Duration::from_millis(2_500);
+/// Least time a second try is worth. An attached Chrome refuses to read the page in a request's last second.
+const RETRY_NEEDS: std::time::Duration = std::time::Duration::from_secs(2);
 const SETTLE_PAUSE: std::time::Duration = std::time::Duration::from_millis(100);
 const MOVED: &str = "transient_frame_navigation";
 const TIMED_OUT: &str = "capture_timeout";
@@ -385,7 +387,12 @@ const FULL_PAGE_CAPTURE_BUDGET: std::time::Duration = std::time::Duration::from_
 
 /// Why an attached Chrome gave no picture. Its extension puts the reason in front of the message, and gives up a moment
 /// before the budget here is over.
-fn no_picture(message: &str) -> &'static str {
+fn no_picture(error: &CdpError) -> &'static str {
+    let message = match error {
+        CdpError::Timeout => return TIMED_OUT,
+        CdpError::Protocol { message, .. } => message,
+        _ => return "unavailable",
+    };
     match message.split_once(':').unwrap_or_default() {
         // The capture and the request around it run on two timers, and either can end first.
         ("timeout", _) => TIMED_OUT,
@@ -408,7 +415,11 @@ async fn capture_at_rest(handle: &TabHandle, full_page: bool) -> Result<(Collect
     let mut timed_out = false;
     loop {
         match capture_frozen(handle, full_page).await {
-            Err(refusal) if refusal["reason"] == TIMED_OUT && !timed_out => {
+            Err(refusal)
+                if refusal["reason"] == TIMED_OUT
+                    && !timed_out
+                    && tokio::time::Instant::now() + RETRY_NEEDS < handle.deadline =>
+            {
                 timed_out = true;
             }
             Err(refusal)
@@ -461,16 +472,13 @@ async fn capture_frozen(handle: &TabHandle, full_page: bool) -> Result<(Collecte
         CAPTURE_BUDGET
     };
     let until = tokio::time::Instant::now() + budget;
-    let shot = match handle
+    let shot = handle
         .cdp_raw("Page.captureScreenshot", params, until)
         .await
-    {
-        Ok(shot) => shot,
-        Err(CdpError::Timeout) if until < handle.deadline => return Err(refused(TIMED_OUT)),
-        Err(CdpError::Timeout) => return Err(refused("expired")),
-        Err(CdpError::Protocol { message, .. }) => return Err(refused(no_picture(&message))),
-        Err(_) => return Err(refused("unavailable")),
-    };
+        .map_err(|error| match no_picture(&error) {
+            TIMED_OUT if until >= handle.deadline => refused("expired"),
+            reason => refused(reason),
+        })?;
     let mutations = handle.call_world(WATCH_STOP_FN, &[]).await;
     if Screening::of(handle).await != screening {
         return Err(because(MOVED, "page_changed", "verify", Some(&before)));
