@@ -461,12 +461,13 @@ pub(super) async fn run_select(handle: &TabHandle, request: &Map<String, Value>)
         return lost_channel();
     }
     let said = step("kept").await;
+    let moved = documents_of(&on) != documents;
     // A tab that is gone, or crashed and was loaded again, says nothing about the choice.
     let (now, dialog) = on
         .with_tab(|t| (Some(t.session_id.clone()), t.dialog.is_some()))
         .unwrap_or_default();
     // "gone": the list or its page went away with the choice, as a menu that navigates does.
-    let left = said == "gone" || (said.is_empty() && !dialog && documents_of(&on) != documents);
+    let left = said == "gone" || (said.is_empty() && !dialog && moved);
     if now == session && (left || said == "ok") {
         dispatched_ok(&handle.request_id, None)
     } else {
