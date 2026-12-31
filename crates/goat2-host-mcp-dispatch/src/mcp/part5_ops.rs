@@ -41,9 +41,7 @@ use worktree::{handle_worktree_handoff, handle_worktree_restore, handle_worktree
 mod project_clone;
 use project_clone::handle_project_clone;
 pub(crate) mod project_delete_approval;
-use project_delete_approval::{
-    caller_live_for_approval, ensure_delete_human_approval, ensure_project_delete_human_approval,
-};
+use project_delete_approval::{ensure_delete_human_approval, ensure_project_delete_human_approval};
 mod project_delete;
 use project_delete::{
     check_project_delete_preconditions, handle_project_delete, lookup_project_delete_replay,
@@ -507,7 +505,7 @@ async fn handle_thread_delete(host: &Host, caller: &Caller, args: Value) -> Surf
         ),
         REQUEST_CONTEXT_MAX_CHARS,
     );
-    if let Err(result) = ensure_delete_human_approval(
+    let _fenced = match ensure_delete_human_approval(
         host,
         caller,
         scope,
@@ -518,12 +516,9 @@ async fn handle_thread_delete(host: &Host, caller: &Caller, args: Value) -> Surf
     )
     .await
     {
-        return result;
-    }
-    let _fenced = host.fence_lock(&caller.thread_id).lock_owned().await;
-    if !caller_live_for_approval(host, caller) {
-        return refusal::precondition("no_active_run", "The calling run has ended.");
-    }
+        Ok(fenced) => fenced,
+        Err(result) => return result,
+    };
     if let Err(e) = authorize_thread_delete(host, caller, &args.thread_id) {
         return SurfaceResult::Error { error: *e };
     }

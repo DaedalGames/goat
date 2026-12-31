@@ -426,7 +426,7 @@ pub(super) async fn handle_project_delete(
 
     // 3. Outside a person's full-access run a person approves this call. A pending approval never
     //    burns `clientRequestId`.
-    if let Err(needs_or_denied) = ensure_project_delete_human_approval(
+    let _fenced = match ensure_project_delete_human_approval(
         host,
         caller,
         &project,
@@ -436,7 +436,11 @@ pub(super) async fn handle_project_delete(
     )
     .await
     {
-        return needs_or_denied;
+        Ok(fenced) => fenced,
+        Err(needs_or_denied) => return needs_or_denied,
+    };
+    if let Err(err) = authorize_local_owner(host, caller, "Deleting a project") {
+        return (*err).into();
     }
 
     let (key_str, project_key) = match project_delete_idempotency_key(caller, &args) {
@@ -453,10 +457,6 @@ pub(super) async fn handle_project_delete(
     // Re-check durable replay under the per-key guard.
     if let Some(replayed) = lookup_project_delete_replay(host, caller, &projects, &args).await {
         return replayed;
-    }
-
-    if let Err(e) = host.fence(caller).await {
-        return *e;
     }
 
     let (_, idle_thread_count) =

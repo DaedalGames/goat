@@ -552,7 +552,7 @@ mod tests {
         let launch = |thread: &ThreadId, machine: Option<&str>| {
             let lineage = json!({
                 "kind": "launch", "threadId": thread.as_str(), "environmentId": machine,
-                "environmentLabel": machine,
+                "environmentLabel": machine, "threadTitle": null,
             });
             let lineage = serde_json::from_value(lineage).unwrap();
             let thread = new(ThreadKind::User, None, Some(lineage));

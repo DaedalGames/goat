@@ -1098,7 +1098,7 @@ async fn h28_dynamic_workflow_fails_closed_on_windows() {
     assert_eq!(err.code(), ERR_WORKFLOW_SANDBOX_REQUIRED);
 }
 
-/// Paths outside the workspace need a person for every single call, also in a full-access thread.
+/// Outside full access, paths outside the workspace need a person for every single call.
 #[cfg(unix)]
 #[tokio::test]
 async fn workflow_run_asks_a_person_for_each_path_outside_the_workspace() {

@@ -213,7 +213,7 @@
         }
       }
     ],
-    "guide": "Top-level owner threads only. Pass an alias with source goat from goat_ssh_host_list's sshTargets. Forgetting a host that is already gone reports removed false. Reconcile with ssh.host_list.",
+    "guide": "Top-level owner threads and owner bots only. Pass an alias with source goat from goat_ssh_host_list's sshTargets. Forgetting a host that is already gone reports removed false. Reconcile with ssh.host_list.",
     "annotations": {
       "title": "Forget an SSH host",
       "idempotentHint": true,

@@ -11,6 +11,8 @@ use goat2_contracts::{
     text::clamp_chars,
 };
 
+use tokio::sync::OwnedMutexGuard;
+
 use crate::api::{Caller, ErrorCode, Handoff, NextCall, SurfaceResult};
 use crate::core::Host;
 
@@ -136,7 +138,9 @@ pub(super) fn delete_approval_standing_in(
 }
 
 pub(crate) fn caller_live_for_approval(host: &Host, caller: &Caller) -> bool {
+    let archived = |card: goat2_contracts::ThreadCard| card.archived_at.is_some();
     !host.is_shutting_down()
+        && !host.store().card(&caller.thread_id).is_none_or(archived)
         && host.runtime_of(&caller.thread_id).is_some_and(|rt| {
             rt.active_run.as_ref() == Some(&caller.run_id)
                 && rt.process_generation == caller.process_generation
@@ -155,14 +159,17 @@ pub(super) async fn ensure_project_delete_human_approval(
     force: bool,
     idle_thread_count: usize,
     client_request_id: &str,
-) -> Result<(), SurfaceResult> {
+) -> Result<OwnedMutexGuard<()>, SurfaceResult> {
     let active_code_cell = super::super::code_run::current_active_code_cell();
-    let scope = project_delete_approval_scope(
+    let mut scope = project_delete_approval_scope(
         client_request_id,
         &project.id,
         force,
         active_code_cell.as_ref(),
     );
+    if force {
+        scope.push_str(&format!(":threads={idle_thread_count}"));
+    }
     let summary = clamp_chars(
         &format!("Delete project '{}'?", project.title.as_str()),
         NEEDS_YOU_SUMMARY_MAX_CHARS,
@@ -234,6 +241,16 @@ async fn declined_before(
     .map_err(|()| unchecked(path))
 }
 
+/// The mode the write gate reads: the thread's mode within the ceiling of its running turn.
+fn in_full_access(host: &Host, caller: &Caller) -> bool {
+    let turn = format!("{}:{}", caller.thread_id, caller.run_id);
+    let full = goat2_contracts::RuntimeMode::FullAccess;
+    crate::grants::full_access_mode_now(host, &caller.thread_id)
+        && crate::control::exec_approval::global_control_exec_policy_gate()
+            .effective_turn_mode(&turn, &full)
+            == full
+}
+
 fn unchecked(path: &str) -> SurfaceResult {
     SurfaceResult::err(
         ErrorCode::Unavailable,
@@ -253,7 +270,8 @@ fn declined(path: &str) -> SurfaceResult {
 }
 
 /// Passes a deletion in a full-access run a person stands behind (owner 2026-12-31). Every other
-/// run needs a person's approval of this exact call.
+/// run needs a person's approval of this exact call. The returned run fence keeps the run and its
+/// mode as they were checked for as long as the caller holds it.
 #[allow(clippy::result_large_err)] // reason: the shared MCP refusal type is returned by value
 pub(crate) async fn ensure_delete_human_approval(
     host: &Host,
@@ -263,9 +281,9 @@ pub(crate) async fn ensure_delete_human_approval(
     reason: String,
     handoff_title: String,
     path: &'static str,
-) -> Result<(), SurfaceResult> {
+) -> Result<OwnedMutexGuard<()>, SurfaceResult> {
     let active_code_cell = super::super::code_run::current_active_code_cell();
-    let _fenced = host.fence_lock(&caller.thread_id).lock_owned().await;
+    let fenced = host.fence_lock(&caller.thread_id).lock_owned().await;
     if !caller_live_for_approval(host, caller) {
         return Err(SurfaceResult::err(
             ErrorCode::FailedPrecondition,
@@ -275,14 +293,12 @@ pub(crate) async fn ensure_delete_human_approval(
         ));
     }
 
-    if crate::grants::full_access_mode_now(host, &caller.thread_id)
-        && crate::grants::full_access_person_run(host, caller).await
-    {
+    if in_full_access(host, caller) && crate::grants::full_access_person_run(host, caller).await {
         if declined_before(host, caller, &scope, &summary, path).await? {
             return Err(declined(path));
         }
-        return match crate::grants::full_access_mode_now(host, &caller.thread_id) {
-            true => Ok(()),
+        return match in_full_access(host, caller) {
+            true => Ok(fenced),
             false => Err(crate::grants::mode_changed()),
         };
     }
@@ -374,7 +390,7 @@ pub(crate) async fn ensure_delete_human_approval(
     .map_err(|()| unchecked(path))?;
 
     match standing {
-        DeleteApprovalStanding::Allowed => Ok(()),
+        DeleteApprovalStanding::Allowed => Ok(fenced),
         DeleteApprovalStanding::Declined => Err(declined(path)),
         DeleteApprovalStanding::Pending(id) | DeleteApprovalStanding::Ask(id) => {
             Err(SurfaceResult::NeedsHuman {
