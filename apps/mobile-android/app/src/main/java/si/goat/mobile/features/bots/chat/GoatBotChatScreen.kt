@@ -1,5 +1,6 @@
 package si.goat.mobile.features.bots.chat
 
+import si.goat.mobile.designsystem.components.dismissKeyboardOnChatTouch
 import si.goat.mobile.designsystem.components.hideKeyboardOnTap
 import si.goat.mobile.designsystem.components.ownsKeyboard
 import androidx.compose.ui.res.stringResource
@@ -382,16 +383,18 @@ private fun GoatBotChatScreenContent(
             }
             HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
         }
-        GoatBotChatTopBanners {
-            BotPoolFailoverBanner(snapshot)
-            BotProactiveBriefing(snapshot, viewModel.proactive, lifecycleResumed, onOpenThread)
+        Box(Modifier.hideKeyboardOnTap()) {
+            GoatBotChatTopBanners {
+                BotPoolFailoverBanner(snapshot)
+                BotProactiveBriefing(snapshot, viewModel.proactive, lifecycleResumed, onOpenThread)
+            }
         }
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             if (!transcript.hasAnyRows) {
                 PullToRefreshBox(
                     isRefreshing = state.isRefreshing,
                     onRefresh = viewModel::pullRefresh,
-                    modifier = Modifier.fillMaxSize().hideKeyboardOnTap().testTag("goat-bot-chat-ptr"),
+                    modifier = Modifier.fillMaxSize().dismissKeyboardOnChatTouch().testTag("goat-bot-chat-ptr"),
                 ) {
                     GoatBotEmptyChat(
                         state = state,
