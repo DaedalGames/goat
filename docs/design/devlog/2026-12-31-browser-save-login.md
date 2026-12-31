@@ -1,0 +1,63 @@
+# Save a login from the built-in browser
+
+## Goal
+
+After a person signs in to a site in the built-in browser, GOAT offers to save that login in the Vault. The password stays in
+Electron main. The app window sees the site and the user name.
+
+## Baseline & Audit Evidence
+
+Base `c848569e7cc9d16137daf725c993d64546892985`, observed on 2026-12-31.
+
+- The Vault can seal a login (`crates/goat2-host-secrets/src/vault/items.rs:299` `create_item`), but no host command reaches it.
+  `create_secret` stores one value without a user name, and `unlock_vault` answers "not available"
+  (`crates/goat2-host-ports/src/api/ws_host.rs:203`). Another change adds the commands to save and check a login.
+- `isSensitiveField` counts every password input as sensitive, so it cannot tell a password from a card code or a PIN.
+- Popup windows get only the prompt preload and frames inside a page get none, so sign-ins there are not seen.
+
+## Decisions
+
+- Four pull requests: the broker, then field rules with unlock and clipboard, then the capture in the page, then the bar. The
+  capture is off until the host can save a login. `mainSubsystemInstall.ts` passes no writer, and without one no page is armed.
+- Main decides whether a sign-in worked. It asks the page after 1 second, then less and less often, and after each navigation. The
+  offer appears when no password field is visible. An error next to a visible password field, an HTTP error, 60 seconds or a
+  closed tab ends it. Chromium also waits for a separate sign of success. Firefox offers at once, also for a wrong password.
+- Each document gets a token bound to its site, and a sign-in counts for the site of its token. The page's main frame must send it.
+  One late sign-in of the page before is accepted, because the message can arrive after a navigation.
+- Nothing is offered for a page an agent acted in, or for a private session.
+- A password is replaced only after the person saw "update" for that user name. The window sends back the user name it showed the
+  update for, so a double click cannot answer a question that just appeared. Without consent the Vault answers "exists". That
+  covers an edited user name, another tab that saved the same login meanwhile, and a check refused by the host's rate limit.
+- An offer needs a page without a password field and without an error. A failed load ends the attempt.
+- The writer gets a copy of the password that is zeroed when the call ends, so closing the tab can wipe the held one.
+- Only https sites are offered.
+- The page sends field names and labels, and main decides which fields can hold a login. Card codes, PINs, one-time codes, identity
+  numbers and search boxes are refused.
+- While the page asks for a one-time code, the login is held within the same 60 seconds. A move to another site during that step
+  discards it.
+- A user name from an earlier step of the same site is kept for 60 seconds and joins the password that follows.
+- Unlock asks for Touch ID where the Mac has it, then opens the Vault and saves the logins that wait. An update that was not shown
+  still needs an answer.
+- A copied password is tagged so clipboard histories skip it. After 30 seconds, or on quit, the clipboard is emptied if it still
+  holds that password.
+
+## Active Branches/SHAs
+
+| Branch | Scope |
+|---|---|
+| `feat/browser-w4b2-1-electron-save-login` | broker, IPC, bridge, registration |
+| `feat/browser-w4b2-1b-login-rules-unlock` | field rules, one-time-code step, unlock, clipboard |
+
+## Verification Proofs
+
+- Desktop typecheck and the touched suites pass. Thirty-four single guards were removed one at a time from the broker, its IPC and the
+  clipboard, and the suite failed each time.
+- NOT RUN: a real sign-in. It needs the capture and the host command.
+- NOT RUN: a real Touch ID prompt and a real clipboard history. The tests use stand-ins for both.
+
+## Open Gaps
+
+- Zeroing covers the buffers GOAT owns. JavaScript strings, IPC copies and the JSON text sent to the host stay until they are freed.
+- A site that hides its form before it shows an error can lead to a wrong offer. The person decides about every save.
+- A sign-in that moves to another site right after the one-time code is not offered.
+- Page capture and the bar follow.

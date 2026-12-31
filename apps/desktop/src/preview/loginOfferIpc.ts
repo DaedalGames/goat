@@ -3,8 +3,10 @@ import { BrowserLoginOfferBroker, type VaultLoginWriter } from "./BrowserLoginOf
 import { IPC_CHANNELS } from "../ipcChannels.ts";
 import type { PreviewManager } from "./Manager.ts";
 import type { DesktopPreviewLoginOfferResponse } from "./previewContracts.ts";
+import { createSensitiveClipboard, type SensitiveClipboardPorts } from "./sensitiveClipboard.ts";
 
 const MAX_USERNAME_CHARS = 1_024;
+const MAX_REASON_CHARS = 200;
 
 const parseResponse = (payload: unknown): { readonly offerId: string; readonly response: DesktopPreviewLoginOfferResponse } | null => {
   const { offerId, response } = (payload ?? {}) as { readonly offerId?: unknown; readonly response?: unknown };
@@ -17,7 +19,11 @@ const parseResponse = (payload: unknown): { readonly offerId: string; readonly r
 
 export function installBrowserLoginOffers(input: {
   readonly ipcMain: Pick<Electron.IpcMain, "handle">;
-  readonly app: { once(event: "will-quit", listener: () => void): unknown };
+  readonly app: { on(event: "before-quit" | "will-quit", listener: () => void): unknown };
+  readonly platform: string;
+  readonly clipboard: SensitiveClipboardPorts["clipboard"];
+  readonly createClipboardItem: SensitiveClipboardPorts["createItem"];
+  readonly touchId: Pick<Electron.SystemPreferences, "canPromptTouchID" | "promptTouchID">;
   readonly manager: Pick<PreviewManager, "mainWindowContents" | "subscribeStateChanges" | "isAgentControlledWebContents">;
   readonly trustedInvoke: (event: Electron.IpcMainInvokeEvent) => boolean;
   readonly isAppUrl: (url: string) => boolean;
@@ -26,6 +32,10 @@ export function installBrowserLoginOffers(input: {
   readonly log: (line: string) => void;
 }): { readonly attachGuest: (webContentsId: number) => void } {
   const { ipcMain, manager } = input;
+  const timers = {
+    setTimeout: (callback: () => void, delayMs: number): unknown => setTimeout(callback, delayMs).unref(),
+    clearTimeout: (handle: unknown): void => clearTimeout(handle as ReturnType<typeof setTimeout> | undefined),
+  };
   const agentGuests = new Map<string, number>();
   const broker = new BrowserLoginOfferBroker({
     writer: input.writer,
@@ -36,9 +46,14 @@ export function installBrowserLoginOffers(input: {
       if (contents && !contents.isDestroyed() && input.isAppUrl(contents.getURL())) contents.send(IPC_CHANNELS.LOGIN_OFFER_EVENT, event);
     },
     log: input.log,
-    setTimeout: (callback, delayMs) => setTimeout(callback, delayMs).unref(),
-    clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout> | undefined),
+    ...timers,
   });
+  const clipboard = createSensitiveClipboard({ platform: input.platform, clipboard: input.clipboard, createItem: input.createClipboardItem, ...timers });
+  /** Touch ID where the Mac has it. Without it the Vault's own prompt is the only gate. */
+  const confirmPerson = async (reason: string): Promise<boolean> => {
+    if (input.platform !== "darwin" || !input.touchId.canPromptTouchID()) return true;
+    return input.touchId.promptTouchID(reason).then(() => true, () => false);
+  };
   manager.subscribeStateChanges((tabId, { webContentsId, controller, agentActive }) => {
     if (webContentsId === null || (controller !== "agent" && agentActive !== true)) return void agentGuests.delete(tabId);
     agentGuests.set(tabId, webContentsId);
@@ -53,7 +68,15 @@ export function installBrowserLoginOffers(input: {
     if (request === null) throw new Error("Login offer request refused.");
     return broker.respond(request.offerId, request.response);
   });
-  input.app.once("will-quit", () => broker.dispose());
+  ipcMain.handle(IPC_CHANNELS.LOGIN_OFFER_UNLOCK, (event, reason: unknown) => {
+    if (!fromMainWindow(event) || typeof reason !== "string" || reason.trim() === "") throw new Error("Vault unlock refused.");
+    return broker.unlock(() => confirmPerson(reason.slice(0, MAX_REASON_CHARS)));
+  });
+  ipcMain.handle(IPC_CHANNELS.LOGIN_OFFER_COPY_PASSWORD, (event, offerId: unknown) =>
+    fromMainWindow(event) && typeof offerId === "string" ? broker.lendPassword(offerId, clipboard.copy) : false);
+  // The quit waits for the host to stop, which leaves the compare time to finish. A quit can be cancelled, so only will-quit ends the offers.
+  input.app.on("before-quit", () => void clipboard.clear());
+  input.app.on("will-quit", () => broker.dispose());
   return {
     attachGuest: (webContentsId) => {
       const contents = input.contentsOf(webContentsId);

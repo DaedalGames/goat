@@ -8,12 +8,14 @@ import {
   LOGIN_STATE_CHANNEL,
   type LoginControl,
 } from "./guestLoginCapture.ts";
+import { isOneTimeCodeField, loginFieldOf, mayHoldLogin } from "./loginFieldRules.ts";
 import type {
   DesktopPreviewLoginOffer,
   DesktopPreviewLoginOfferEvent,
   DesktopPreviewLoginOfferOutcome,
   DesktopPreviewLoginOfferResponse,
   DesktopPreviewLoginOfferResult,
+  DesktopPreviewLoginUnlockResult,
 } from "./previewContracts.ts";
 
 export interface VaultLogin {
@@ -31,6 +33,8 @@ export interface VaultLoginWriter {
   check(login: VaultLogin): Promise<"new" | "changed" | "same" | "locked">;
   /** Answers exists and changes nothing when the site and user name have another password and replace is false. */
   save(login: VaultLogin, replace: boolean): Promise<"created" | "updated" | "unchanged" | "exists" | "locked">;
+  /** Whether the Vault is open afterwards. */
+  unlock(): Promise<boolean>;
 }
 
 export interface LoginOfferPorts {
@@ -52,6 +56,7 @@ const VERIFY_TTL_MS = 60_000;
 const OFFER_TTL_MS = 5 * 60_000;
 const MAX_USERNAME_BYTES = 1_024;
 const MAX_PASSWORD_BYTES = 4_096;
+const MAX_FIELDS = 40;
 const MAX_DISMISSED = 200;
 /** Chromium: another navigation took over. */
 const ABORTED = -3;
@@ -85,6 +90,10 @@ interface Guest {
   tokens: ReadonlyArray<{ readonly token: string; readonly origin: string }>;
   agentTouched: boolean;
   held: HeldLogin | null;
+  /** Waits for a one-time code after the password. */
+  secondStep: boolean;
+  /** The user name of an earlier step of the same sign-in. */
+  earlier: { readonly origin: string; readonly username: string; readonly expiry: unknown } | null;
   request: number;
   probe: unknown;
   probeDelay: number;
@@ -129,18 +138,19 @@ export class BrowserLoginOfferBroker {
     const { id } = contents;
     if (!this.#writer || this.#guests.has(id) || contents.isDestroyed() || !contents.session.isPersistent()) return;
     const guest: Guest = {
-      contents, tokens: [], agentTouched: false, held: null, request: 0, probe: undefined, probeDelay: FIRST_PROBE_MS,
+      contents, tokens: [], agentTouched: false, held: null, secondStep: false, earlier: null, request: 0, probe: undefined, probeDelay: FIRST_PROBE_MS,
     };
     const settled = () => { if (guest.held?.state === "verifying") this.#probeAfter(guest, SETTLED_PROBE_MS); };
     this.#guests.set(id, guest);
     contents.ipc.on(LOGIN_CAPTURE_CHANNEL, (event, raw: unknown) => this.#onCapture(guest, event, raw));
     contents.ipc.on(LOGIN_STATE_CHANNEL, (event, raw: unknown) => this.#onState(guest, event, raw));
     contents.on("dom-ready", () => this.#arm(guest));
-    contents.on("did-navigate", (_event, _url, status) => {
+    contents.on("did-navigate", (_event, url, status) => {
       if (guest.agentTouched) guest.tokens = [];
       guest.agentTouched = false;
       if (guest.held?.state !== "verifying") return;
-      if (status >= 400) this.#drop(guest, "discarded");
+      const left = guest.secondStep && URL.parse(url)?.origin !== guest.held.offer.origin;
+      if (status >= 400 || left) this.#drop(guest, "discarded");
       else this.#stopProbes(guest);
     });
     contents.on("did-fail-load", (_event, code, _description, _url, isMainFrame) => {
@@ -187,6 +197,24 @@ export class BrowserLoginOfferBroker {
     }
   }
 
+  /** Opens the Vault once the person confirmed, then saves the logins that wait for it. */
+  async unlock(confirm: () => Promise<boolean>): Promise<DesktopPreviewLoginUnlockResult> {
+    if (!this.#writer) return "locked";
+    if (!(await confirm())) return "cancelled";
+    if (!(await this.#writer.unlock().catch(() => false))) return "locked";
+    const waiting = this.list().filter(({ state }) => state === "locked");
+    for (const { offerId, username, update } of waiting) {
+      await this.respond(offerId, { action: "save", username, updateShownFor: update ? username : null });
+    }
+    return "unlocked";
+  }
+
+  /** Lends the password of an open offer for a copy the person asked for. */
+  async lendPassword(offerId: string, use: (password: Buffer) => Promise<boolean>): Promise<boolean> {
+    const held = [...this.#guests.values()].find((guest) => guest.held?.offer.offerId === offerId)?.held;
+    return held && publicOffer(held) ? withLogin(held, ({ password }) => use(password)) : false;
+  }
+
   dispose(): void {
     this.#offAvailability?.();
     for (const guest of this.#guests.values()) this.#release(guest);
@@ -212,8 +240,14 @@ export class BrowserLoginOfferBroker {
     this.#send(guest, { type: "arm", token });
   }
 
+  #forgetEarlier(guest: Guest): void {
+    this.#ports.clearTimeout(guest.earlier?.expiry);
+    guest.earlier = null;
+  }
+
   #release(guest: Guest): void {
     this.#drop(guest, "discarded");
+    this.#forgetEarlier(guest);
     guest.tokens = [];
   }
 
@@ -221,6 +255,7 @@ export class BrowserLoginOfferBroker {
     const { held } = guest;
     if (!held) return;
     guest.held = null;
+    guest.secondStep = false;
     this.#stopProbes(guest);
     this.#ports.clearTimeout(held.expiry);
     held.password.fill(0);
@@ -273,8 +308,13 @@ export class BrowserLoginOfferBroker {
     guest.tokens = guest.tokens.filter((entry, index) => index === 0 || entry !== issued);
     if (guest.agentTouched || this.#ports.isAgentControlled(guest.contents.id)) return;
     if (username.length > MAX_USERNAME_BYTES || password.length > MAX_PASSWORD_BYTES) return;
-    const name = cleanUsername(new TextDecoder().decode(username));
-    if (password.length === 0 || guest.held?.state === "saving" || this.#dismissed.has(issued.origin + " " + name)) return;
+    const usernameField = loginFieldOf(raw["usernameField"]);
+    const typed = usernameField && mayHoldLogin(usernameField) ? cleanUsername(new TextDecoder().decode(username)) : "";
+    if (password.length === 0) return this.#remember(guest, issued.origin, typed);
+    const passwordField = loginFieldOf(raw["passwordField"]);
+    if (!passwordField || !mayHoldLogin(passwordField)) return;
+    const name = typed || (guest.earlier?.origin === issued.origin ? guest.earlier.username : "");
+    if (guest.held?.state === "saving" || this.#dismissed.has(issued.origin + " " + name)) return;
     this.#drop(guest, "discarded");
     const held: HeldLogin = {
       offer: { offerId: randomUUID(), webContentsId: guest.contents.id, origin: issued.origin },
@@ -286,12 +326,25 @@ export class BrowserLoginOfferBroker {
     this.#probeAfter(guest, FIRST_PROBE_MS);
   }
 
+  #remember(guest: Guest, origin: string, username: string): void {
+    if (username === "") return;
+    this.#forgetEarlier(guest);
+    guest.earlier = { origin, username, expiry: this.#ports.setTimeout(() => this.#forgetEarlier(guest), VERIFY_TTL_MS) };
+  }
+
   #onState(guest: Guest, event: Electron.IpcMainEvent, raw: unknown): void {
     const { held } = guest;
     if (event.senderFrame !== guest.contents.mainFrame || !isRecord(raw) || held?.state !== "verifying") return;
     if (guest.request === 0 || raw["request"] !== guest.request) return;
-    if (raw["passwordVisible"] === true && raw["error"] === true) this.#drop(guest, "discarded");
-    if (raw["passwordVisible"] === false && raw["error"] === false && raw["loading"] === false) void this.#offerIfNew(guest, held);
+    if (raw["loading"] !== false || !Array.isArray(raw["fields"])) return;
+    const fields = raw["fields"].slice(0, MAX_FIELDS).map(loginFieldOf).filter((field) => field !== null);
+    const passwordVisible = fields.some((field) => field.type === "password" && !isOneTimeCodeField(field));
+    guest.secondStep = !passwordVisible && fields.some(isOneTimeCodeField);
+    if (passwordVisible) {
+      if (raw["error"] === true) this.#drop(guest, "discarded");
+      return;
+    }
+    if (!guest.secondStep && raw["error"] === false) void this.#offerIfNew(guest, held);
   }
 
   async #offerIfNew(guest: Guest, held: HeldLogin): Promise<void> {
