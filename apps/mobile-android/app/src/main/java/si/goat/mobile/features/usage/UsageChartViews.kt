@@ -364,7 +364,7 @@ private fun UsageColumnChartView(
 
         if (series.providers.isNotEmpty()) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                for (slice in series.providers) {
+                for ((slice) in series.providers) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                         UsageColorDot(usageProviderInk(slice.provider, colors), size = 8.dp)
                         Text(slice.provider.label, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
