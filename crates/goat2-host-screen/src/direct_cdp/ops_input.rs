@@ -295,14 +295,15 @@ async fn keyboard_and_click_wait_for_the_named_control() {
     let server = Server::start(html(r#"<!doctype html><body style="margin:0">
         <button id="behind">Behind</button><div role="dialog" style="position:fixed;inset:0 0 auto;height:45px">Sign in</div>
         <div style="margin-top:80px"><input id="other" oninput="out.textContent='wrong'">
+        <label id="reassign" for="leaves" onclick="this.htmlFor='other';other.focus()">Change field</label>
         <label id="redirect"><input onfocus="other.focus()"></label><span id="wrap"><input oninput="out.textContent+=this.value"></span></div>
-        <textarea id="leaves" onkeydown="other.focus()"></textarea><p id="out">got:</p>
-        <div style="position:relative;margin-top:150vh"><button id="late">Ready</button>
+        <textarea id="leaves" onkeydown="other.focus()"></textarea><textarea id="asks" onkeydown="confirm('Continue?')"></textarea><p id="out">got:</p>
+        <div style="position:relative;margin-top:150vh"><button id="late" onclick="this.animate([], 450).finished.then(() => next.hidden=false)">Ready</button><button id="next" hidden>Next</button>
         <div id="cover" style="position:absolute;inset:0">Loading</div></div>
         <script>addEventListener('scroll', () => requestAnimationFrame(() => cover.remove()), {once:true})</script>"#)).await;
     let tab = open(&port, &server.url("/")).await;
     let act = async |op: &str, selector: &str| {
-        let text = if selector == "#leaves" {
+        let text = if matches!(selector, "#leaves" | "#asks") {
             "a\nsecond"
         } else {
             "x"
@@ -326,11 +327,20 @@ async fn keyboard_and_click_wait_for_the_named_control() {
         assert_eq!(act(op, "#wrap").await["kind"], "ok", "{op}");
     }
     assert!(read_until(&port, &tab, "got:x").await);
+    assert_eq!(
+        act("type_text", "#reassign").await,
+        refused("focus_mismatch")
+    );
     assert_eq!(act("click", "#behind").await, refused("occluded"));
     let late = act("click", "#late").await;
     assert_eq!(late["kind"], "ok");
     assert!(!late.to_string().contains("observed:dom_mutated"));
+    assert_eq!(act("click", "#next").await["kind"], "ok");
     assert_eq!(act("type_text", "#leaves").await, lost_channel());
     assert!(read_until(&port, &tab, "got:x").await);
+    let interrupted =
+        tokio::time::timeout(std::time::Duration::from_secs(5), act("type_text", "#asks")).await;
+    assert_eq!(interrupted.unwrap(), lost_channel());
+    ok_parts(send(&port, json!({"op":"dialog", "tabRef":tab, "accept":false})).await);
     port.shutdown().await;
 }

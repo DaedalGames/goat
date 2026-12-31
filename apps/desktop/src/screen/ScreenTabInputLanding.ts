@@ -70,14 +70,16 @@ const activeTakesNoText = async (port: AutomationPort, tabRef: AgentTabRef): Pro
 };
 
 /** An unverified named target must not deliver keys to the page's previous focus. */
-export async function focusLost(port: AutomationPort, tabRef: AgentTabRef, point: TargetPoint, named: FieldNode | undefined, needsField: boolean): Promise<ScreenTabOutcome | null> {
+export async function focusLost(port: AutomationPort, tabRef: AgentTabRef, point: TargetPoint, named: FieldNode | undefined, needsField: boolean, key: string, pin = false): Promise<ScreenTabOutcome | null> {
   const node = point.backendNodeId !== undefined ? { backendNodeId: point.backendNodeId, ...inFrame(point.frameId) } : named;
+  if (pin && !node) return null;
   // A page may move the focus a moment after the click.
   for (let left = FOCUS_READS; ; left -= 1) {
-    const probed = await port.actionProbe?.(tabRef, { ...node, readDialog: true });
-    if (probed === undefined || isRefusal(probed)) return node ? refused("focus_mismatch") : null;
+    const probed = await port.actionProbe?.(tabRef, { ...node, readDialog: true, focus: { key, pin } });
+    if (probed === undefined || isRefusal(probed)) return node ? refused(pin ? "field_mismatch" : "focus_mismatch") : null;
     if (probed.dialogOpen === true) return { kind: "unknown", reason: "lost_channel" };
     const { target } = probed;
+    if (pin) return target?.exists ? null : refused("field_mismatch");
     const holds = node
       ? target?.exists && target.states?.includes("focused")
       : !needsField || !(await activeTakesNoText(port, tabRef));

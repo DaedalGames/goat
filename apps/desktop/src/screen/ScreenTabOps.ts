@@ -185,7 +185,7 @@ async function sendEffectStep(
   if (state.now() >= state.deadline) return failStep(state, "expired");
   // Always release a held key. Enter, Tab or a page handler can move the caret before the next edit.
   if (state.recheckFocus && params["type"] !== "keyUp") {
-    if (state.keyboardStarted && !(await state.recheckFocus())) return failStep(state, "focus_mismatch");
+    if (!(await state.recheckFocus())) return state.keyboardStarted ? failStep(state, "focus_mismatch") : refused("focus_mismatch");
     state.keyboardStarted = true;
   }
   state.attempted = true;
@@ -268,9 +268,11 @@ async function landOnTarget(
 async function focusTarget(port: AutomationPort, lease: CdpLease, tabRef: AgentTabRef, target: ScreenTabTarget, id: string, state: StepState, node?: FieldNode, needsField = false): Promise<ScreenTabOutcome> {
   const pt = await landOnTarget(port, lease, tabRef, target, stepRequestId(id, "c0"), state, node);
   if ("kind" in pt) return pt;
+  const lost = (pin = false) => focusLost(port, tabRef, pt, node, needsField, id, pin);
+  const missing = await lost(true);
+  if (missing) return missing;
   const clicked = await clickAt(lease, pt, { button: "left", count: 1, modifiers: 0, id, stepPrefix: "c" }, state);
   if (clicked.kind !== "ok") return clicked;
-  const lost = () => focusLost(port, tabRef, pt, node, needsField);
   state.recheckFocus = async () => (await lost()) === null;
   return (await lost()) ?? clicked;
 }

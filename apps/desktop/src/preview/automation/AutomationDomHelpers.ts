@@ -2,6 +2,7 @@
 import { createHmac, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { isolatedWorld, readTopFrameId } from "./AutomationPortShared.ts";
+import type { ActionProbeOptions } from "./AutomationWitnessActions.ts";
 import { SENSITIVE_FIELD_PAGE_SOURCE } from "@goat2/secret-redaction";
 import { createCredentialFillHelpers } from "./AutomationCredentialFill.ts";
 import { tabFetchExpression } from "./AutomationTabFetchScript.ts";
@@ -509,6 +510,7 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
       tabId: string,
       backendNodeId: number,
       frameId?: string,
+      focus?: ActionProbeOptions["focus"],
     ): Promise<DomElementProbe | "devtools_open" | "unavailable" | null> {
       const found = await sessionFor(tabId, frameId);
       if (found === null || typeof found === "string") return found;
@@ -517,7 +519,7 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
         const world = await probeWorld(found, frameId);
         objectId = await resolveNodeObject(found, backendNodeId, world);
         if (!objectId) return { exists: false };
-        const fn = `function() {${SENSITIVE_FIELD_PAGE_SOURCE}
+        const fn = `function(focus) {${SENSITIVE_FIELD_PAGE_SOURCE}
           const el = this;
           if (!el || el.nodeType !== 1 || !el.isConnected) return { exists: false };
           const hashStr = (s) => {
@@ -539,7 +541,9 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
           if (el.getAttribute("aria-selected") === "true" || el.selected === true) states.push("selected");
           if (el.getAttribute("aria-expanded") === "true") states.push("expanded");
           if (el.getAttribute("aria-pressed") === "true") states.push("pressed");
-          if (${Boolean(world)} && ${ACTIVE_INPUT_KIND}(null, el)) states.push("focused");
+          const kind = ${Boolean(world)} && ${ACTIVE_INPUT_KIND}(focus, el);
+          if (focus?.pin) return { exists: kind === "pinned" };
+          if (kind) states.push("focused");
           const out = { exists: true, states };
           if (type === "checkbox" || type === "radio" || el.getAttribute("aria-checked") !== null) {
             out.checked = el.checked === true || el.getAttribute("aria-checked") === "true";
@@ -563,7 +567,7 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
           }
           return out;
         }`;
-        const response = await found.send("Runtime.callFunctionOn", { objectId, functionDeclaration: fn, returnByValue: true }) as { result?: { value?: DomElementProbe } };
+        const response = await found.send("Runtime.callFunctionOn", { objectId, functionDeclaration: fn, arguments: [{ value: focus }], returnByValue: true }) as { result?: { value?: DomElementProbe } };
         const val = response.result?.value;
         if (!val || typeof val !== "object" || typeof val.exists !== "boolean") return { exists: false };
         const { selectedHash, textHash, valueHash, ...rest } = val;

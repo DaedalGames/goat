@@ -1,13 +1,20 @@
 (function(args, node) {
-  function holdsFocus(el) {
-    if (el && el.nodeType === 3) el = el.parentElement;
-    if (!el || !el.isConnected || !el.ownerDocument?.defaultView) return false;
+  function controlOf(el) {
+    if (el.nodeType === 3) el = el.parentElement;
+    if (!el || !el.isConnected || !el.ownerDocument?.defaultView) return null;
+    if (el.isContentEditable || el.matches("input,textarea,select,button,a[href],[tabindex]")) return el;
     var label = el.closest("label");
-    if (label && label.control && !el.matches("input,textarea,select,button,a[href],[tabindex],[contenteditable]")) el = label.control;
+    if (label?.control) return label.control;
+    var control = el.closest("button,a[href],summary");
+    if (control) return control;
+    var fields = (el.shadowRoot || el).querySelectorAll('input:not([type=hidden]),textarea,select,button,[contenteditable]:not([contenteditable=false])');
+    return fields.length === 1 ? fields[0] : el;
+  }
+
+  function holdsFocus(el) {
     var root = el.getRootNode();
     var active = root.activeElement;
     if (!active || (active === el.ownerDocument.body && !active.matches(":focus"))) return false;
-
     // A frame can remember its active field after the outer page took the focus back.
     for (;;) {
       var owner = root.nodeType === 11 ? root.host : root.defaultView?.frameElement;
@@ -18,25 +25,28 @@
       root = owner.getRootNode();
       if (root.activeElement !== owner) return false;
     }
-    if (active === el && !el.shadowRoot?.activeElement) return true;
-    if (el.isContentEditable) return active.isContentEditable && (active.contains(el) || el.contains(active));
-    if (el.matches("input,textarea,select,button,a[href],[tabindex]")) return false;
-    if (active === el) {
-      el = el.shadowRoot;
-      active = el.activeElement;
-    } else if (active.contains(el)) return active.matches("button,a[href],summary,[tabindex]");
-    if (!el.contains(active)) return false;
-    // A wrapper can stand for its one field. Focus in a sibling search box does not belong to an editor.
-    var fields = el.querySelectorAll('input:not([type=hidden]),textarea,select,button,[contenteditable]:not([contenteditable=false])');
-    return fields.length === 1 && fields[0] === active;
+    if (active === el) return !el.shadowRoot?.activeElement;
+    return el.isContentEditable && active.isContentEditable && (active.contains(el) || el.contains(active));
   }
 
   if (node || args) {
     var ref = node || globalThis.__goat2_isolated_reg__?.idToEl.get(args.backendNodeId);
     var target = ref instanceof WeakRef ? ref.deref() : ref;
-    if (!holdsFocus(target)) return null;
+    var control = target && controlOf(target);
+    if (!control) return null;
+    // A click handler can retarget a label or replace the only field in a wrapper.
+    if (args?.key) {
+      var pins = globalThis.__goat2_focus_targets__ ||= new WeakMap();
+      if (args.pin) {
+        pins.set(target, { key: args.key, control: new WeakRef(control) });
+        return "pinned";
+      }
+      var pin = pins.get(target);
+      if (!pin || pin.key !== args.key || pin.control.deref() !== control) return null;
+    }
+    if (!holdsFocus(control)) return null;
   }
-  var e = document.activeElement;
+  var e = control || document.activeElement;
   for (var depth = 0; e && depth < 32; depth += 1) {
     var inner = e.shadowRoot?.activeElement || e.contentDocument?.activeElement;
     if (!inner) break;

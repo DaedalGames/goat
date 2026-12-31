@@ -5,8 +5,8 @@ use super::super::scripts;
 use super::super::tab::TabHandle;
 use super::checked;
 use super::dispatch::{
-    Keyboard, MAX_KEY_CHARS, MAX_TEXT_UNITS, active_text_translation, click_at, expired, mouse,
-    parse_modifiers, press_combo, viewport_center,
+    Keyboard, MAX_KEY_CHARS, MAX_TEXT_UNITS, active_text_translation, check_focus, click_at,
+    expired, input_kind, mouse, parse_modifiers, press_combo, viewport_center,
 };
 use super::landing::{Element, Landing, resolve_point, resolve_typed};
 use super::target::{Target, parse_target, resolve_element};
@@ -112,6 +112,14 @@ pub(super) async fn run_click(
         }
         match resolve_point(handle, &aimed, Some(click.hit()), effect).await {
             Ok(landing) => break landing,
+            Err(o)
+                if !effect.started
+                    && timeout_ms.is_some()
+                    && o["reason"] == "field_mismatch"
+                    && Instant::now() < wait_until =>
+            {
+                retry.pause(wait_until).await;
+            }
             Err(o) if o["reason"] == "occluded" || o["reason"] == "scrolled_occluded" => {
                 if timeout_ms.is_none() || Instant::now() >= wait_until {
                     return if effect.started {
@@ -181,6 +189,11 @@ pub(super) async fn focus_by_click(
     effect: &mut Effect,
 ) -> Result<Keyboard, Value> {
     let landing = resolve_typed(handle, target, effect).await?;
+    if landing.element.is_some()
+        && input_kind(&landing.on, landing.element, true).await != Some(json!("pinned"))
+    {
+        return Err(effect.fail("field_mismatch"));
+    }
     if expired(handle) {
         return Err(effect.fail("expired"));
     }
@@ -209,7 +222,12 @@ pub(super) async fn focus_by_click(
                 translation,
             });
         }
-        if Instant::now() >= until || !landing.holds_focus().await {
+        if Instant::now() >= until
+            || !matches!(
+                race_with_dialog(handle, async { Ok(landing.holds_focus().await) }).await,
+                Ok(Some(true))
+            )
+        {
             return Err(if expired(handle) {
                 lost_channel()
             } else {
@@ -257,6 +275,9 @@ pub(super) async fn run_type_text(
     if expired(handle) {
         return effect.fail("expired");
     }
+    if check_focus(&keyboard.on, keyboard.element).await.is_err() {
+        return refused("focus_mismatch");
+    }
     match keyboard.insert(&text).await {
         Ok(()) => dispatched_ok(&handle.request_id, None),
         Err(_) => lost_channel(),
@@ -290,6 +311,9 @@ pub(super) async fn run_press_key(
     };
     if expired(handle) {
         return effect.fail("expired");
+    }
+    if check_focus(&on, element).await.is_err() {
+        return refused("focus_mismatch");
     }
     match press_combo(&on, key, &modifiers, element).await {
         Ok(()) => dispatched_ok(&handle.request_id, None),
@@ -348,6 +372,9 @@ async fn replace_text(
         Ok(focused) => focused,
         Err(o) => return o,
     };
+    if check_focus(&keyboard.on, keyboard.element).await.is_err() {
+        return refused("focus_mismatch");
+    }
     keyboard.translation = translation.or(keyboard.translation);
     match keyboard.clear_and_insert(text).await {
         Ok(()) => dispatched_ok(&handle.request_id, None),

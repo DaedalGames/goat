@@ -1,3 +1,4 @@
+use super::super::ops::race_with_dialog;
 use super::super::ops_keys::{editing_command, key_def, modifier_key, modifier_mask};
 use super::super::tab::{OpError, TabHandle};
 use super::landing::Element;
@@ -176,16 +177,37 @@ pub(super) async fn click_at(
     clicked
 }
 
-/// Translate Enter and Tab according to the focused editor. None means the named target lost focus.
+pub(super) async fn input_kind(
+    handle: &TabHandle,
+    target: Option<Element>,
+    pin: bool,
+) -> Option<Value> {
+    let probe = async {
+        match target {
+            Some(element) => {
+                element
+                    .call(
+                        handle,
+                        ACTIVE_INPUT_KIND_FN,
+                        json!({"key":handle.request_id, "pin":pin}),
+                    )
+                    .await
+            }
+            None => handle.call_world(ACTIVE_INPUT_KIND_FN, &[]).await,
+        }
+    };
+    race_with_dialog(handle, probe).await.ok().flatten()
+}
+
 pub(super) async fn active_text_translation(
     handle: &TabHandle,
     target: Option<Element>,
 ) -> Option<(bool, bool)> {
-    let kind = match target {
-        Some(element) => element.call(handle, ACTIVE_INPUT_KIND_FN, json!({})).await,
-        None => handle.call_world(ACTIVE_INPUT_KIND_FN, &[]).await,
-    };
-    match kind.as_ref().ok().and_then(Value::as_str) {
+    match input_kind(handle, target, false)
+        .await
+        .as_ref()
+        .and_then(Value::as_str)
+    {
         Some("rich") => Some((true, true)),
         Some("textarea") => Some((true, false)),
         Some("input") => Some((false, false)),
@@ -193,7 +215,7 @@ pub(super) async fn active_text_translation(
     }
 }
 
-async fn check_focus(on: &TabHandle, element: Option<Element>) -> Result<(), OpError> {
+pub(super) async fn check_focus(on: &TabHandle, element: Option<Element>) -> Result<(), OpError> {
     if element.is_some() && active_text_translation(on, element).await.is_none() {
         return Err(OpError::Failed);
     }

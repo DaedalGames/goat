@@ -40,3 +40,17 @@ references. The new check uses the existing GOAT 2 isolated worlds and click pat
   Boot size was 199,852 bytes. `git merge-tree --write-tree` was clean against the Batch 17 candidate
   `634d3cdd31d5cbbdae468d023b0acca5677cb21f`. Final verification and review are recorded in the PR handoff.
 - NOT RUN: Chrome 159 and macOS. The Linux fixture forces the reported viewport condition on Chrome 157.
+
+## Review and follow-up
+
+The first broader run exposed a coordinate-only clear incorrectly requiring a named focus and a stack
+overflow in the dialog test. Commit `b72fc5751504` deferred point classification until there is text and
+kept the dispatch future off the witness stack. With the default stack size, `cargo test --locked -p
+goat2-host-screen -- --test-threads=3` then reported 1,416 unit, 3 integration and 1 doc test passed.
+The one ignored test requires a signed-in Aside.
+
+Independent review of `b72fc5751504` found that a click could reassign a label and timed clicks could stop
+while the node was still hidden. Both engines reproduced the changed-label failure. Pin the original control
+in the isolated world before clicking, check it again before the first and subsequent edits, keep waiting
+for the pinned hidden node and stop focus reads when a dialog opens. The focused rerun of the 32 input
+cases plus the dialog and coordinate tests passed 34/34. The Desktop build stayed at 199,852 bytes.
