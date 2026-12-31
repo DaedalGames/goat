@@ -39,11 +39,13 @@ export type LoginControl =
   | { readonly type: "probe"; readonly request: number };
 
 const SIGN_IN = /(?:sign|log)[\s-]?(?:in|on)\b|\b(?:continue|next|submit)\b|로그인|계속|다음|登录|登入|继续|下一步|ログイン|続ける|次へ|anmelden|einloggen|weiter|connexion|connecter|continuer|suivant|iniciar sesi[oó]n|entrar|acceder|continuar|siguiente|avan[cç]ar|войти|далее/iu;
-const LEAVE = /^\s*(?:[×✕✖x]|close|cancel|dismiss|back|닫기|취소|뒤로|关闭|取消|閉じる|キャンセル|schließen|abbrechen|fermer|annuler|cerrar|cancelar|fechar|закрыть|отмена)\s*$/iu;
+const LEAVE = /^\s*(?:[×✕✖x]\s*$|(?:close|cancel|dismiss|back|닫기|취소|뒤로|关闭|取消|閉じる|キャンセル|schließen|abbrechen|fermer|annuler|cerrar|cancelar|fechar|закрыть|отмена)(?!\p{L}))/iu;
 const WRONG = /(?:incorrect|invalid|wrong|not (?:match|recogni[sz]ed)|doesn.t match|try again)|(?:일치하지|올바르지|잘못|틀렸|다시 (?:시도|확인))|(?:错误|不正确)|(?:正しくありません|間違|一致しません)|(?:falsch|ungültig|incorrecte?|invalide|incorrect[ao]|inválid[ao]|невер)/iu;
-/** Shows the password, asks for a new one, or signs in with another account. The typed password is not what counts then. */
-const OTHER_WAY = /forgot|reset|show|hide|reveal|\b(?:with|via|using|mit|avec|con|com)\b(?!.*(?:e-?mail|password))|google|facebook|github|kakao|naver|passkey|찾기|재설정|잊|보기|표시|숨기|카카오|네이버|구글|애플|패스키|忘|重置|显示|隐藏|表示|パスキー|vergessen|anzeigen|oubli|afficher|olvid|mostrar|esquec|забыл|показать/iu;
-const USERNAME = /^user$|user[\s_-]?(?:name|id)|login|e-?mail|account|identifier|아이디|이메일/iu;
+/** Shows the password or asks for help with it. No sign-in, even from a submit button. */
+const HELP = /\b(?:forgot|show|hide|reveal|vergessen|anzeigen|afficher|mostrar)\b|찾기|잊|보기|표시|숨기|忘|显示|隐藏|表示|oubli|olvid|esquec|забыл|показать|\b(?:with|via|using|mit|avec|con|com) (?:google|apple|facebook|github|microsoft|kakao|naver|sso|a passkey)/iu;
+/** Signs in with another account or as nobody. */
+const OTHER_WAY = /\breset\b|\b(?:with|via|using|mit|avec|con|com)\b(?!.*(?:e-?mail|password))|google|facebook|github|kakao|naver|passkey|guest|재설정|카카오|네이버|구글|애플|패스키|게스트|비회원|重置|访客|游客|パスキー|ゲスト|\bgast\b|invité|invitado|convidado|гост/iu;
+const USERNAME = /^(?:user|login|account|id|uid)$|(?:user|login|account|member)[\s_-]?(?:name|id)|e-?mail|identifier|loginfmt|아이디|이메일/iu;
 const IGNORED = ["1p-ignore", "lpignore", "bwignore", "bro-ignore"].map((name) => "[data-" + name + ']:not([data-' + name + '="false"])').join();
 const CONTROL = "button, input[type=submit], input[type=image], input[type=button], a[href], [role=button]";
 const ALERTS = "[role=alert], [aria-live=assertive], [class*=error i], [id*=error i]";
@@ -88,7 +90,7 @@ const scopeOf = (element: Element): ParentNode =>
 const isEmail = (field: HTMLInputElement): boolean => /\bemail\b/u.test(field.autocomplete) || field.type === "email";
 /** Of user[email] only the last part tells what the field is. */
 const namesUser = (field: HTMLInputElement): boolean =>
-  /\busername\b/u.test(field.autocomplete) || isEmail(field) || USERNAME.test(field.name.split(/[[\].]+/u).filter(Boolean).at(-1) ?? field.id);
+  /\busername\b/u.test(field.autocomplete) || isEmail(field) || [field.name.split(/[[\].]+/u).filter(Boolean).at(-1) ?? "", field.id].some((name) => USERNAME.test(name));
 /** Shadow roots end closest(), so the search goes on at the host. */
 const isIgnored = (element: Element | null | undefined): boolean => {
   for (let at = element; at; at = (at.getRootNode() as Partial<ShadowRoot>).host) if (at.closest(IGNORED)) return true;
@@ -106,6 +108,10 @@ const passwordIn = (scope: ParentNode): HTMLInputElement | undefined => {
   return filled.find((field, index) => filled.slice(index + 1).some((other) => other.value === field.value)) ??
     (filled.length > 1 ? filled.find((field) => /\bnew-password\b/u.test(field.autocomplete)) : undefined) ?? filled[0];
 };
+const SOLID = "img, svg, canvas, video, iframe, input, button";
+/** Whether the page shows anything. An app may put its whole page into a box without a size of its own. */
+const isDrawn = (): boolean => document.body !== null && [document.body, ...[...document.body.querySelectorAll("*")].slice(0, 5_000)].some((element) =>
+  (element.matches(SOLID) || [...element.childNodes].some((node) => node.nodeType === Node.TEXT_NODE && node.textContent?.trim() !== "")) && visible(element));
 /** Told apart by a number, so no text of the page is kept. */
 const signOf = (text: string): number => [...text].reduce((sum, char) => (Math.imul(sum, 31) + (char.codePointAt(0) ?? 0)) | 0, 7);
 const errorSigns = (roots: readonly ParentNode[], passwordVisible: boolean): number[] => roots.flatMap((root) => [
@@ -155,9 +161,7 @@ class SignInWatch {
     const fields = roots.flatMap(inputsIn).filter(visible).slice(0, 101).map(hintsOf);
     const signs = errorSigns(roots, fields.some(({ type }) => type === "password"));
     // A page that has not drawn anything yet may still draw its sign-in form.
-    const isEmpty = ![...(document.body?.childNodes ?? [])].some((node) =>
-      node instanceof Element ? node.getBoundingClientRect().height > 0 : node.nodeType === Node.TEXT_NODE && node.textContent?.trim() !== "");
-    return { request, error: signs.some((sign) => !this.#signsBefore.has(sign)), loading: document.readyState === "loading" || isEmpty, fields };
+    return { request, error: signs.some((sign) => !this.#signsBefore.has(sign)), loading: document.readyState === "loading" || !isDrawn(), fields };
   }
 
   readonly onInput = (event: Event): void => {
@@ -187,7 +191,8 @@ class SignInWatch {
     if (!event.isTrusted) return;
     if (!control) return this.#pressed(path[0]);
     const label = labelOf(control);
-    if (OTHER_WAY.test(label)) return this.#setAside();
+    // A submit button named like this may still send the password. Then its form says so in onSubmit.
+    if (HELP.test(label) || OTHER_WAY.test(label)) return this.#setAside();
     const signsIn = SIGN_IN.test(label);
     if (LEAVE.test(label) || (control.matches("a[href]") && !signsIn)) return this.#stop();
     const submits = (control instanceof HTMLButtonElement || control instanceof HTMLInputElement) && control.form && /^(?:submit|image)$/u.test(control.type);
@@ -197,7 +202,7 @@ class SignInWatch {
 
   readonly onSubmit = (event: Event): void => {
     const { submitter } = event as SubmitEvent;
-    if (!event.isTrusted || !navigator.userActivation.isActive || (submitter && OTHER_WAY.test(labelOf(submitter)))) return;
+    if (!event.isTrusted || !navigator.userActivation.isActive || (submitter && HELP.test(labelOf(submitter)))) return;
     if (event.target instanceof HTMLFormElement) this.#submitted(event.target);
   };
 
@@ -208,9 +213,12 @@ class SignInWatch {
   /** Some pages sign in from a button without a name, or from plain text. A click on the space around a box has no short text. */
   #pressed(target: HTMLElement | undefined): void {
     const text = target?.textContent?.trim() ?? "";
-    if (!this.#attempt || !target || (!target.matches(CONTROL) && (text === "" || text.length > 40 || OTHER_WAY.test(text)))) return;
-    this.#attempt.pressedAt = performance.now();
-    this.#attempt.answered = false;
+    if (!this.#attempt || !target) return;
+    if (!target.matches(CONTROL)) {
+      if (LEAVE.test(text)) return this.#stop();
+      if (text === "" || text.length > 40 || HELP.test(text) || OTHER_WAY.test(text) || target.closest("label")) return;
+    }
+    Object.assign(this.#attempt, { pressedAt: performance.now(), answered: false, moved: false });
   }
 
   /** The password stays typed, but what happens next says nothing about it. */

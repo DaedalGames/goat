@@ -99,7 +99,7 @@ const makeLoginPage = () => {
   class Observer { observe() {} disconnect() {} }
   const globals = {
     HTMLInputElement, HTMLFormElement, MutationObserver: Observer, PerformanceObserver: Observer, Element: class {}, ShadowRoot: class {}, Node: { DOCUMENT_POSITION_FOLLOWING: 4, TEXT_NODE: 3 }, TextEncoder, setTimeout, clearTimeout,
-    document: Object.assign(form, { body: { childNodes: [{ nodeType: 3, textContent: "Sign in" }] } }), window: { navigation: new EventTarget() }, navigator: { userActivation }, location: { origin: "https://example.com" }, performance: { now: () => nowMs },
+    document: Object.assign(form, { body: { childNodes: [{ nodeType: 3, textContent: "Sign in" }], querySelectorAll: () => [], matches: () => false, checkVisibility: () => true, getClientRects: () => [{}] } }), window: { navigation: new EventTarget() }, navigator: { userActivation }, location: { origin: "https://example.com" }, performance: { now: () => nowMs },
     getComputedStyle: () => ({ getPropertyValue: () => "none" }), addEventListener: events.on.bind(events),
   };
   return { globals, fields, events, userActivation, handedOver: [] as unknown[], submit: () => { nowMs += 1_000; events.emit("submit", { isTrusted: true, target: form }); } };

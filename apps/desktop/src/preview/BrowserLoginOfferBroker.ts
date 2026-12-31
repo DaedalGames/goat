@@ -148,7 +148,8 @@ export class BrowserLoginOfferBroker {
     const guest: Guest = {
       contents, tokens: [], agentTouched: false, held: null, secondStep: false, looksDone: false, earlier: null, request: 0, probe: undefined, probeDelay: FIRST_PROBE_MS,
     };
-    const settled = () => { if (guest.held?.state === "verifying") this.#probeAfter(guest, SETTLED_PROBE_MS); };
+    // The second look keeps its distance to the first.
+    const settled = () => { if (guest.held?.state === "verifying" && !guest.looksDone) this.#probeAfter(guest, SETTLED_PROBE_MS); };
     this.#guests.set(id, guest);
     contents.ipc.on(LOGIN_CAPTURE_CHANNEL, (event, raw: unknown) => this.#onCapture(guest, event, raw));
     contents.ipc.on(LOGIN_STATE_CHANNEL, (event, raw: unknown) => this.#onState(guest, event, raw));
