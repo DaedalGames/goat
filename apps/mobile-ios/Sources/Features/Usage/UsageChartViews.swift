@@ -84,6 +84,7 @@ struct UsageChartCard: View {
                 UsageColumnChart(
                     columns: series.columns,
                     bands: series.bands,
+                    scaleMax: series.scaleMax,
                     kind: viewModel.displayedChartKind == .line ? .line : .bar,
                     metric: viewModel.metric,
                     selectedDayKey: viewModel.selectedDayKey,
@@ -138,6 +139,7 @@ struct UsageColumnChart: View {
     @Environment(\.goatPalette) private var palette
     var columns: [UsageChartColumn]
     var bands: [UsageChartBand]
+    var scaleMax: Double
     var kind: UsageChartKind
     var metric: UsageChartMetric
     var selectedDayKey: String?
@@ -184,6 +186,7 @@ struct UsageColumnChart: View {
         // Every column keeps its slot, idle hours and days included (RN draws one column per key,
         // UsageDailyChart.tsx); without the domain Swift Charts only lays out keys that have a mark.
         .chartXScale(domain: columns.map(\.key))
+        .chartYScale(domain: 0...scaleMax)
         .chartXAxis(.hidden)
         .chartOverlay { proxy in
             GeometryReader { geometry in

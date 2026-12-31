@@ -369,8 +369,8 @@ fn fleet_aggregation_and_widget_projection_match_mobile_contracts() {
         ""
     );
     assert_eq!(
-        sanitize_widget_deep_link("goat2-native://settings/usage?tab=limits"),
-        "goat2-native://settings/usage?tab=limits"
+        sanitize_widget_deep_link("goat2-native-preview://settings/usage?tab=limits"),
+        "goat2-native-preview://settings/usage?tab=limits"
     );
 }
 

@@ -355,7 +355,7 @@ public struct PreviewUsageService: UsageServiceProtocol {
         let today = daily.last
         let hourly: [UsageBucket] = today.map { day in
             [("09", 2, 5), ("11", 1, 4), ("14", 7, 20)].map { hour, numerator, denominator in
-                Self.bucket(key: "\(day.key)T\(hour):00:00.000Z", tokens: day.totalTokens * numerator / denominator,
+                Self.bucket(key: "\(day.key)T\(hour)", tokens: day.totalTokens * numerator / denominator,
                             cost: day.costUsd * Double(numerator) / Double(denominator), sessions: 1)
             }
         } ?? []

@@ -11,10 +11,12 @@ public struct UsageSeries: Decodable, Sendable, Equatable {
     var hourly: Bool
     var columns: [UsageChartColumn]
     var bands: [UsageChartBand]
+    /// The top of the vertical scale.
+    var scaleMax: Double
     var heatmap: UsageHeatmap?
 
     static let empty = UsageSeries(totals: .zero, providers: [], models: [], activeDayCount: 0, activeHourCount: 0,
-                                   hourly: false, columns: [], bands: [])
+                                   hourly: false, columns: [], bands: [], scaleMax: 0)
 }
 
 /// The computers whose numbers count.
