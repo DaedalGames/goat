@@ -46,6 +46,7 @@ case "$1" in
       resume)
         case "$*" in *GONE) printf '\nError: Session not found\n' >&2; exit 1 ;; esac
         echo "continuing existing session: $5" >&2
+        case "$*" in *WORKED*) printf 'Some text. '; sleep 0.2; printf '\nError: Session not found\n' >&2; exit 1 ;; esac
         case "$*" in *GONE*) printf '\nError: Session not found\n' >&2; exit 1 ;; esac
         printf "Resumed reply!"
         exit 0
@@ -192,6 +193,11 @@ speeds = ["standard", "fast", "ultrafast"]
         .call("session/prompt", say(&sid, "Continue on Aside Normal"))
         .await;
     assert_eq!(post_switch["result"]["stopReason"], "end_turn");
+
+    // Not a deleted session when the turn has done something: the error is shown and the session stays.
+    let (worked, _) = client.call("session/prompt", say(&sid, "WORKED")).await;
+    let message = worked["error"]["message"].as_str().expect("error");
+    assert!(message.contains("Session not found"), "{message}");
 
     // The person deleted the session in Aside: that is said once, and the next message starts a new one.
     for text in ["GONE", "GONE, but named first"] {

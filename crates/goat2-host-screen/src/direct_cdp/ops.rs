@@ -68,6 +68,8 @@ fn is_grant_watched_read_op(op: &str) -> bool {
             | "live_frame"
             | "export_state"
             | "browser.export_state"
+            | "extract"
+            | "collect"
     )
 }
 
@@ -125,6 +127,7 @@ pub(crate) async fn dispatch(
             | "drag"
             | "select"
             | "select_text"
+            | "paste"
     ) && let Err(refusal) = super::paint_guard::verify_tab_painted(handle).await
     {
         return refusal;
@@ -301,17 +304,23 @@ fn unread_edge(raw: &Value, walk_cap: usize) -> HashSet<u64> {
         frame["omitted"].is_string() && parent.is_some_and(|parent| parent != "main")
     };
     let mut frames = raw["frames"].as_array().into_iter().flatten();
-    if all.len() >= walk_cap && !frames.any(withheld) {
+    if all.len() >= walk_cap && raw["spent"] != true && !frames.any(withheld) {
         return edge;
     }
-    // A frame was cut and then lost its withheld parts: which one is not known, so each gives up its end.
-    let mut seen: HashMap<&str, usize> = HashMap::new();
+    // A frame was cut and then lost its withheld parts, or its texts were too long: which one is not known, so each gives
+    // up its end. No secret is as long as the texts behind what stays.
+    let mut seen: HashMap<&str, (usize, usize)> = HashMap::new();
     let at_the_end = all.iter().rev().filter(|el| {
-        let count = seen
+        let (count, chars) = seen
             .entry(el["frameId"].as_str().unwrap_or(""))
             .or_default();
+        let near = *count < CONTEXT_ELEMENTS && *chars < 65_536;
         *count += 1;
-        *count <= CONTEXT_ELEMENTS
+        *chars += ["text", "name"]
+            .map(|key| el[key].as_str().map_or(0, str::len))
+            .iter()
+            .sum::<usize>();
+        near
     });
     edge.extend(at_the_end.filter_map(id_of));
     edge
@@ -331,6 +340,7 @@ async fn observe_value_filtered(
     // elements is only recognised while all of them are there. The filters, the query and the caller's limits come after.
     let most = redact::ObserveLimits {
         max_text_chars: usize::MAX,
+        max_run_chars: limits.max_run_chars,
         ..redact::lower_limits(None)
     };
     let whole = redact::ObserveLimits {
@@ -349,7 +359,10 @@ async fn observe_value_filtered(
     let mut raw = if let Some(d) = &dialog {
         dialog_only_raw(d)
     } else {
-        let opts = json!({"maxElements": walk_cap});
+        let mut opts = json!({"maxElements": walk_cap});
+        if filters.read {
+            opts["read"] = json!(true);
+        }
         match race_with_dialog(handle, handle.call_world(scripts::OBSERVE_FN, &[opts])).await? {
             Some(v) => v,
             None => {
@@ -460,6 +473,9 @@ async fn observe_value_filtered(
             id.is_some_and(|id| kept.contains(&id))
         });
     }
+    if filters.read && filters.scope.is_none() {
+        redact::ObserveLimits::keep_main(&mut observation);
+    }
     if let Some(query) = query {
         filter_observation_by_query(&mut observation, query);
     }
@@ -567,12 +583,14 @@ struct ObserveFilters<'a> {
     interactive_only: bool,
     viewport_only: bool,
     scope: Option<&'a str>,
+    /// Texts in the order and the places they are read in, for [read_page].
+    read: bool,
 }
 
 /// Checks real DOM + open Shadow DOM composed containment against `document.querySelector(selector)`.
 /// Returns `null` when the selector is invalid or matches no connected element, or the subset of
 /// isolated-world `backendNodeId`s contained inside the matched scope root.
-pub(crate) const FILTER_IDS_IN_SCOPE_FN: &str = "(function(selector, ids) { var scopeEl = null; try { scopeEl = document.querySelector(selector); } catch (e) { return null; } if (!scopeEl || !scopeEl.isConnected) return null; var reg = globalThis.__goat2_isolated_reg__; if (!reg || !(reg.idToEl instanceof Map)) return []; var kept = []; for (var i = 0; i < ids.length; i += 1) { var id = ids[i]; var ref = reg.idToEl.get(id); var cur = ref && typeof WeakRef === 'function' && ref instanceof WeakRef ? ref.deref() : ref; for (var d = 0; cur && d < 128; d += 1) { if (cur === scopeEl) { kept.push(id); break; } cur = cur.parentNode || cur.host || (cur.nodeType === 9 && cur.defaultView ? cur.defaultView.frameElement : null); } } return kept; })";
+pub(crate) const FILTER_IDS_IN_SCOPE_FN: &str = "(function(selector, ids) { var scopeEl = null; try { scopeEl = document.querySelector(selector); } catch (e) { return null; } if (!scopeEl || !scopeEl.isConnected) return null; var reg = globalThis.__goat2_isolated_reg__; if (!reg || !(reg.idToEl instanceof Map)) return []; var parentOf = Object.getOwnPropertyDescriptor(Node.prototype, 'parentNode').get; var kept = []; for (var i = 0; i < ids.length; i += 1) { var id = ids[i]; var ref = reg.idToEl.get(id); var cur = ref && typeof WeakRef === 'function' && ref instanceof WeakRef ? ref.deref() : ref; for (var d = 0; cur && d < 128; d += 1) { if (cur === scopeEl) { kept.push(id); break; } cur = parentOf.call(cur) || cur.host || (cur.nodeType === 9 && cur.defaultView ? cur.defaultView.frameElement : null); } } return kept; })";
 
 fn is_interactive_element(el: &Value) -> bool {
     if el.get("field").is_some_and(|f| !f.is_null())
@@ -725,6 +743,7 @@ async fn observe(handle: &TabHandle, request: &Map<String, Value>) -> Value {
         interactive_only,
         viewport_only,
         scope,
+        read: false,
     };
     let observed = tokio::select! {
         biased;
@@ -801,10 +820,13 @@ async fn read_page(handle: &TabHandle, request: &Map<String, Value>) -> Value {
     {
         limits.max_text_chars = limits.max_text_chars.min(n as usize + 16_384);
     }
+    // Whole text nodes come from the page, and only share the budget of all texts.
+    limits.max_run_chars = usize::MAX;
     let filters = ObserveFilters {
         interactive_only: false,
         viewport_only: false,
         scope,
+        read: true,
     };
     let mut grant_watcher = handle
         .browser
@@ -860,7 +882,7 @@ pub(crate) fn remember_secrets(tab: &mut super::tab::TabEntry, values: &[String]
 /// Every sensitive value seen on the tab while it lived; None when more were seen than are kept.
 pub(crate) fn seen_secrets(handle: &TabHandle) -> Option<Vec<String>> {
     handle
-        .with_tab(|t| (!t.seen_overflow).then(|| t.seen_secrets.clone()))
+        .with_tab(|t| (!t.seen_overflow).then(|| t.seen_secrets.to_vec()))
         .flatten()
 }
 

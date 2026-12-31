@@ -194,6 +194,11 @@ impl Start {
     }
 }
 
+/// A text that was cut, without its last word: a part of a key would not be known as a secret and stay visible.
+pub(crate) fn without_broken_word(text: &str) -> &str {
+    text.trim_end_matches(|c: char| c.is_ascii_alphanumeric() || "_-+/=.~".contains(c))
+}
+
 pub(crate) struct BoundedText {
     text: String,
     limit: usize,
@@ -213,10 +218,13 @@ impl BoundedText {
     pub(crate) fn arguments(text: &str) -> String {
         let mut arguments = Self::new(MAX_ARGUMENT_BYTES);
         arguments.push(text);
-        match arguments.cut {
-            0 => arguments.text,
-            _ => arguments.shown(),
+        if arguments.cut == 0 {
+            return arguments.text;
         }
+        let whole = without_broken_word(&arguments.text).len();
+        arguments.cut += arguments.text.len() - whole;
+        arguments.text.truncate(whole);
+        arguments.shown()
     }
 
     fn push(&mut self, text: &str) {

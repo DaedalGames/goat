@@ -603,6 +603,7 @@ async fn run_cli_turn(
     let (reached, reachable) = watch::channel(false);
     let forward_task = tokio::spawn(async move {
         let mut recorded_sid: Option<String> = None;
+        let mut has_begun = false;
         while let Some(ev) = events_rx.recv().await {
             if let CliStreamEvent::SessionId(ref sid) = ev {
                 recorded_sid = Some(sid.clone());
@@ -628,6 +629,7 @@ async fn run_cli_turn(
                 reached.send_replace(true);
             }
             if let Some(mut update) = cli_event_to_acp_update(&ev) {
+                has_begun = true;
                 if let CliStreamEvent::ToolResult { images, .. } = ev
                     && fwd_ctx.config.on_this_machine()
                 {
@@ -637,7 +639,7 @@ async fn run_cli_turn(
                 fwd_ctx.send_session_update(&acp_sid, update);
             }
         }
-        recorded_sid
+        (recorded_sid, has_begun)
     });
 
     let cwd_opt = (!snap.cwd.is_empty()).then_some(snap.cwd.as_str());
@@ -675,9 +677,10 @@ async fn run_cli_turn(
     };
     let (result, ()) = tokio::join!(turn, feed.run());
 
-    let observed_sid = forward_task.await.ok().flatten();
-    // Some CLIs name the session before they look for it.
+    let (observed_sid, has_begun) = forward_task.await.unwrap_or_default();
+    // Some CLIs name the session before they look for it. A turn that has begun may have done some work.
     if let (Some(gone), Err(error)) = (&resume_id, &result)
+        && !has_begun
         && observed_sid.as_ref().is_none_or(|sid| sid == gone)
         && error.to_string() == "Session not found"
     {

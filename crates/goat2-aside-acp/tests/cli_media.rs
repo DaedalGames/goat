@@ -269,9 +269,8 @@ async fn only_new_images_the_repl_displayed_in_this_session_are_shown() {
     ] {
         let path = internal.join(path).display().to_string();
         let script = format!(
-            "secret='{}/repl-display-secret.png'\n{make} '{path}'
-             printf '\\n%s\\n\\n > %s\\n%s\\n' \"{tool}(code: 'x') [t_1]\" \\
-             'Displayed image saved to: {path} [image/png]' '[image of a cat]\n[image image/png 0 bytes]' >&2",
+            "secret='{}/repl-display-secret.png'\n{make} '{path}'\ncat >&2 <<'E'\n\n{tool}(code: 'x') [t_1]\n
+ > Displayed image saved to: {path} [image/png]\n[image of a cat]\n[image image/png 0 bytes]\nE",
             internal.display()
         );
         let content = shown(&run.work(&script).await);
@@ -298,7 +297,7 @@ async fn a_file_read_as_an_image_is_named_as_read_unless_it_changed() {
     ] {
         let script = format!(
             "sleep 0.1; printf '\\n%s\\n' \"read_file(path: '{photo}') [t_1]\" >&2
-             sleep 0.1; {between} '{photo}'; printf '\\n > {result}\\n' >&2"
+             sleep 0.1; {between} '{photo}'; printf '\\n > {result}\\n' | cat >&2"
         );
         let updates = run.work(&script).await;
         let ended = updates.iter().find(|u| u["status"] == "completed");

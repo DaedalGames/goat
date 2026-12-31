@@ -56,7 +56,7 @@
   // Hit tests one walk may spend on finding covered elements. Past it, elements are left unmarked.
   var hitTestsLeft = 2048;
   function flatParent(node) {
-    return node.assignedSlot || node.parentNode || node.host || null;
+    return (nodeTypeOf(node) === 1 && assignedSlotOf(node)) || parentNodeOf(node) || node.host || null;
   }
   function hasBackground(style) {
     if (style.backgroundImage && style.backgroundImage !== "none") return true;
@@ -67,16 +67,16 @@
   }
   // A layer drawn over the page. A transparent one takes the click but hides nothing.
   function isPaintedLayer(el, style) {
-    var tag = el.tagName.toUpperCase();
+    var tag = tagOf(el);
     if (tag === "DIALOG" || tag === "IFRAME") return true;
     var positioned = style.position === "fixed" || style.position === "absolute" || style.position === "sticky";
-    return positioned && (hasBackground(style) || el.getAttribute("aria-modal") === "true");
+    return positioned && (hasBackground(style) || attributeOf(el, "aria-modal") === "true");
   }
   // Whether what is on top at a point of the frame's viewport hides the target there.
   function isCoveredIn(at, target, x, y) {
     var hit = at.doc.elementFromPoint(x, y);
-    for (var depth = 0; hit && hit.shadowRoot && depth < 32; depth += 1) {
-      var inside = hit.shadowRoot.elementFromPoint(x, y);
+    for (var depth = 0; hit && shadowRootOf(hit) && depth < 32; depth += 1) {
+      var inside = shadowRootOf(hit).elementFromPoint(x, y);
       if (!inside || inside === hit) break;
       hit = inside;
     }
@@ -84,8 +84,8 @@
     for (var up = target; up; up = flatParent(up)) around.add(up);
     var painted = false;
     for (var node = hit; node && !around.has(node); node = flatParent(node)) {
-      if (node.nodeType !== 1) continue;
-      if (node.tagName.toUpperCase() === "LABEL" && node.control === target) return false;
+      if (nodeTypeOf(node) !== 1) continue;
+      if (tagOf(node) === "LABEL" && node.control === target) return false;
       var style = at.win.getComputedStyle(node);
       painted = !isTransparent(style) && (painted || isPaintedLayer(node, style));
     }
@@ -94,7 +94,7 @@
   // Whether painted layers hide every sampled point of the part of el that is in view, in its own document and in the
   // documents around its frame.
   function isOccluded(el, rect, style) {
-    if (style.pointerEvents === "none" || isTransparent(style) || el.closest("[inert]")) return false;
+    if (style.pointerEvents === "none" || isTransparent(style) || closestOf(el, "[inert]")) return false;
     var left = Math.max(frame.x + rect.left * frame.scaleX, frame.clip.left);
     var top = Math.max(frame.y + rect.top * frame.scaleY, frame.clip.top);
     var right = Math.min(frame.x + rect.right * frame.scaleX, frame.clip.right);
@@ -150,7 +150,7 @@
   }
   // The frame inside a same-origin <iframe> element, or null when none of its document can show.
   function innerFrame(el, style, id, doc, win) {
-    var rect = el.getBoundingClientRect();
+    var rect = boxOf(el);
     if (!el.offsetWidth || !el.offsetHeight) return null;
     var scaleX = rect.width / el.offsetWidth;
     var scaleY = rect.height / el.offsetHeight;
@@ -204,13 +204,72 @@
 
     function composedParentId(node, fallbackParentId) {
       if (fallbackParentId !== null) return fallbackParentId;
-      var anc = node.parentElement;
+      var anc = parentElementOf(node);
       while (anc) {
         var aid = parentIds.get(anc);
         if (aid !== undefined) return aid;
-        anc = anc.parentElement;
+        anc = parentElementOf(anc);
       }
       return null;
+    }
+
+    function push(entry) {
+      charsLeft -= sentSize(entry);
+      var fits = elements.length < maxElements && charsLeft >= 0;
+      if (fits) elements.push(entry);
+      else omittedCap += 1;
+      return fits;
+    }
+    function addText(node, parentId, raw) {
+      // A log can be one text. A read delivers less than half of this, and so never the place where it is cut.
+      if (raw.length > 250000) {
+        textCut = true;
+        if (!flow.pre) raw = raw.replace(/\s+/g, function (space) { return space.indexOf("\n") < 0 ? " " : "\n"; });
+        raw = raw.slice(0, 250000);
+      }
+      var piece = readPiece(raw);
+      if (!piece) return;
+      piece.frameId = frame.id;
+      piece.backendNodeId = getOrAssignId(node);
+      piece.parentBackendNodeId = parentId;
+      push(piece);
+    }
+
+    // A picture, an icon button or a box with a label reads as its name.
+    function addName(el, tag, role, parentId) {
+      var name = isActing(el, role) ? nameOf(el, tag, role) : "";
+      if (name) addText(el, parentId, " " + name + " ");
+    }
+
+    function walk(node, parentId, inField, depth, fromSlot) {
+      var leave = reading && node && nodeTypeOf(node) === 1 ? enterFlow(node) : null;
+      try {
+        walkComposed(node, parentId, inField, depth, fromSlot);
+      } finally {
+        if (leave) leave();
+      }
+    }
+
+    function addSlottedText(node, parentId) {
+      var slottedText = (node.nodeValue || "").replace(/\s+/g, " ").trim();
+      if (!slottedText) return;
+      var textBounds = null;
+      try {
+        var tr = frame.doc.createRange();
+        tr.selectNodeContents(node);
+        var trect = tr.getBoundingClientRect();
+        if (trect.width < 1 && trect.height < 1) return;
+        textBounds = tabBounds(trect);
+      } catch (e) {}
+      var textEntry = {
+        frameId: frame.id,
+        backendNodeId: getOrAssignId(node),
+        parentBackendNodeId: parentId,
+        role: "text",
+        text: slottedText
+      };
+      if (textBounds) textEntry.bounds = textBounds;
+      push(textEntry);
     }
 
     // inField: false, "editable" inside an editable element, or "closed" inside any other field. Nothing in a field is
@@ -220,47 +279,16 @@
       if (visitedNodes.has(node)) return;
       visitedNodes.add(node);
 
-      if (node.nodeType === 3) {
-        if (!fromSlot || inField) return;
-        var slottedText = (node.nodeValue || "").replace(/\s+/g, " ").trim();
-        if (!slottedText) return;
-        var textBounds = null;
-        if (typeof frame.doc.createRange === "function") {
-          try {
-            var tr = frame.doc.createRange();
-            tr.selectNodeContents(node);
-            var trect = tr.getBoundingClientRect();
-            if (trect.width < 1 && trect.height < 1) return;
-            textBounds = tabBounds(trect);
-          } catch (e) {}
-        }
-        var textEntry = {
-          frameId: frame.id,
-          backendNodeId: getOrAssignId(node),
-          parentBackendNodeId: parentId,
-          role: "text",
-          text: slottedText
-        };
-        if (textBounds) textEntry.bounds = textBounds;
-        if (elements.length >= maxElements) {
-          omittedCap += 1;
-          return;
-        }
-        elements.push(textEntry);
+      if (nodeTypeOf(node) === 3) {
+        if (inField) return;
+        if (reading) addText(node, parentId, node.nodeValue);
+        else if (fromSlot) addSlottedText(node, parentId);
         return;
       }
 
-      if (node.nodeType === 11) {
-        var fragKids = node.childNodes || [];
-        for (var fi = 0; fi < fragKids.length; fi += 1) {
-          walkComposed(fragKids[fi], parentId, inField, depth + 1, false);
-        }
-        return;
-      }
-
-      if (node.nodeType !== 1) return;
+      if (nodeTypeOf(node) !== 1) return;
       var current = node;
-      var tag = current.tagName.toUpperCase();
+      var tag = tagOf(current);
       if (TEXTLESS_TAGS[tag]) return;
 
       var style = frame.win.getComputedStyle(current);
@@ -271,16 +299,10 @@
       if (inField === "editable" && current.isContentEditable === false) inField = false;
 
       if (tag === "SLOT" && typeof current.assignedNodes === "function") {
-        var assigned = current.assignedNodes({ flatten: true });
-        if (assigned && assigned.length > 0) {
-          for (var ai = 0; ai < assigned.length; ai += 1) {
-            walkComposed(assigned[ai], parentId, inField, depth + 1, !hiddenSelf);
-          }
-          return;
-        }
-        var fallbackKids = current.childNodes || [];
-        for (var si = 0; si < fallbackKids.length; si += 1) {
-          walkComposed(fallbackKids[si], parentId, inField, depth + 1, !hiddenSelf);
+        var slotted = current.assignedNodes({ flatten: true });
+        if (!slotted || slotted.length === 0) slotted = current.childNodes || [];
+        for (var si = 0; si < slotted.length; si += 1) {
+          walk(slotted[si], parentId, inField, depth + 1, !hiddenSelf);
         }
         return;
       }
@@ -304,10 +326,11 @@
           frameEntry.omitted = "cross_origin";
           // Lets the host find this entry again when it may read the frame through its own session.
           frameEntry.ownerBackendNodeId = getOrAssignId(current);
-        } else if (frame.depth >= MAX_FRAME_DEPTH) {
+        } else if (frame.depth >= MAX_FRAME_DEPTH || charsLeft < 0) {
           frameEntry.omitted = "unresolved";
         } else {
-          frameEntry.url = innerUrl || current.getAttribute("src") || "about:blank";
+          frameEntry.url = (innerUrl || attributeOf(current, "src") || "about:blank").slice(0, MAX_ADDRESS);
+          charsLeft -= sentSize(frameEntry);
           if (innerWin) inner = innerFrame(current, style, fid, innerDoc, innerWin);
         }
         frames.push(frameEntry);
@@ -315,23 +338,12 @@
 
       var role = computeRole(current);
       var fInfo = inField ? null : fieldInfo(current, style);
-      var hasShadow = Boolean(current.shadowRoot);
+      var shadow = shadowRootOf(current);
+      var hasShadow = Boolean(shadow);
       var ownText = (fInfo || hasShadow) ? "" : directText(current);
-      var isInteractive =
-        fInfo !== null ||
-        role === "button" ||
-        role === "link" ||
-        role === "heading" ||
-        role === "img" ||
-        role === "canvas" ||
-        role === "checkbox" ||
-        role === "radio" ||
-        role === "tab" ||
-        role === "menuitem" ||
-        role === "dialog" ||
-        current.hasAttribute("onclick") ||
-        current.tabIndex >= 0;
+      var isInteractive = fInfo !== null || isActing(current, role);
 
+      var saidBefore = said;
       var nextParentId = parentId;
       var nextInField = inField;
       if (fInfo) nextInField = fInfo.field.kind === "contenteditable" && !fInfo.sensitive ? "editable" : "closed";
@@ -339,14 +351,14 @@
       var repeatsParent =
         !isInteractive && role === "generic" && ownText !== "" && namesById.get(composedParentId(current, parentId)) === ownText;
 
-      if (!inField && !hiddenSelf && !repeatsParent && (isInteractive || ownText)) {
+      if (!reading && !inField && !hiddenSelf && !repeatsParent && (isInteractive || ownText) || reading && fInfo && !hiddenSelf) {
         if (elements.length >= maxElements) {
           omittedCap += 1;
         } else {
           var backendNodeId = getOrAssignId(current);
           parentIds.set(current, backendNodeId);
           var parentBackendNodeId = composedParentId(current, parentId);
-          var rect = current.getBoundingClientRect();
+          var rect = boxOf(current);
           var bounds = tabBounds(rect);
           var states = computeStates(current, rect, style);
           if (isInteractive && states.indexOf("offscreen") === -1 && isOccluded(current, rect, style)) states.push("occluded");
@@ -374,12 +386,14 @@
             var name = nameOf(current, tag, role);
             if (name) entry.name = name;
             if (ownText && ownText !== name) entry.text = ownText;
-            if (tag === "A" && current.href) entry.href = current.href;
+            if (tag === "A" && current.href) entry.href = String(current.href).slice(0, MAX_ADDRESS);
           }
 
-          elements.push(entry);
-          nextParentId = backendNodeId;
-          if (entry.name) namesById.set(backendNodeId, entry.name);
+          if (reading) readField(entry);
+          if (push(entry)) {
+            nextParentId = backendNodeId;
+            if (entry.name) namesById.set(backendNodeId, entry.name);
+          }
         }
       }
 
@@ -388,7 +402,7 @@
         frame = inner;
         try {
           trackDocument(inner.doc);
-          walkComposed(inner.doc.body || inner.doc.documentElement, nextParentId, false, 0, false);
+          walk(inner.doc.body || inner.doc.documentElement, nextParentId, false, 0, false);
         } catch (e) {
           // The frame's document went away under the walk: report it as unread, never half read.
           frameEntry.omitted = "unresolved";
@@ -397,27 +411,26 @@
         }
         return;
       }
-      if (hasShadow) {
-        watch(current.shadowRoot);
-        walkComposed(current.shadowRoot, nextParentId, nextInField, depth + 1, false);
-      } else {
-        var childEls = current.children || [];
-        for (var ci = 0; ci < childEls.length; ci += 1) {
-          walkComposed(childEls[ci], nextParentId, nextInField, depth + 1, false);
-        }
+      if (hasShadow) watch(shadow);
+      var kids = childNodesOf(shadow || current);
+      for (var ci = 0; ci < kids.length; ci += 1) {
+        walk(kids[ci], nextParentId, nextInField, depth + (hasShadow ? 2 : 1), false);
       }
+      if (reading && said === saidBefore && !fInfo && !inField) addName(current, tag, role, parentId);
     }
 
-    walkComposed(root, null, false, 0, false);
+    walk(root, null, false, 0, false);
   }
 
   return {
     domGeneration: reg.generation,
-    url: location.href,
-    title: document.title || "",
+    url: location.href.slice(0, MAX_ADDRESS),
+    title: (document.title || "").slice(0, MAX_ADDRESS),
     contentType: isPdf ? "application/pdf" : undefined,
     frames: frames,
     elements: elements,
-    omittedCap: omittedCap
+    omittedCap: omittedCap,
+    textCut: textCut || charsLeft < 0,
+    spent: charsLeft < 0
   };
 })

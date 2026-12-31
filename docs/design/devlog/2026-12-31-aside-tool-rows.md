@@ -102,15 +102,16 @@ NOT RUN: Windows, a newer CLI.
    "Repl: ", so that nobody takes the agent's words for GOAT's.
    Arguments outside a fixed list stand as text under "arguments". For `bash` that is every one except the command and the
    title, in a comment after the command and an empty line. Hidden characters and those that look like a blank are written
-   out in every text of the arguments, such as "\u{202e}" and "\u{a0}". Other wide or narrow spaces stay as they are. An
-   image is not shown when the path of its file holds such a character. The call that approvals read keeps them. Secrets
-   are taken out of the title, the arguments and the code, as from every output. The command is shown as for other agents,
-   which is without that.
+   out in every text of the arguments, such as "\u{202e}" and "\u{a0}". Other wide or narrow spaces and Windows line ends stay
+   as they are. An image is not shown when the shown path of its file differs from the real one, by such a character or a
+   secret. The call that approvals read keeps them. Secrets are taken out of the title, the arguments and the code, as from
+   every output. The command of `bash` is shown as for other agents, which is without that.
 3. Only the host makes such a row GOAT's. It already checks the `goatTurn` of each such call and now keeps the length and
    the hash of the answer it gave until the run ends. A finished row becomes a GOAT row only when it shows that answer to
    the same tool in the same run. Each answer counts once, one under 32 bytes never, and equal answers to calls of
    different paths name neither.
-4. This changes how a row reads. Approvals, grants and auto-allow read the call as it came.
+4. This changes how a row reads. Approvals, grants and auto-allow read the call itself and are the same or
+   stricter: a call whose arguments name one of GOAT's own tools can be refused where the person was asked before.
 5. A file counts as changed only when the CLI says so for this very file: "Successfully wrote '<path>'", "Successfully
    replaced N block(s) in <path>." with the number of its edits, or "Successfully appended to <path>." Everything
    else is a plain row with the arguments and the result. So is a change whose text was cut, since its number of lines would be
@@ -121,6 +122,10 @@ Seen with the real CLI: "EACCES: permission denied, open '<path>'", "Error: edit
 Error: test error". All of them stay in the row. `webfetch` and `websearch` errors were not provoked.
 
 Limits:
+- Hidden characters in the content of a written or edited file are not written out in its diff. A real text "\u{202e}" looks the
+  same as the character that is written out so.
+- A cut title or argument loses its last word, so that no part of a key stays visible. An output that Aside or the bridge cut can
+  still end in one.
 - A GOAT call reads as a call to the other server until it finishes. It stays one when its result was in doubt, its answer was
   short or GOAT refused its `goatTurn`. Aside cuts an output near 16,000 characters and GOAT answers up to 32 KiB, so a long
   answer is not recognised either. The code of such a call stays visible, as for every other server.
@@ -141,7 +146,9 @@ tests of `goat2-host-mcp` fail with and without these changes.
    the folder of this turn's session, is new or changed in this turn, a regular file with one link, reached without
    following a link, and an image by its bytes. The folder is never listed, as it also holds saved command output.
 2. A file read as an image: the row is named as a read, and GOAT shows the file under its existing rules for files of the
-   workspace. Not when the file changed since the call started. No new folder became readable.
+   workspace, also one in a folder named `.internal` there. Not when the file changed since the call started. That looks at the
+   time of the file, so a parent folder that was swapped by a rename during the call is not noticed. It stays inside the
+   workspace. No new folder became readable.
 3. The session folder is named by the id or by a date, "_" and the id. More than one match counts as none.
 
 Both only when Aside runs on this machine. A default host saved with `aside host use` is not known to GOAT, which then takes
@@ -159,7 +166,8 @@ shown. The shorter texts beside them came after that turn and were checked with 
 
 ## A session that is gone (fourth change)
 A resumed turn that ends with exactly "Session not found" makes the bridge forget the session. The person reads that it no
-longer exists, and the message is not sent again by itself. The next message starts a new session, which is told what was
+longer exists, and the message is not sent again by itself. When the turn has shown a text, a thought or a call before, the error
+is shown as it is and the session stays, as some work may be done. The next message starts a new session, which is told what was
 said before, as after a change of the model. No other error does this. It works with and without a line that names the session
 before the error. The review reports it for CLI 1.26.1126.1735. Whether 2.26.1224.1830 prints it was not noted.
 

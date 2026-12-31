@@ -2,7 +2,7 @@
 
 use serde_json::{Map, Value, json};
 
-use crate::cli_batch::{BoundedText, MAX_ARGUMENT_BYTES};
+use crate::cli_batch::{BoundedText, MAX_ARGUMENT_BYTES, without_broken_word};
 
 const MAX_DEPTH: usize = 32;
 
@@ -201,19 +201,25 @@ pub(crate) fn without_data(text: &str) -> String {
     short
 }
 
+/// At most 120 characters of a text.
+fn title(text: &str) -> String {
+    let end = text.char_indices().nth(120);
+    end.map_or_else(
+        || text.to_owned(),
+        |(end, _)| format!("{}…", without_broken_word(&text[..end])),
+    )
+}
+
 /// What the row of a call is called: the title the agent gave it, else the name of the tool. A command shows itself.
 pub(crate) fn row_title(name: &str, fields: Option<&Map<String, Value>>) -> String {
     let text = |key: &str| {
         let text = fields?.get(key)?.as_str()?.lines().next()?.trim();
-        (!text.is_empty()).then(|| text.chars().take(120).collect::<String>())
+        (!text.is_empty()).then(|| title(text))
     };
     let file = |verb: &str, key: &str| {
         let mut parts = fields?.get(key)?.as_str()?.rsplit(['/', '\\']);
         let name = parts.find(|part| !part.trim().is_empty())?;
-        Some(format!(
-            "{verb} {}",
-            name.chars().take(120).collect::<String>()
-        ))
+        Some(format!("{verb} {}", title(name)))
     };
     match name {
         "write_file" => file("Write", "file_path").unwrap_or_else(|| name.to_owned()),
