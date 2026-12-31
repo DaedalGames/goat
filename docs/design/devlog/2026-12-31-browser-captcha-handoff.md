@@ -199,10 +199,40 @@ Code commit `88b15662f7556c8b78e16ab853f6fb2fd429ef63`, compared with goat2 at
   resolver of the test machine answers `.invalid` names with an address, and the test needs that lookup to fail.
 - After these suites a test-only commit gave the repeated values of `direct_cdp/contract_tests.rs` one name each, with every
   case and assertion kept. All 11 tests of that file passed again.
-- Discipline reported zero findings and the ratchets passed. Net changes are +549 production lines, −1 test line and −1 line
-  in host-core. The production count is above the advisory 500.
+- Discipline reported zero findings and the ratchets passed.
 - Desktop screen and preview automation tests: 344 passed and two failed. `AutomationSecretFence.test.ts` uses syntax that
   Node 22 on the test machine cannot parse, and the repository asks for Node 26. `AutomationFailedOpen.test.ts` failed its
   known case. Type check, build and the boot bundle test passed. The browser-core package passed 149.
 - Left for a following change: a hold for Desktop tabs borrowed from a person, and a card for the first refusal in Code Mode.
 - NOT RUN: the workspace suite, the packaged app, a real paired phone and an attached Chrome session.
+
+### Second review on 2026-12-31
+
+The review of `d6610746a94b4d49eee0200ca22eb1b260b5642d` failed with two blocking findings. Both were right. The fixes are in
+`9df2cf5d955708c111408f45ae01375f613bf0ef`, and `1bd88c7f4caec9a8e94582232b43da4b9ac07fec` only shortens tests.
+
+- The page is read once more between the document check and the input, so another document could still get an untargeted
+  key. The document an op was admitted for now travels with it to `direct_cdp/ops_input/dispatch.rs`, and the first input goes
+  out only while the tab still shows it. The answer is `unpainted_tab` with nothing sent. Paste and set value keep an unknown
+  outcome, because they may have changed the page before. Later inputs of an op are not compared, because the first one may
+  bring up another page.
+- A timed click that waits for its element while a new page loads is refused now. Before, it could land on a page that was
+  not checked for a CAPTCHA. The agent looks again and repeats it.
+- The ref of a tab stays the same when it shows another page. Done now keeps the document and surface generation of the page
+  that was read and compares both after the read and in the actor. A changed page asks the person to choose Done again.
+- The read for Done no longer clears the note that the agent still has to look at the page itself. The stricter checks for a
+  person's control apply to that read only, and an ordinary observation behaves as it did before this change.
+- A tab that took the place of a held one gets a card only when a CAPTCHA was seen in it.
+- Limit: the Desktop engine does not report a page generation with its answer. A page that changes there in the moment
+  between the read and the actor is not noticed. The look before the agent's next action still finds a CAPTCHA.
+- Proof: each of these fixes was taken out in turn and its test failed, in
+  `a_document_that_takes_over_before_the_first_input_gets_none`,
+  `captcha_done_rechecks_attached_chrome_after_the_read` and
+  `captcha_claim_expires_and_a_closed_tab_ends_the_card_before_the_watcher_runs`. The matching change in
+  `direct_cdp/port.rs` has no test of its own.
+- Library suites: host-core 854 passed and three ignored, host-mcp-dispatch 962 passed and one ignored, host-ws 854 passed and
+  one ignored. Screen passed 1,423 with one ignored and three failures, the two known ones and
+  `closed_shadow_controls_take_select_select_text_and_checked`. That test passes alone and fails now and then when many browsers
+  run. With only the direct_cdp tests it failed in two of three runs on the reviewed version and in two of two on this one.
+- Net changes are +587 production lines, −2 test lines and −1 line in host-core. The production count is above the advisory 500.
+- NOT RUN again: the Desktop and browser-core suites, because no TypeScript or page script changed after they ran.
