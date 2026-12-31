@@ -72,6 +72,7 @@ extension RemoteBrowserViewModel {
                 pendingReleases.removeAll()
                 return true
             } catch {
+                recordReleaseFailure(error, tabId: nil)
                 errorMessage = Self.message(for: error, fallback: RemoteBrowserL10n.string(.releaseFailed))
                 return false
             }
