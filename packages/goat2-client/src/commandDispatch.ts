@@ -211,7 +211,9 @@ export function planThreadSubscribe(view: ThreadView, cards: Cards, options?: { 
   const finished = card !== undefined && !card.activeRunId && card.latestRunOutcome != null;
   const questionless = view.lines.length > 0 && !view.lines.some((line) => line.type === "input.accepted");
   const fresh = options?.keep !== true && view.cursor !== null && ((finished && questionless) || (card?.forkedFrom != null && view.inherited === undefined));
-  const base = fresh ? { ...emptyThread(view.threadId, view.subId), resetCount: view.resetCount + 1 } : view;
+  const kept = fresh ? { ...emptyThread(view.threadId, view.subId), resetCount: view.resetCount + 1 } : view;
+  // Lines kept from a replay that never caught up, or from the cache, are only as new as the last of them.
+  const base = kept.lines.length > 0 && kept.readThroughSeq === undefined ? { ...kept, readThroughSeq: kept.lines.at(-1)?.seq } : kept;
   const next: ThreadView = options?.keep !== true && card?.forkedFrom && base.inherited === undefined ? { ...base, inheritedStatus: "loading" } : base;
   const resumed = next.cursor ? view.subId : null;
   const parts = threadKeyParts(next.threadId);

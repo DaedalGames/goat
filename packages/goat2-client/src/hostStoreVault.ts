@@ -31,9 +31,11 @@ export function rereadScrubbedThread(state: HostState, frame: HostFrame): ApplyR
   const view = state.threads[frame.threadId];
   if (!view?.subId || view.readThroughSeq === undefined || scrubbed.seq <= view.readThroughSeq) return null;
   if ("subId" in frame && frame.subId !== view.subId) return null;
+  const emptied = resetThreadView(view);
   // A new id, so that frames still on their way for the old subscription are dropped.
-  const subId = view.subId.split("~")[0] + "~" + scrubbed.seq;
-  const plan = planThreadSubscribe({ ...resetThreadView(view), subId }, state.cards);
+  const subId = view.subId.split("~")[0] + "~" + emptied.resetCount;
+  const owner = "machine" in frame ? frame.machine : undefined;
+  const plan = planThreadSubscribe({ ...emptied, subId }, state.cards, owner ? { owner } : undefined);
   return {
     state: dropToolOutput({ ...state, threads: { ...state.threads, [view.threadId]: plan.view } }, view.threadId),
     outgoing: [{ type: "unsubscribe", subId: view.subId }, ...(plan.frame ? [plan.frame] : [])],
