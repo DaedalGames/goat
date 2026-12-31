@@ -532,19 +532,18 @@ class Beta21BotsWiringTest {
         assertEquals("ship it" to 0, text to sent)
     }
 
-    /** Its page is still drawn while the next one slides in. */
+    /** Its page is still drawn while the next one slides in, and the same words can be sent twice. */
     @Test
     fun aScreenThatIsLeavingNeverTakesTheNextMessageOfTheDock() {
-        handOver("first")
+        handOver("go on")
         var ready by mutableStateOf(false)
         var text by mutableStateOf("")
         val ui = Beta25TestScreen { DockMessageEffect(dock, WorkspaceTab.BOTS, "old chat", ready, text, true, emptyList(), true, { text = it }) { text = "sent" } }
-        dock.keep()
-        handOver("second")
+        handOver("go on")
         ready = true
         ui.settle()
         ui.close()
-        assertEquals("" to "second", text to dock.pending?.text)
+        assertEquals("" to "go on", text to dock.pending?.text)
     }
 
     @Test

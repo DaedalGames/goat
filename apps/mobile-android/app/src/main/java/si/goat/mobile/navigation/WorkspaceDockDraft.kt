@@ -15,8 +15,11 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 
-/** [sends] false only fills the composer of the screen, where files and the model are chosen. */
-internal data class DockMessage(val tab: WorkspaceTab, val text: String, val sends: Boolean)
+/**
+ * [sends] false only fills the composer of the screen, where files and the model are chosen. Not a data class, because the same words handed
+ * over again are another message.
+ */
+internal class DockMessage(val tab: WorkspaceTab, val text: String, val sends: Boolean)
 
 /**
  * What is typed in the field of the dock. The words stay in the dock until the screen it opens takes them, so nothing is lost when the
