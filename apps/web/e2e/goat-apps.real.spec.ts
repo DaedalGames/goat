@@ -2,14 +2,15 @@
 // discipline-allow: test-bloat-ratio It proves host, window and two published apps together, which no unit suite can.
 // GOAT Apps end to end: the built web app, a real host on an empty data folder, and the two public apps at their pinned commits.
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { join } from "node:path";
-import { expect, test as base, type Browser, type BrowserContextOptions, type Frame, type Page } from "@playwright/test";
+import { _electron, expect, test as base, type Browser, type BrowserContextOptions, type Frame, type Page } from "@playwright/test";
 import { AGENT, AppsRig, prompt, type AgentAnswer } from "./support/goatAppsHost.ts";
 
 type App = { readonly id: string; readonly name: string; readonly repoUrl: string; readonly commitSha: string };
-const CANVAS: App = { id: "goat-canvas", name: "GOAT Canvas", repoUrl: "https://github.com/goat-si/goat-canvas", commitSha: "505c6253089a5019d3508316af9a3fa717702866" };
-const OLDER_CANVAS = "daf4ba99750736672f378d32de4d17c0be4c6d99";
-const NOVEL: App = { id: "goat-novel", name: "GOAT Novel", repoUrl: "https://github.com/goat-si/goat-novel", commitSha: "7e85fc36be2fea1fd9333cac0dc28fb7e13f7ed7" };
+const CANVAS: App = { id: "goat-canvas", name: "GOAT Canvas", repoUrl: "https://github.com/goat-si/goat-canvas", commitSha: "9559ecbf28202a21d410ec4f3f15d07d703df015" };
+const OLDER_CANVAS = "505c6253089a5019d3508316af9a3fa717702866";
+const NOVEL: App = { id: "goat-novel", name: "GOAT Novel", repoUrl: "https://github.com/goat-si/goat-novel", commitSha: "d2d4cca43c3be7733287c5f9def7b25bfa4e17ba" };
 const NO_SUCH_COMMIT = "0123456789abcdef0123456789abcdef01234567";
 const SHOTS = join(import.meta.dirname, ".results/goat-apps-shots");
 
@@ -99,7 +100,13 @@ async function compose(page: Page, frame: Frame, steps: readonly string[]) {
   await writer(frame).focus();
   await page.keyboard.press("ControlOrMeta+End");
   const input = await page.context().newCDPSession(page);
-  for (const text of steps) await input.send("Input.imeSetComposition", { text, selectionStart: text.length, selectionEnd: text.length });
+  for (const text of steps) {
+    const saved = page.waitForResponse((answer) => answer.url().endsWith("/api/artifacts/storage/set") && answer.ok());
+    await input.send("Input.imeSetComposition", { text, selectionStart: text.length, selectionEnd: text.length });
+    // A save while the syllable is open must neither end nor change it.
+    await saved;
+    await expect(writer(frame)).toHaveValue(new RegExp(text + "$"));
+  }
   await input.send("Input.insertText", { text: steps.at(-1)! });
 }
 /** What the person sees in the question before something is deleted or a page loads again. */
@@ -637,7 +644,7 @@ test.describe("rights", () => {
     const own = (await rig.agent(calls)).answers;
     const bots = await rig.tell(String(bot.threadId), calls, { expectedPoolOwner: await rig.botHub() });
     for (const answers of [own, bots]) {
-      expect(answers.map((answer) => answer.ok), JSON.stringify(answers)).toEqual([true, true, true]);
+      expect(answers.map((answer) => answer.ok), JSON.stringify(answers)).toEqual([true, true, false]);
       expect(answers[0]!.text).toContain("goat-novel");
       // Its page is closed, and both are told so.
       expect(answers[2]!.text).toContain("app_not_open");
@@ -653,7 +660,7 @@ test.describe("refusals that say what to do next", () => {
       { path: "goat_apps.manage", args: { action: "uninstall", args: { appId: NOVEL.id }, clientRequestId: "gone" } }];
     const { threadId } = await rig.agent([]);
     const made = await rig.ws.command({ type: "create_scheduled_task", title: "Apps", prompt: prompt(calls), schedule: { type: "interval", everyMs: 3_600_000 }, boundThreadId: threadId });
-    const [found, ...refused] = await rig.answersOf(threadId, calls.length, () => rig.ws.command({ type: "run_scheduled_task", scheduledTaskId: (made.scheduledTask as { id: string }).id }));
+    const [found, ...refused] = await rig.answersOf(threadId, calls.length, () => rig.ws.command({ type: "run_scheduled_task", scheduledTaskId: (made.scheduledTask as { scheduledTaskId: string }).scheduledTaskId }));
     expect(found!.text).not.toContain("goat_novel");
     for (const answer of refused) expect(answer.text, said(answer)).toContain("send a message in this thread");
     expect(await installedIds(rig)).toEqual([NOVEL.id]);
@@ -671,7 +678,7 @@ test.describe("refusals that say what to do next", () => {
       expect([status >= 400, json.code], op).toEqual([true, "app_secrets_not_available"]);
     }
     await install(rig, NOVEL);
-    const bind = [["bind_secret", { appId: NOVEL.id, slot: "signature", vaultKeyRef: "KEY" }], ["bind_webhook", { appId: NOVEL.id, hookId: "inbox", target: { kind: "bot", botId: "main" } }]] as const;
+    const bind = [["bind_secret", { appId: NOVEL.id, slot: "signature", vaultKeyRef: "KEY" }], ["bind_webhook", { appId: NOVEL.id, hookId: "inbox", target: { botId: "main" } }]] as const;
     const { answers } = await rig.agent(bind.map(([action, args]) => ({ path: "goat_apps.manage", args: { action, args, clientRequestId: action } })));
     for (const [n, [op, body]] of bind.entries()) {
       expect((await rig.rpc(op, body)).json.code, op).toBe("app_secrets_not_available");
@@ -714,4 +721,45 @@ test("GOAT without apps starts, chats, and opens its terminal, panel and setting
   await page.getByRole("menuitem", { name: /settings/i }).first().click();
   await expect(page.getByText("Appearance").first()).toBeVisible();
   expect(errors).toEqual([]);
+});
+
+test("the desktop app installs, draws and keeps both apps, also over a restart of its host @desktop", async ({}, info) => {
+  const rig = new AppsRig("desktop");
+  await rig.prepare();
+  const app = await _electron.launch({ executablePath: createRequire(join(import.meta.dirname, "../../desktop/package.json"))("electron") as string, args: [join(import.meta.dirname, "../../desktop")], env: rig.desktopEnv() });
+  try {
+    const page = await app.firstWindow();
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.getByRole("button", { name: /Continue without signing in|로그인 없이/ }).click();
+    const later = page.locator("[data-goat2-welcome-popup]").getByRole("button", { name: /Close|닫기/ });
+    await later.click();
+    await hub(page);
+    for (const { id } of [CANVAS, NOVEL]) await page.locator('[data-catalog-install="' + id + '"]').click();
+    const canvas = await openTab(page, CANVAS);
+    await canvasSaved(canvas);
+    await retype(canvas, /^Choose Team$/, "On the desktop");
+    await canvasSaved(canvas);
+    await shot(page, "desktop-canvas");
+    let novel = await openTab(page, NOVEL);
+    await startWriting(novel);
+    await writer(novel).fill("데스크톱에서 쓴 원고");
+    await novelSaved(novel);
+    await shot(page, "desktop-novel");
+    // Typed at the moment the host dies: the desktop gives the new host a new token and draws the window again.
+    await Promise.all([writer(novel).fill("저장되기 전에 쓴 문장"), rig.killDesktopHost()]);
+    await expect.poll(() => novel.isDetached()).toBe(true);
+    novel = await openTab(page, NOVEL);
+    await startWriting(novel);
+    info.annotations.push({ type: "text typed while the host died", description: await writer(novel).inputValue() });
+    await expect(writer(novel)).toHaveValue(/데스크톱에서 쓴 원고|저장되기 전에 쓴 문장/);
+    const again = await openTab(page, CANVAS);
+    await expect(again.locator("[data-layer-id]", { hasText: /^On the desktop$/ })).toBeVisible();
+    await page.locator('[data-open-dock="x"], [data-goat-app-slot="tab"] button[aria-label="Right dock"], [data-goat-app-slot="tab"] button[aria-label="오른쪽 독"]').first().click();
+    await ready(await frameOf(page, CANVAS), CANVAS);
+    await shot(page, "desktop-dock");
+    expect(errors).toEqual([]);
+  } finally {
+    await app.close();
+  }
 });

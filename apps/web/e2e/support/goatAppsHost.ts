@@ -54,16 +54,30 @@ export class AppsRig {
     this.log = join(this.dir, "host.log");
   }
 
-  async start() {
+  /** An empty data folder with the agent of this suite. */
+  async prepare() {
     rmSync(this.dir, { recursive: true, force: true });
     mkdirSync(this.dataDir, { recursive: true, mode: 0o700 });
     const agent = replayProviderInstance(process.execPath, join(import.meta.dirname, "toolCallAgent.ts"), "none");
     writeFileSync(join(this.dataDir, "provider-instances.json"), JSON.stringify(scratchProviderInstances(agent)));
     this.port = await freePort();
+  }
+
+  async start() {
+    await this.prepare();
     cpSync(join(root, "apps/web/dist"), join(this.dir, "web"), { recursive: true });
     this.serveWeb();
     await this.startHost();
     await this.ws.command({ type: "client_settings_update", patch: { onboardingCompletedAt: new Date().toISOString() } });
+  }
+
+  /** The desktop app starts a host of its own in the data folder. */
+  desktopEnv() { return { ...hostEnv(process.env, this.dataDir), GOAT2_HOST_PORT: String(this.port), GOAT2_SHELL_PROBE: "0" } as Record<string, string>; }
+
+  /** Ends the host of the desktop app, which then starts another one. */
+  killDesktopHost() {
+    const { pid } = JSON.parse(readFileSync(join(this.dataDir, "host.json"), "utf8")) as { pid: number };
+    process.kill(pid, "SIGKILL");
   }
 
   get base() { return "http://127.0.0.1:" + this.port; }

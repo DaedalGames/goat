@@ -5,7 +5,7 @@ export const OFFICIAL_APPS_CATALOG = Object.freeze([
   {
     id: "goat-canvas",
     repoUrl: "https://github.com/goat-si/goat-canvas",
-    pinnedSha: "505c6253089a5019d3508316af9a3fa717702866",
+    pinnedSha: "9559ecbf28202a21d410ec4f3f15d07d703df015",
     manifest: {
       schemaVersion: 1, id: "goat-canvas", slug: "goat_canvas", name: "GOAT Canvas", version: "0.1.0", level: 1,
       description: "Clean-room MIT HTML/CSS visual UI design canvas — works standalone in browser or inside GOAT with live sync, composer chips, and Everywhere ACP/MCP tools.",
@@ -32,7 +32,7 @@ export const OFFICIAL_APPS_CATALOG = Object.freeze([
   {
     id: "goat-novel",
     repoUrl: "https://github.com/goat-si/goat-novel",
-    pinnedSha: "7e85fc36be2fea1fd9333cac0dc28fb7e13f7ed7",
+    pinnedSha: "d2d4cca43c3be7733287c5f9def7b25bfa4e17ba",
     manifest: {
       schemaVersion: 1, id: "goat-novel", slug: "goat_novel", name: "GOAT Novel", version: "0.1.0", level: 1,
       description: "A Korean-first novel reader and writing studio with reading notes, a Story Bible and manuscript tools.",
