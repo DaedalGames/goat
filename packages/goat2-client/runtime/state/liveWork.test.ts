@@ -120,6 +120,10 @@ describe("work whose stored item is still to come", () => {
 
 describe("live work lists", () => {
   it("counts a workflow once for the sidebar", () => {
+    const parent = work("wf", { workflow, runId: "r1" }), child = work("a", { parentTaskId: "wf" });
+    const ids = (...items: LiveWorkItem[]) => liveWorkTasks({ lines: [], liveWork: live(...items) }).map(task => task.taskId);
+    expect(ids(child, parent)).toEqual(["wf"]);
+    expect(ids(parent, { ...parent, runId: "r2" }, child, { ...child, taskId: "known", runId: "r2" })).toEqual(["wf", "wf", "a"]);
     expect(liveWorkTasks({ lines: [], liveWork: live(work("wf", { workflow }), work("a", { parentTaskId: "wf" }),
       work("b", { title: "Explore", driver: "codex", parentTaskId: "wf" }), work("c", { parentTaskId: "wf", runId: "other" })) })).toEqual([
       { taskId: "wf", kind: "workflow", title: "Review" }, { taskId: "b", kind: "subagent", title: "Explore" }, { taskId: "c", kind: "subagent", title: null },

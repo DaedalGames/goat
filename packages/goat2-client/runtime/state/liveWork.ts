@@ -37,11 +37,26 @@ export function currentWork(view: ThreadWorkInput): ReadonlyArray<CurrentWork> {
   ];
 }
 
-/** The tasks a workflow started: its card stands for them. A subagent's own subagents are shown like any other. */
+/** The host can name a parent before it knows the child's run. Only a unique workflow can own that child. */
+export function workflowParents(items: readonly LiveWorkItem[]) {
+  const parents = new Map<string, LiveWorkItem | null>();
+  const key = (work: LiveWorkItem, id: string, run?: string) => JSON.stringify([liveWorkDriver(work), id, run]);
+  const add = (id: string, item: LiveWorkItem) => parents.set(id, parents.has(id) ? null : item);
+  for (const work of items) {
+    if (!isWorkflowWork(work)) continue;
+    add(key(work, work.taskId), work);
+    if (work.runId !== undefined) add(key(work, work.taskId, work.runId), work);
+  }
+  // null means ambiguous. An absent match may still be a plain subagent's child.
+  return (work: LiveWorkItem) => work.parentTaskId === undefined ? undefined
+    : parents.get(key(work, work.parentTaskId, work.runId));
+}
+
+/** A workflow card stands for its members. A subagent's own subagents are shown like any other. */
 function withoutWorkflowAgents(current: ReadonlyArray<CurrentWork>): ReadonlyArray<CurrentWork> {
-  const scope = (work: LiveWorkItem, id: string) => JSON.stringify([liveWorkDriver(work), work.runId, id]);
-  const workflows = new Set(current.flatMap(({ work }) => (isWorkflowWork(work) ? [scope(work, work.taskId)] : [])));
-  return workflows.size === 0 ? current : current.filter(({ work }) => work.parentTaskId === undefined || !workflows.has(scope(work, work.parentTaskId)));
+  if (!current.some(({ work }) => work.parentTaskId !== undefined)) return current;
+  const parentOf = workflowParents(current.map(({ work }) => work));
+  return current.filter(({ work }) => !parentOf(work));
 }
 
 const sameWork = (work: LiveWorkItem, item: SubagentItem | undefined): SubagentItem | undefined =>

@@ -1,9 +1,9 @@
-import { liveWorkDriver } from "@goat2/client/runtime/state/liveWork";
+import { liveWorkDriver, workflowParents } from "@goat2/client/runtime/state/liveWork";
 import { projectWorkflowRun, type WorkflowAgentView } from "@goat2/client/runtime/state/workflowRun";
 import { isKnownTurnItem, type LiveWorkItem, type WorkflowRunSnapshot } from "@goat2/contracts-rs";
 import type { OrchestrationV2TurnItem } from "@goat2/contracts";
 import * as DateTime from "effect/DateTime";
-import { use, useState, useSyncExternalStore } from "react";
+import { lazy, Suspense, use, useState, useSyncExternalStore } from "react";
 import { workflowAgentKey } from "../../agents/workflowAgents.ts";
 import { createStopAgentsPort, type StopStatus } from "../../agents/stopAgents.ts";
 import { useOptionalHostClient } from "../../host/HostProvider.tsx";
@@ -14,12 +14,14 @@ import { useTimelineThreadId } from "../threadContext.ts";
 import { useOpenNativeAgent } from "../useOpenNativeAgent.ts";
 import { useLiveVisualFollowUp } from "../../components/chat/liveVisualFollowUp.ts";
 import { TimelineRowCtx } from "../../components/chat/timelineRowContext.ts";
-import { WorkflowCard, type WorkflowContinue, type WorkflowStop } from "./WorkflowCard.tsx";
+import type { WorkflowContinue, WorkflowStop } from "./WorkflowCard.tsx";
+import { workflowMarkText } from "./workflowPresentation.ts";
 import { matchesWorkflowWork } from "../itemKeys.ts";
 import { useWorkflowDisclosure } from "./workflowDisclosure.ts";
 
 type SubagentItem = Extract<OrchestrationV2TurnItem, { type: "subagent" }>;
 
+const WorkflowCard = lazy(() => import("./WorkflowCard.tsx").then(m => ({ default: m.WorkflowCard })));
 const NEVER = () => () => {};
 const READ_NULL = () => null;
 const READ_FALSE = () => false;
@@ -39,7 +41,7 @@ function useLiveWorkItem(client: HostClient | null, threadId: string | null, ite
 
 function agentStartsOf(
   liveWork: { readonly items: ReadonlyArray<LiveWorkItem> } | null,
-  item: Pick<LiveWorkItem, "driver" | "taskId" | "runId"> | null,
+  item: LiveWorkItem | null,
 ): ReadonlyMap<string, string> {
   if (!item || !liveWork || liveWork.items.length === 0) return EMPTY_STARTS;
   let byTask = agentStartsCache.get(liveWork);
@@ -47,8 +49,9 @@ function agentStartsOf(
   const hit = byTask?.get(scope);
   if (hit !== undefined) return hit;
   let map: Map<string, string> | null = null;
+  const parentOf = workflowParents(liveWork.items);
   for (const work of liveWork.items) {
-    if (work.parentTaskId === item.taskId && liveWorkDriver(work) === liveWorkDriver(item) && work.runId === item.runId) {
+    if (parentOf(work) === item) {
       if (map === null) map = new Map();
       map.set(work.taskId, work.startedAt);
     }
@@ -174,21 +177,26 @@ export function WorkflowTimelineCard({ item, workflow }: { readonly item: Subage
   const openAgent = (agent: WorkflowAgentView) =>
     openNativeAgent(agent.agentId ?? item.subagentId, item.driver, workflowAgentKey(threadId ?? item.threadId, live ? liveWorkDriver(live) : item.driver, item.subagentId, agent.index));
   return (
-    <WorkflowCard
-      run={run}
-      id={`workflow:${item.id}`}
-      fallbackName={item.title}
-      startedAt={item.startedAt ? DateTime.formatIso(item.startedAt) : null}
-      endedAt={item.completedAt ? DateTime.formatIso(item.completedAt) : DateTime.formatIso(item.updatedAt)}
-      prompt={script.prompt}
-      onLoadPrompt={script.onLoad}
-      resumesAt={run.usageLimitResetsAt === null ? null : formatUpcomingTimestamp(run.usageLimitResetsAt, ctx.timestampFormat, undefined, undefined, locale) || null}
-      disclosure={disclosure}
-      onOpenAgent={openAgent}
-      agentStarts={agentStarts}
-      finishing={run.isActive && finishing}
-      stop={run.isActive ? stop : null}
-      next={next}
-    />
+    <Suspense fallback={<div aria-busy="true" className="workflow-card flex min-h-16 items-center gap-2 px-3">
+      <span className="workflow-title">{name}</span>
+      <span className="workflow-status">{workflowMarkText(run.status, locale)}</span>
+    </div>}>
+      <WorkflowCard
+        run={run}
+        id={`workflow:${item.id}`}
+        fallbackName={item.title}
+        startedAt={item.startedAt ? DateTime.formatIso(item.startedAt) : null}
+        endedAt={item.completedAt ? DateTime.formatIso(item.completedAt) : DateTime.formatIso(item.updatedAt)}
+        prompt={script.prompt}
+        onLoadPrompt={script.onLoad}
+        resumesAt={run.usageLimitResetsAt === null ? null : formatUpcomingTimestamp(run.usageLimitResetsAt, ctx.timestampFormat, undefined, undefined, locale) || null}
+        disclosure={disclosure}
+        onOpenAgent={openAgent}
+        agentStarts={agentStarts}
+        finishing={run.isActive && finishing}
+        stop={run.isActive ? stop : null}
+        next={next}
+      />
+    </Suspense>
   );
 }

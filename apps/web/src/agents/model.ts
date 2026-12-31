@@ -56,6 +56,7 @@ export interface NativeAgentRecord {
   firstItemId?: string | undefined
   itemAliases?: readonly string[]
   workflow?: WorkflowRunSnapshot | undefined
+  workflowParent?: LiveWorkItem | null | undefined
   live?: LiveWorkItem
   ending?: boolean
   runId?: string | null
