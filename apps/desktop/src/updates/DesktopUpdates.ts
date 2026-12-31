@@ -48,6 +48,7 @@ export class DesktopUpdates {
   private downloadedFile: string | undefined;
   private lastProgressEmitMs = 0;
   private restartCancelled = false;
+  private confirmedAttempt: string | null = null;
   private ready: Promise<void> = Promise.resolve();
   private checkOffer: UpdateInfo | "none" | null = null;
   private configured = false;
@@ -614,7 +615,8 @@ export class DesktopUpdates {
   async install(request?: DesktopUpdateInstallRequest): Promise<UpdateActionResult> {
     const mode = request?.mode ?? "interactive";
     if (request?.attemptId && request.attemptId !== this.state.restart?.attemptId) return this.result(false);
-    const deferOrigin = request?.expectedReady || this.state.status === "restarting_confirm_active" ? "confirmed" : "explicit";
+    const answering = this.state.status === "restarting_confirm_active" && this.state.restart?.attemptId === this.confirmedAttempt;
+    const deferOrigin = request?.expectedReady || answering ? "confirmed" : "explicit";
 
     if (mode === "cancel") {
       if (
@@ -665,12 +667,13 @@ export class DesktopUpdates {
 
   /** Asks what happens to running work: "confirm" leaves the question open in the app's own dialog. */
   private async askAboutRunningWork(
-    activeWorkCount: number | null, uiOnlyAvailable: boolean, preStaged: boolean, attemptId: string = randomUUID(),
+    origin: InstallOrigin, activeWorkCount: number | null, uiOnlyAvailable: boolean, preStaged: boolean, attemptId: string = randomUUID(),
   ): Promise<InstallChoice | "confirm"> {
     if (this.options.hasLiveWindow?.() !== true) return this.options.askInstall({ uiOnlyAvailable });
     this.clearRestartStallTimer();
     const stallMs = this.options.restartStallTimeoutMs ?? DEFAULT_RESTART_STALL_TIMEOUT_MS;
     const restart = buildRestartSnapshot({ attemptId, startedAtMs: this.nowMs(), stallMs, activeWorkCount, preStaged, uiOnlyAvailable });
+    this.confirmedAttempt = origin === "confirmed" ? attemptId : null;
     this.set({ ...this.state, status: "restarting_confirm_active", pendingRestartReason: null, restart });
     return "confirm";
   }
@@ -747,7 +750,7 @@ export class DesktopUpdates {
     if (!readiness.ready) {
       this.options.log?.("updates: install waiting: " + (readiness.reason ?? "not ready"));
       if (automatic) this.scheduleRestartWhenIdle(this.awayRecheckDelay());
-      else if (deferOrigin !== "confirmed") this.timers.push(setTimeout(() => void this.performInstall({ interactive, deferOrigin, force }), this.awayRecheckDelay()));
+      else this.holdInstall(deferOrigin, interactive, force);
       return this.result(false);
     }
 
@@ -774,7 +777,7 @@ export class DesktopUpdates {
         }
         const host = await this.retainableHost(version);
         if (this.restartCancelled) return this.result(true, false);
-        const choice = uiOnly && host ? "ui-only" : await this.askAboutRunningWork(initialWorkRaw, host !== null, preStaged);
+        const choice = uiOnly && host ? "ui-only" : await this.askAboutRunningWork(deferOrigin, initialWorkRaw, host !== null, preStaged);
         if (choice === "now") {
           stopWork = true;
           approvedWorkCount = initialWorkRaw ?? Math.max(1, this.options.runningWork.count());
@@ -848,7 +851,7 @@ export class DesktopUpdates {
         if (interactive) {
           const host = await this.retainableHost(target);
           if (this.restartCancelled) return false;
-          choice = await this.askAboutRunningWork(workRaw, host !== null, preStaged, attemptId);
+          choice = await this.askAboutRunningWork(deferOrigin, workRaw, host !== null, preStaged, attemptId);
           if (choice === "confirm") return false;
           if (choice === "ui-only") retained = host;
           if (choice === "now") { stopWork = true; approvedWorkCount = running; }
@@ -911,7 +914,7 @@ export class DesktopUpdates {
         await this.options.storage.removeInstallRecord();
         this.set({ ...this.state, status: this.readyStatusName(), restart: null });
         const choice = interactive && outcome !== "deferred"
-          ? await this.askAboutRunningWork(outcome.busy, (await this.retainableHost(target)) !== null, false)
+          ? await this.askAboutRunningWork(deferOrigin, outcome.busy, (await this.retainableHost(target)) !== null, false)
           : "when-work-finishes";
         if (choice === "now" || choice === "ui-only") answered = choice;
         else if (choice === "when-work-finishes" && deferOrigin !== "policy") this.waitForWork(deferOrigin);
@@ -945,6 +948,14 @@ export class DesktopUpdates {
         void this.installWhenIdle();
       }
     }
+  }
+
+  private holdInstall(deferOrigin: InstallOrigin, interactive: boolean, force: boolean) {
+    if (deferOrigin === "confirmed") {
+      if (!interactive) this.waitForWork(deferOrigin);
+      return;
+    }
+    this.timers.push(setTimeout(() => void this.performInstall({ interactive, deferOrigin, force }), this.awayRecheckDelay()));
   }
 
   /** The person chose to wait. The host can refuse while no thread is counted, and then nothing announces idle: look again. */

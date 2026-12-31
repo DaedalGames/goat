@@ -75,3 +75,8 @@ The dialog now returns its attempt ID. Main rejects stale answers and keeps the 
 during confirmation and deferral. The same regression now leaves the new version available.
 A popout with a stale host core no longer offers a restart that main will refuse, and the system
 dialog drops a stale download action after automatic download starts.
+
+The confirmation review also covered manual updates outside the menu. Scope the approved target to
+its own attempt so a paused automatic policy still permits a separate manual install. If the person
+explicitly waits for work to finish, a temporary readiness hold keeps that choice pending. A fake
+clock and the live-dialog branch cover both cases independently of the native question.

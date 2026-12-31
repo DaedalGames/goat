@@ -1,3 +1,4 @@
+import { registerUpdateReadinessSources } from "./updateReadinessGate.ts";
 // Adapted from apps/desktop/src/updates/DesktopUpdates.test.ts, DesktopUpdates.automatic.test.ts, DesktopUpdates.channel.test.ts, DesktopUpdates.downloadFailure.test.ts, DesktopUpdates.refresh.test.ts and DesktopUpdates.releaseNotes.test.ts @ 916b5ccc1b2; running-work choices are GOAT 2-specific.
 import { test, type TestContext } from "node:test";
 import { strict as assert } from "node:assert";
@@ -721,4 +722,28 @@ test("scheduleRestartWhenIdle never calls askInstall when refresh sees work or w
   assert.equal(askCalls2, 0);
   assert.equal(storage2.installTarget, "1.1.0");
   assert.equal(feed2.calls.filter(c => c === "install").length, 1);
+});
+
+test("live work confirmation preserves manual installs and a guarded wait for readiness", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.after(() => registerUpdateReadinessSources({}));
+  for (const policy of ["paused", "install-on-quit"] as const) {
+    const { feed, updates, work } = await downloaded(t, { installPolicy: policy, awayRecheckMs: 10, hasLiveWindow: () => true });
+    work.set(1);
+    const { epoch, seq } = updates.getState();
+    const request = policy === "paused" ? undefined : { expectedReady: { epoch, seq, version: "1.1.0" } };
+    const { state } = await updates.install(request);
+    assert.equal(state.status, "restarting_confirm_active");
+    if (request) registerUpdateReadinessSources({ permissionGuideOpen: () => true });
+    await updates.install({ mode: request ? "when-work-finishes" : "force", attemptId: state.restart!.attemptId });
+    if (request) {
+      work.set(0);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      assert.ok(!feed.calls.includes("install"));
+      registerUpdateReadinessSources({});
+      t.mock.timers.tick(10);
+      await new Promise<void>(resolve => setImmediate(resolve));
+    }
+    assert.equal(feed.calls.filter(call => call === "install").length, 1, policy);
+  }
 });
