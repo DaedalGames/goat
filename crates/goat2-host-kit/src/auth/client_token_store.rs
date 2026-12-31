@@ -39,9 +39,9 @@ pub(super) struct StoredClientToken {
     pub(super) id: String,
     pub(super) label: String,
     pub(super) mode: ClientTokenMode,
-    /// What the token is for when its mode does not say it. An unknown one is kept as it is.
+    /// What the token is for when its mode does not say it. An unknown one is kept as it is, also when it is no text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) kind: Option<String>,
+    pub(super) kind: Option<serde_json::Value>,
     pub(super) scopes: Vec<String>,
     pub(super) salt: String,
     pub(super) token_hash: String,
@@ -56,9 +56,9 @@ pub(super) struct StoredClientToken {
 
 impl StoredClientToken {
     fn mode(&self) -> ClientTokenMode {
-        match self.kind.as_deref() {
+        match &self.kind {
             None => self.mode,
-            Some(ASIDE_CONNECTION_KIND) => ClientTokenMode::AsideConnection,
+            Some(kind) if kind == ASIDE_CONNECTION_KIND => ClientTokenMode::AsideConnection,
             Some(_) => ClientTokenMode::Unknown,
         }
     }
@@ -221,7 +221,7 @@ impl ClientTokenStore {
             } else {
                 mode
             },
-            kind: is_aside.then(|| ASIDE_CONNECTION_KIND.to_owned()),
+            kind: is_aside.then(|| ASIDE_CONNECTION_KIND.into()),
             scopes,
             salt,
             token_hash,
