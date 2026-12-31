@@ -54,7 +54,8 @@ impl ActiveTurn {
             if answer == PromptAnswer::Refused
                 && self.prompt_seq == prompt_seq
                 && self.prompt_settled.is_none()
-                && let Some(open) = self.open_prompt_before(prompt_seq)
+                && let Some(open) = (self.open_prompt_before(prompt_seq))
+                    .or_else(|| self.answered_prompt_before(prompt_seq))
             {
                 self.prompt_seq = open;
             }
@@ -139,6 +140,17 @@ impl ActiveTurn {
         self.in_flight_prompts
             .range(..prompt_seq)
             .next_back()
+            .copied()
+    }
+
+    /// Without an open prompt before a refused one: whose answer ends the turn. All that is not settled is answered then,
+    /// also other refused ones.
+    fn answered_prompt_before(&self, prompt_seq: u64) -> Option<u64> {
+        let mut unsettled = self.active_prompts.range(..prompt_seq);
+        let first = unsettled.clone().next();
+        unsettled
+            .rfind(|seq| self.succeeded_prompts.contains(seq))
+            .or(first)
             .copied()
     }
 

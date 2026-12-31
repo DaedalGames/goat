@@ -47,6 +47,6 @@ Baseline `7e3afcad7e8`, CLI 2.26.1224.1830 on macOS.
 ## Known limits
 - A session on another machine (`--host`) shows no size.
 - The end of a turn waits for the answer, about 0.1 s. A failed or stopped turn shows no new size.
-- An agent that answers the open prompt first and refuses the newer one after it can still fail the turn.
+- An agent that answers the open prompt first and refuses the newer one a moment later can still fail the turn. In one write it does not.
 - A message sent in the moment the CLI ends is still refused, and starts the next turn from the queue of the host.
 - The time limits of the short questions end the CLI, but not processes it started.
