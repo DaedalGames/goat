@@ -108,6 +108,7 @@ function ProviderUpdatesTriggerInner({
 
   const [open, setOpen] = useState<boolean>(defaultOpen);
   const [dialogMounted, setDialogMounted] = useState<boolean>(defaultOpen);
+  const [menuRequest, setMenuRequest] = useState<number | null>(null);
   if (open && !dialogMounted) setDialogMounted(true);
   useEffect(() => {
     if (variant !== "sidebar" || !bridge) return;
@@ -115,11 +116,8 @@ function ProviderUpdatesTriggerInner({
     readyWindow.__goat2UpdateWindowReady = true;
     const unsubscribe = window.goat2Desktop?.onMenuAction?.((command) => {
       if (command !== "open-update-check") return;
-      // menuUpdateCheck already performed the app check. Open directly so this command never checks twice.
-      prefetchDialog();
-      setDialogMounted(true);
-      setOpen(true);
-      onOpenChange?.(true);
+      // menuUpdateCheck already performed the app check. The shared rail popover owns the result.
+      setMenuRequest((request) => (request ?? 0) + 1);
     });
     return () => {
       readyWindow.__goat2UpdateWindowReady = false;
@@ -226,7 +224,7 @@ function ProviderUpdatesTriggerInner({
   return (
     <>
       {variant === "sidebar" ? (
-        <UpdateButton fleet={{ label, count: totalCount, open: () => handleOpenChange(true), prefetch: prefetchDialog, className }} />
+        <UpdateButton fleet={{ label, count: totalCount, open: () => handleOpenChange(true), prefetch: prefetchDialog, className, menuRequest, onMenuRequestClose: () => setMenuRequest(null) }} />
       ) : (
         <Button
           type="button"

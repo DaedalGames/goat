@@ -328,9 +328,9 @@ describe("desktop update rail", () => {
       await flushMicrotasks();
       act(() => menuAction?.("open-update-check"));
       await flushMicrotasks();
-      expect(document.querySelector("[data-fleet-update-dialog]")).not.toBeNull();
+      expect(document.querySelector("[data-update-menu-popover]")).not.toBeNull();
       expect(checkForUpdate).not.toHaveBeenCalled();
-      expect(document.querySelector('[data-desktop-app-status="up-to-date"]')).not.toBeNull();
+      expect(document.querySelector('[data-update-menu-popover]')?.textContent).toContain("up to date");
     } finally { delete window.goat2Desktop; }
   });
   it("keeps the desktop rail update control visible when the fleet count falls to zero", async () => {
