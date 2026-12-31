@@ -588,3 +588,131 @@ async fn cookies_are_judged_by_name_and_value() {
     assert_eq!(known.cookies.len(), 6);
     assert!(known.sensitive_values.is_empty());
 }
+
+#[tokio::test]
+async fn captcha_done_rechecks_attached_chrome_after_the_read() {
+    use super::{events::handle_transport_event, ops::observe_tests, scripts, tab::Controller};
+    use crate::screen::{
+        engines::*,
+        handoff_lease::*,
+        headless_browser::FallbackTabPort,
+        live_frames::BrowserLiveFramesHub,
+        relay::{TabPort, TabRelay, TabSend},
+    };
+    use goat2_contracts::{
+        BrowserEngine, BrowserEngine::*, EngineDiagnosis, EngineDiagnosisState, ThreadId,
+        screen_relay::*,
+    };
+    use observe_tests::{Fixture, page_answer, runs, scripted};
+    struct Engine(BrowserEngine, Arc<Fixture>);
+    #[async_trait]
+    impl ExternalTabEngine for Engine {
+        fn engine(&self) -> BrowserEngine {
+            self.0.clone()
+        }
+        fn tab_profile(&self, _: &str) -> Option<String> {
+            Some("work".into())
+        }
+        async fn diagnose(&self) -> EngineDiagnosis {
+            EngineDiagnosis {
+                engine: self.engine(),
+                device: "test".into(),
+                state: EngineDiagnosisState::Ready,
+                checked_at: "2026-12-31T00:00:00Z".into(),
+                next_step: None,
+            }
+        }
+        async fn send(
+            &self,
+            _: &ScreenRelayThreadKey,
+            req: ScreenTabRequest,
+            _: Instant,
+        ) -> TabSend {
+            let value = match req {
+                ScreenTabRequest::ClaimExternalTab { .. } => {
+                    json!({"kind":"ok","tabRef":self.1.handle.with_tab(|t|t.tab_ref()).unwrap()})
+                }
+                ScreenTabRequest::Observe { .. } => {
+                    ops::dispatch(&self.1.handle, "observe", &Map::new(), &[]).await
+                }
+                _ => panic!("unexpected call"),
+            };
+            TabSend::Answered(serde_json::from_value(value).unwrap())
+        }
+    }
+    let url = "https://example.org/";
+    let fx = Arc::new(
+        scripted(url, move |m, p| {
+            if runs(p, scripts::CHALLENGE_PROBE_FN) {
+                Some(Ok(json!({"result":{"value":false}})))
+            } else {
+                page_answer(m, p, url, &json!([]))
+            }
+        })
+        .await,
+    );
+    let relay = Arc::new(TabRelay::new());
+    relay.set_environment("env".into());
+    let thread = ThreadId::new("t");
+    let tab: ScreenTabRef = serde_json::from_value(
+        fx.handle
+            .with_tab(|t| {
+                t.thread_key = relay.thread_key(&thread).unwrap().as_str().into();
+                t.external_tab_id = Some(7);
+                t.controller = Controller::Human;
+                t.tab_ref()
+            })
+            .unwrap(),
+    )
+    .unwrap();
+    let builtin = Arc::new(FallbackTabPort::new(relay.clone(), None));
+    let frames = BrowserLiveFramesHub::from_tabs(builtin.clone());
+    let router = |engine| {
+        let chrome: Arc<dyn ExternalTabEngine> = Arc::new(Engine(engine, fx.clone()));
+        let port =
+            RoutingTabPort::new(builtin.clone(), vec![chrome], EngineSelection::Auto, "test");
+        let port = Arc::new(port);
+        port.set_chrome_authorizer(Arc::new(chrome_authorizer::TestChromeAuthorizer));
+        port
+    };
+    let claim = async |engine: BrowserEngine| {
+        let port = router(engine.clone());
+        let req = json!({"op":"claim_external_tab","engine":engine,"tabId":"7","profile":"work"});
+        let req = serde_json::from_value(req).unwrap();
+        assert!(matches!(
+            port.send(&thread, req, fx.handle.deadline).await,
+            TabSend::Answered(ScreenTabOutcome::Ok { .. })
+        ));
+        let held = scope(&port, &thread, async { hold(&tab, true) }).await;
+        assert_eq!(held, engine == Chrome);
+        port
+    };
+    for cli in [Aside, Ego] {
+        assert!(claim(cli).await.handoffs.pending(&thread).is_empty());
+    }
+    let port = claim(Chrome).await;
+    let request = port.handoffs.pending(&thread).pop().unwrap().request;
+    let done = || port.verify_accept(&thread, &request, true, &relay, &frames);
+    let check = |p: &str| port.checked(&thread, &request, Some(p), &relay, &frames);
+    let handle = &fx.handle;
+    let owes = |look| handle.with_tab(|t| std::mem::replace(&mut t.needs_fresh_observe, look));
+    owes(true);
+    assert!(check(&done().await.unwrap().proof()).is_ok());
+    assert_eq!(owes(false), Some(true));
+    let pass = done().await.unwrap();
+    fx.handle.with_tab(|t| t.invalidate_document());
+    assert!(check(&pass.proof()).is_err());
+    drop(pass);
+    let pass = done().await.unwrap();
+    let on = |event| handle_transport_event(&fx.browser, event);
+    on(TransportEvent::HumanYield {
+        external_tab_id: 7,
+        reason: "human".into(),
+    });
+    let takeover = check(&pass.proof()).is_err();
+    drop(pass);
+    on(TransportEvent::HumanResume { external_tab_id: 7 });
+    let pass = done().await.unwrap();
+    on(TransportEvent::TabRemoved { external_tab_id: 7 });
+    assert_eq!((takeover, check(&pass.proof()).is_err()), (true, true));
+}
