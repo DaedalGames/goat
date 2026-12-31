@@ -91,31 +91,27 @@ function nativeRequests(derived: ReturnType<typeof deriveThreadCached> | null) {
     const item = request.item ?? derived?.requestItems[request.requestId]
     return [request.itemId, item?.parentItemId].flatMap(id => id ? [requestKey(request.runId ?? item?.runId, id)] : [])
   }))
-  const requested = new Map<string, Set<string | null>>()
+  const requested = new Map<string, { runs: Set<string | null>; rows: AgentEntry[] }>()
   const matchRequest = (record: NativeAgentRecord) => {
     const runId = record.runId ?? record.workflowParent?.runId
     if (requestItems.size && [record.itemId, record.firstItemId, ...(record.itemAliases ?? [])].some(id => !!id &&
       (requestItems.has(requestKey(runId, id)) || requestItems.has(requestKey(null, id))))) {
       const key = nativeRecordKey(record.driver, record.subagentId)
-      const runs = requested.get(key) ?? new Set()
-      runs.add(runId ?? null)
-      requested.set(key, runs)
+      const group = requested.get(key) ?? { runs: new Set<string | null>(), rows: [] }
+      group.runs.add(runId ?? null)
+      requested.set(key, group)
     }
   }
   function markRequests(entries: AgentEntry[]) {
     if (!requested.size) return
-    const visible = new Map<string, AgentEntry[]>()
     for (const entry of entries) {
       if (!entry.driver || !entry.subagentId) continue
-      const key = nativeRecordKey(entry.driver, entry.subagentId)
-      if (!requested.has(key)) continue
-      const group = visible.get(key) ?? []
-      group.push(entry)
-      visible.set(key, group)
+      requested.get(nativeRecordKey(entry.driver, entry.subagentId))?.rows.push(entry)
     }
     // A consolidated native row can still own an earlier request. Distinct workflow rows must match the run.
-    for (const [key, group] of visible) for (const entry of group)
-      entry.needsYou = (group.length === 1 && !entry.workflowKey) || requested.get(key)!.has(entry.runId)
+    for (const { rows, runs } of requested.values()) {
+      for (const entry of rows) entry.needsYou = (rows.length === 1 && !entry.workflowKey) || runs.has(entry.runId)
+    }
   }
   return { markRequests, matchRequest }
 }
