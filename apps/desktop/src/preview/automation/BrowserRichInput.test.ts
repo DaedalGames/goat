@@ -151,25 +151,31 @@ test("B6 AutomationActions ledger: setSpecializedInputValue reserves/replays led
   assert.equal(latch.mock.callCount(), 0);
 });
 
-test("B6 AutomationDomHelpers: disabled trigger/file-input refused; disabled select/option/optgroup refused", async () => {
-  const option = (value: string, label: string, disabled = false, groupDisabled = false) => ({
-    value, label, textContent: label, disabled, selected: value === "a",
-    closest: () => groupDisabled ? { disabled: true } : null,
-  });
-  const select = {
-    tagName: "SELECT", value: "a", disabled: true, multiple: false, dispatchEvent: () => true,
-    options: [option("a", "Alpha"), option("b", "Beta", true), option("c", "Gamma", false, true), option("d", "Delta")],
-  };
-  const { session, node, calls } = domSession("BUTTON", ["aria-disabled", "true"], select);
-  const helpers = createAutomationDomHelpers(async () => session);
-  assert.equal(await helpers.uploadFiles("tab-1", 10, ["/tmp/a.txt"]), "field_mismatch");
+test("B6 AutomationDomHelpers: disabled trigger/file-input refused", async () => {
+  const { session, calls } = domSession("BUTTON", ["aria-disabled", "true"], {});
+  assert.equal(await createAutomationDomHelpers(async () => session).uploadFiles("tab-1", 10, ["/tmp/a.txt"]), "field_mismatch");
   assert.equal(calls.includes("Page.setInterceptFileChooserDialog"), false);
+});
 
-  node.nodeName = "SELECT";
-  for (const [value, expected] of [["a", "field_mismatch"], ["b", "field_mismatch"], ["c", "field_mismatch"], ["d", "ok"]] as const) {
-    select.disabled = value === "a";
-    node.attributes = select.disabled ? ["disabled", ""] : [];
-    assert.equal(await helpers.selectOption("tab-1", 20, { value }), expected, value);
+test("select says nothing was sent only before the focus, and a list that left with its page kept the choice", async () => {
+  const gone = new Error("Execution context was destroyed."), taken = new Error("A person controls this tab");
+  for (const [answers, expected, admitted] of [
+    [["field_mismatch"], "field_mismatch"], [["ambiguous_option"], "ambiguous_option"], [["not_found"], "params_not_allowed"],
+    [["ok"], "unknown_after_effect", false], [[gone], "unknown_after_effect"], [["ok", "gone"], "unknown_after_effect"], [["ok", gone], "unknown_after_effect"],
+    [["ok", "ok", "reverted"], "unknown_after_effect"], [["ok", "ok", taken], "unknown_after_effect"], [["ok", "ok", "ok"], "ok"], [["ok", "ok", gone], "ok"],
+  ] as ReadonlyArray<readonly [ReadonlyArray<string | Error>, string, boolean?]>) {
+    const left = [...answers];
+    const send = async (method: string) => {
+      if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "top" } } };
+      if (method === "Page.createIsolatedWorld") return { executionContextId: 1 };
+      if (method === "DOM.resolveNode") return { object: { objectId: "obj-1" } };
+      const said = method === "Runtime.callFunctionOn" ? left.shift() : undefined;
+      if (said instanceof Error) throw said;
+      return { result: { value: said } };
+    };
+    const helpers = createAutomationDomHelpers(async () => ({ isDestroyed: () => false, isDevToolsOpened: () => false, send }));
+    assert.equal(await helpers.selectOption("tab-1", 20, { index: 1, admit: () => admitted !== false }), expected, answers.join());
+    assert.equal(left.length, 0);
   }
 });
 

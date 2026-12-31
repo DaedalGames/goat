@@ -18,13 +18,14 @@ const MAX_SELECT_VALUES = 64;
 const CONTROL_CHAR_PATTERN = /[\x00-\x1f\x7f]/;
 
 export function mapDomActionStatus(
-  status: Exclude<FileUploadStatus, "unknown_after_effect"> | "devtools_open" | null,
+  status: Exclude<FileUploadStatus, "unknown_after_effect"> | "ambiguous_option" | "devtools_open" | null,
   tabId: string,
 ): AutomationRefusal | null {
   if (status === "ok") return null;
   if (status === "devtools_open") return refusal("devtools_open", "DevTools holds this tab's debugger.");
   if (status === "field_mismatch") return refusal("field_mismatch", "The target element does not match the requested control.");
   if (status === "params_not_allowed") return refusal("params_not_allowed", "The requested target or option was not found.");
+  if (status === "ambiguous_option") return refusal("ambiguous_option", "Several options have that label.");
   if (status === "expired") return refusal("expired", "The deadline passed before the browser acted.");
   if (status === "occluded") return refusal("occluded", "Something covers the target, so it was not clicked.");
   if (status === "scrolled_occluded") return refusal("scrolled_occluded", "The target was scrolled into view, where something covers it, so it was not clicked.");
@@ -60,14 +61,15 @@ export function createDomFormActions(
         !Number.isSafeInteger(backendNodeId) ||
         backendNodeId <= 0 ||
         !validValues ||
-        (options.value === undefined && options.label === undefined && options.values === undefined)
+        (options.index !== undefined && (!Number.isSafeInteger(options.index) || options.index < 0)) ||
+        (options.value === undefined && options.label === undefined && options.values === undefined) !== (options.index !== undefined)
       ) {
-        return refusal("params_not_allowed", "select requires a valid element and value, label, or 1..64 values.");
+        return refusal("params_not_allowed", "select requires a valid element and value, label, 1..64 values, or an index alone.");
       }
       if (!ctx.tabs.selectOption) return refusal("unavailable", "select is not wired on this desktop build.");
       const reservation = ctx.ledger().reserve(
         requestId,
-        `select|${ref.tabId}|${backendNodeId}|${options.value ?? ""}|${options.label ?? ""}|${options.values ? JSON.stringify(options.values) : ""}`,
+        `select|${ref.tabId}|${backendNodeId}|${options.value ?? ""}|${options.label ?? ""}|${options.values ? JSON.stringify(options.values) : ""}|${options.index ?? ""}`,
       );
       if (reservation.kind !== "new") return reservation.receipt;
       if (relayDeadlinePassed(requestId, options.deadlineAt)) {
@@ -77,8 +79,14 @@ export function createDomFormActions(
       if ("kind" in rechecked) return ctx.ledger().settle(requestId, rechecked);
       const blocked = ctx.collabGuards?.checkMutationAllowed(ref.tabId);
       if (blocked) return ctx.ledger().settle(requestId, blocked);
+      // A dialog the page opens ends the call, and a late answer to it lets nothing more happen.
+      const opening = ctx.tabs.waitForDialogOpen?.(ref.tabId);
+      let dialog = false;
+      const stopped = opening?.promise.then(() => { dialog = true; return "unknown_after_effect" as const; });
+      const admit = () => !dialog && !relayDeadlinePassed(requestId, options.deadlineAt) && !("kind" in ctx.live(ref)) && !ctx.collabGuards?.checkMutationAllowed(ref.tabId);
       try {
-        const status = await ctx.tabs.selectOption(ref.tabId, backendNodeId, options);
+        const choosing = ctx.tabs.selectOption(ref.tabId, backendNodeId, { ...options, admit });
+        const status = await (stopped === undefined ? choosing : Promise.race([choosing, stopped]));
         if (status === "unknown_after_effect") {
           ctx.collabGuards?.latchUnknownEffect(ref.tabId, requestId, "selectOption", ctx.now());
           return ctx.ledger().settle(requestId, { kind: "unknown", requestId, ref, at: ctx.now(), reason: "lost_channel" });
@@ -89,6 +97,8 @@ export function createDomFormActions(
       } catch {
         ctx.collabGuards?.latchUnknownEffect(ref.tabId, requestId, "selectOption", ctx.now());
         return ctx.ledger().settle(requestId, { kind: "unknown", requestId, ref, at: ctx.now(), reason: "lost_channel" });
+      } finally {
+        opening?.cancel();
       }
     },
 
