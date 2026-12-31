@@ -303,7 +303,7 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
     log,
   });
   const runningWorkAdapterRef = createHostRunningWorkAdapter({ source: supervisor });
-  const appUpdateTargets = (windows = liveAppWindows()) =>
+  const appUpdateTargets = (windows = deps.allAppWindows()) =>
     windows.filter((win) => isAppUrl(win.webContents.getURL())).map((win) => win.webContents);
   const updater = {
     rendererRestart: {
@@ -337,7 +337,7 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
     updateWindowDate: () => m.openWindowDate(m.readUpdateWindow(deps.dataDir), new Date()),
     ipcMain,
     isTrustedInvoke: trustedInvoke,
-    getBroadcastTargets: () => appUpdateTargets(deps.allAppWindows()),
+    getBroadcastTargets: appUpdateTargets,
     askInstall: async ({ uiOnlyAvailable }: InstallQuestion): Promise<InstallChoice> => {
       const win = mainWindow();
       const choices: ReadonlyArray<readonly [InstallChoice, string]> = [
@@ -409,7 +409,7 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
     isTrustedInvoke: trustedInvoke,
     globalShortcut,
     settingsFilePath: join(app.getPath("userData"), "snapshot-settings.json"),
-    getBroadcastTargets: appUpdateTargets,
+    getBroadcastTargets: () => appUpdateTargets(liveAppWindows()),
     revealMainWindow: () => activateTrayWindow(),
     checkAccessibilityAccess: checkMacAccessibilityAccess,
     readActiveWindowContext: ({ includeAccessibility }: { readonly includeAccessibility: boolean }) =>
@@ -432,7 +432,7 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
     ipcMain,
     bridge: passkeyBridgeServer,
     isTrustedInvoke: trustedInvoke,
-    getBroadcastTargets: appUpdateTargets,
+    getBroadcastTargets: () => appUpdateTargets(liveAppWindows()),
     log,
   };
   return {

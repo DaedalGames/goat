@@ -21,3 +21,5 @@ The isolated demo with a desktop bridge showed the new dialog with the old row s
 
 The two changed trigger expectations failed in both unit projects on the original behavior. The first implementation passed 81 web checks and 13 desktop updater checks. Final head results belong in the PR.
 NOT RUN: packaged relaunch or installation on a live app. Verification uses the isolated demo and updater tests.
+
+Pre-PR review on `bcef9f9a91d0` found a missed draft veto. An isolated target selection probe failed with only the main window, then passed with main and popout included and an unrelated URL excluded. Restart preparation, cancellation and updater broadcasts now select the same app windows. Snapshot and passkey broadcasts remain main-only. Both existing renderer draft tests passed, including a second renderer blocking restart and releasing the first.
