@@ -142,6 +142,7 @@ describe("masks on real Chrome", { skip: TEST_CHROME === undefined ? "no Chrome 
         :is(#exchange,#initial) b{display:block}#initial.joined :not(span),#trigger:is(:hover,.visible) ~ :is(#around,#exchange) :not(span){display:none}
         #trigger.visible ~ #sibling::before{content:"${CARD}";position:fixed;left:400px;top:310px}
         #trigger.visible ~ #safe::before{content:"Ready";position:fixed;left:400px;top:340px}
+        #large{position:fixed;left:550px;top:450px;width:200px;overflow:hidden;white-space:nowrap}#large::before{content:"Prefix "}
         #late::after{content:"${CARD}";position:fixed;top:370px;left:420px;white-space:nowrap;opacity:0;transition:opacity .1s .25s}
         #trigger:hover ~ #late::after{opacity:1}
         #trigger:hover ~ #ancestor{animation:reveal .1s .25s forwards}@keyframes reveal{to{--tip:"${CARD}"}}
@@ -151,7 +152,7 @@ describe("masks on real Chrome", { skip: TEST_CHROME === undefined ? "no Chrome 
       <div id=joined>${split}</div><button id=budget>Budget</button><div id=recovery>${split}</div>
       ${["around", "permanent"].map(id => `<div id=${id}>${split.replace("</span>", "</span><em>other text</em>")}</div>`).join("")}
       ${["initial", "exchange"].map(id => `<div id=${id}><em>before</em>${split.replace("</span>", "</span><b>other text</b>")}<em>after</em></div>`).join("")}
-      <div id=direct style="position:fixed;left:610px;top:180px"></div>
+      <div id=large></div><div id=direct style="position:fixed;left:610px;top:180px"></div>
       <div id=mixedHost style="position:fixed;left:550px;top:220px"></div>
       <div id=dynamic>${split}</div><div id=sibling></div><div id=safe></div><div id=ancestor><div id=inherited></div></div>
       ${"<i></i>".repeat(150)}<div id=popup role=tooltip data-tip="${CARD}"></div><div id=shadow></div><div id=late></div><button id=fault>Rotate</button>`,
@@ -203,12 +204,12 @@ describe("masks on real Chrome", { skip: TEST_CHROME === undefined ? "no Chrome 
       assert.equal(await covered("inside"), true);
       await evaluate("Promise.all(root.getAnimations().map(a => a.finished)).then(() => " + paint + ")");
       await checkRun("root");
-      const direct = await evaluate("directRoot.append('Harmless'); const r = new Range(); r.selectNodeContents(directRoot.firstChild); r.getBoundingClientRect().toJSON()") as Box;
+      const large = await evaluate("large.append('a'.repeat(24576)); const r = new Range(); r.setStart(large.firstChild,0); r.setEnd(large.firstChild,5); r.getBoundingClientRect().toJSON()") as Box;
+      const direct = await evaluate("directRoot.append('Harmless'); r.selectNodeContents(directRoot.firstChild); r.getBoundingClientRect().toJSON()") as Box;
       assert.equal(await covered(direct), true);
       redaction.startHold();
       for (let i = 0; i < 2; i++) { timers.advance(RECORDING_VERIFY_INTERVAL_MS); await redaction.verify(); }
-      assert.deepEqual([await covered("safe"), await covered("sibling")], [false, true]);
-      assert.equal(await covered(direct), false);
+      assert.deepEqual([await covered("safe"), await covered("sibling"), await covered(large), await covered(direct)], [false, true, true, false]);
       for (const id of ["initial", "root", "around", "permanent", "exchange", "mixed"]) await checkRun(id);
       await hover(30);
       assert.equal(await covered("popup"), true);

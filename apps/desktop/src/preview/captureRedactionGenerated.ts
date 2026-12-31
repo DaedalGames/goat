@@ -319,8 +319,8 @@ export const captureRedactionGenerated: GeneratedTextReader = function captureRe
       for (const host of masked) {
         const entry = entries.get(host);
         if (maskAll || !entry || declined.get(host) === entry.key) continue;
+        if (size + entry.size > budget) continue;
         size += entry.size;
-        if (size > budget) break;
         const groupTexts = entry.run.map(({ text, leadingSep, node }) => ({ text, ...(leadingSep ? { leadingSep } : {}), ...(node === host ? { own: true } : {}) }));
         found.push({
           index: from + offered.length, texts: entry.own, ...(groupTexts.length >= 2 ? { groupTexts } : {}),

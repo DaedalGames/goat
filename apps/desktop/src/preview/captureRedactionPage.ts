@@ -727,27 +727,32 @@ export function captureRedactionPage(
     liveCandidates: (budget: number): LiveCandidates => {
       liveFields = []; liveFieldSnapshots = []; liveFieldHiddenEmpty = []; liveTexts = []; liveTextSnapshots = [];
       const encoder = new TextEncoder();
-      let used = 0;
+      let remaining = budget;
+      // Leave oversized values covered without starving independent candidates behind them.
+      const admit = (value: string) => {
+        if (value.length > remaining) return false;
+        const bytes = encoder.encode(value).length;
+        if (bytes > remaining) return false;
+        remaining -= bytes;
+        return true;
+      };
       const fieldCandidates: LiveFieldCandidate[] = [];
       for (const element of allFields()) {
         if (shownElements.has(element)) continue;
         const snapshot = fieldSnapshot(element);
         if (declined.get(element) === snapshot) continue;
         const value = valueOf(element);
-        used += encoder.encode(value).length;
-        if (used > budget) break;
+        if (!admit(value)) continue;
         const hiddenEmpty = isHiddenEmptyField(element, value);
         fieldCandidates.push(describeField(element, liveFields.length, value, hiddenEmpty));
         liveFields.push(element); liveFieldSnapshots.push(snapshot); liveFieldHiddenEmpty.push(hiddenEmpty);
       }
       const textCandidates: LiveTextCandidate[] = [];
       for (const element of [...maskedElements, ...shadowMasks]) {
-        if (used > budget) break;
+        if (!remaining) break;
         if (!element.isConnected) continue;
         const { found, groupTexts, snapshot, maskedByCss } = liveTextSnapshot(element);
-        if (declined.get(element) === snapshot) continue;
-        used += encoder.encode(snapshot).length;
-        if (used > budget) break;
+        if (declined.get(element) === snapshot || !admit(snapshot)) continue;
         textCandidates.push({
           index: liveTexts.length, texts: found, ...(groupTexts ? { groupTexts } : {}), ...(maskedByCss ? { maskedByCss: true } : {}),
         });
