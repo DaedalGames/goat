@@ -222,6 +222,27 @@ pub struct VaultAuditEntry {
     pub origin: Option<String>,
 }
 
+/// What saving a login did. After exists nothing changed: the login has another password, and nobody agreed to replace it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VaultLoginSaved {
+    Created,
+    Updated,
+    Unchanged,
+    Exists,
+    Locked,
+}
+
+/// Whether the Vault has a login. Changed means with another password.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VaultLoginState {
+    New,
+    Changed,
+    Same,
+    Locked,
+}
+
 /// Result of a Vault command. Only revealed and totp_code carry a value, and Debug never prints it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(

@@ -948,3 +948,52 @@ async fn a_locked_vault_gives_nothing_until_the_right_passphrase() {
     assert_eq!(place.vault.lock(), Err(VaultError::Unavailable));
     assert!(!place.vault.is_locked());
 }
+
+#[test]
+fn a_page_login_is_saved_once_and_replaced_only_when_the_person_agreed() {
+    use super::logins::PageLogin;
+    use goat2_contracts::{VaultLoginSaved as Saved, VaultLoginState as State};
+    let place = Place::new();
+    let page = |origin: &str, username: &str, password: &str| PageLogin {
+        origin: origin.into(),
+        username: username.into(),
+        password: password.into(),
+    };
+    let site = "https://a.example";
+    let check = |name, password| {
+        place
+            .vault
+            .check_login(&page(site, name, password))
+            .unwrap()
+    };
+    let save = |name, password, replace| {
+        let login = page(site, name, password);
+        place.vault.save_login(login, replace).unwrap()
+    };
+    assert_eq!(check("Ann", " one "), State::New);
+    // Two windows both saw a new login. The second one does not overwrite the first.
+    assert_eq!(save("Ann", " one ", false), Saved::Created);
+    assert_eq!(save("ann", "two", false), Saved::Exists);
+    assert_eq!(
+        (check("ANN", " one "), check("ann", "one")),
+        (State::Same, State::Changed)
+    );
+    assert_eq!(save("ann", " one ", true), Saved::Unchanged);
+    assert_eq!(save("ann", "two", true), Saved::Updated);
+    assert_eq!(check("Ann", "two"), State::Same);
+    let list = place.vault.list().unwrap();
+    assert_eq!(list.len(), 1);
+    let mut saved = place.vault.read_item(&list[0]).unwrap();
+    assert_eq!(saved.access, None);
+    assert_eq!(login_in(&mut saved).previous_passwords, [" one ".into()]);
+    // Another user name, port or scheme is another login.
+    assert_eq!(save("bob", "two", false), Saved::Created);
+    for origin in ["https://a.example:8443", "http://localhost:3000"] {
+        let state = place.vault.check_login(&page(origin, "ann", "two"));
+        assert_eq!(state.unwrap(), State::New, "{origin}");
+    }
+    let nowhere = place
+        .vault
+        .save_login(page("nowhere at all", "ann", "x"), true);
+    assert_eq!(nowhere.unwrap_err(), VaultError::InvalidDomain);
+}

@@ -41,6 +41,7 @@ mod audit;
 mod edit;
 pub(crate) mod envelope;
 pub mod items;
+mod logins;
 mod person_lock;
 pub(crate) mod records;
 
@@ -554,6 +555,23 @@ impl ManagedSecretsVault {
         description: Option<String>,
         content: Content,
     ) -> Result<ManagedSecretEntry, VaultError> {
+        let _dir_guard = self.dir_lock.lock().unwrap_or_else(|p| p.into_inner());
+        blocking(|| {
+            // Held until the metadata is written: a rotation elsewhere never sees half a create.
+            let held = self.core.hold()?;
+            self.add_held(&held, name, scope, domain, description, content)
+        })
+    }
+
+    fn add_held(
+        &self,
+        held: &records::Held<'_>,
+        name: String,
+        scope: SecretScope,
+        domain: Option<String>,
+        description: Option<String>,
+        content: Content,
+    ) -> Result<ManagedSecretEntry, VaultError> {
         let entry = ManagedSecretEntry {
             id: new_secret_id(),
             name,
@@ -576,45 +594,40 @@ impl ManagedSecretsVault {
             Content::Value(_) => Identity::listed(&entry),
             Content::Item(item) => item.identity(),
         };
-        let _dir_guard = self.dir_lock.lock().unwrap_or_else(|p| p.into_inner());
-        blocking(|| {
-            // Held until the metadata is written: a rotation elsewhere never sees half a create.
-            let held = self.core.hold()?;
-            let mut index = self.read_index()?;
-            if index
-                .entries
-                .iter()
-                .any(|e| new.clashes(&Identity::listed(e)))
-            {
-                return Err(VaultError::AlreadyExists);
-            }
-            if index.entries.len() >= MAX_MANAGED_SECRETS {
-                return Err(VaultError::CapacityReached);
-            }
+        let mut index = self.read_index()?;
+        if index
+            .entries
+            .iter()
+            .any(|e| new.clashes(&Identity::listed(e)))
+        {
+            return Err(VaultError::AlreadyExists);
+        }
+        if index.entries.len() >= MAX_MANAGED_SECRETS {
+            return Err(VaultError::CapacityReached);
+        }
 
-            let mut unlocked = self.core.unlock_to_write(&held)?;
-            self.refuse_clash(&unlocked, &index.entries, &new)?;
-            let plain;
-            let (format, bytes) = match &content {
-                Content::Value(value) => (Format::Value, value.as_str().as_bytes()),
-                Content::Item(item) => {
-                    plain = item.to_plain()?;
-                    unlocked.allow_items()?;
-                    (Format::Item, plain.as_slice())
-                }
-            };
-            let before = index.clone();
-            index.entries.push(entry.clone());
-            unlocked.replace_record(
-                format,
-                &managed_record(&entry),
-                bytes,
-                || self.write_index(&index),
-                || self.put_index_back(&before),
-            )?;
-            self.record_change(VaultAuditAction::Created, &entry.id);
-            Ok(entry.clone())
-        })
+        let mut unlocked = self.core.unlock_to_write(held)?;
+        self.refuse_clash(&unlocked, &index.entries, &new)?;
+        let plain;
+        let (format, bytes) = match &content {
+            Content::Value(value) => (Format::Value, value.as_str().as_bytes()),
+            Content::Item(item) => {
+                plain = item.to_plain()?;
+                unlocked.allow_items()?;
+                (Format::Item, plain.as_slice())
+            }
+        };
+        let before = index.clone();
+        index.entries.push(entry.clone());
+        unlocked.replace_record(
+            format,
+            &managed_record(&entry),
+            bytes,
+            || self.write_index(&index),
+            || self.put_index_back(&before),
+        )?;
+        self.record_change(VaultAuditAction::Created, &entry.id);
+        Ok(entry)
     }
 
     /// By the list, and by what each item has sealed.
@@ -664,51 +677,57 @@ impl ManagedSecretsVault {
         value: SecretPlaintext,
         of_login: bool,
     ) -> Result<ManagedSecretEntry, VaultError> {
+        let _dir_guard = self.dir_lock.lock().unwrap_or_else(|p| p.into_inner());
+        blocking(|| self.replace_held(&self.core.hold()?, id, value, of_login))
+    }
+
+    fn replace_held(
+        &self,
+        held: &records::Held<'_>,
+        id: &str,
+        value: SecretPlaintext,
+        of_login: bool,
+    ) -> Result<ManagedSecretEntry, VaultError> {
         let id = validate_id(id)?;
         validate_plaintext(&value)?;
-
-        let _dir_guard = self.dir_lock.lock().unwrap_or_else(|p| p.into_inner());
-        blocking(|| {
-            let held = self.core.hold()?;
-            let mut index = self.read_index()?;
-            let before = index.clone();
-            let entry = index
-                .entries
-                .iter_mut()
-                .find(|e| e.id == id)
-                .ok_or(VaultError::NotFound)?;
-            let unlocked = self.core.unlock_to_write(&held)?;
-            let record = managed_record(entry);
-            let plain;
-            let (format, bytes) = if self.core.is_item(&record)? {
-                let mut item = unlocked.open_item(&record)?;
-                if (item.kind() == VaultItemKind::Login) != of_login {
-                    return Err(VaultError::Refused);
-                }
-                item.replace_value(value)?;
-                entry.vault = Some(item.summary());
-                plain = item.to_plain()?;
-                (Format::Item, plain.as_slice())
-            } else if of_login {
+        let mut index = self.read_index()?;
+        let before = index.clone();
+        let entry = index
+            .entries
+            .iter_mut()
+            .find(|e| e.id == id)
+            .ok_or(VaultError::NotFound)?;
+        let unlocked = self.core.unlock_to_write(held)?;
+        let record = managed_record(entry);
+        let plain;
+        let (format, bytes) = if self.core.is_item(&record)? {
+            let mut item = unlocked.open_item(&record)?;
+            if (item.kind() == VaultItemKind::Login) != of_login {
                 return Err(VaultError::Refused);
-            } else {
-                // The new value is sealed for the listed site, which only the old record proves.
-                let old = unlocked.open_sealed_record(Format::Value, &record)?;
-                old.ok_or(VaultError::Storage)?;
-                (Format::Value, value.as_str().as_bytes())
-            };
-            entry.rotated_at = Some(goat2_engine_api::rfc3339_ms((self.clock)()));
-            let updated = entry.clone();
-            unlocked.replace_record(
-                format,
-                &record,
-                bytes,
-                || self.write_index(&index),
-                || self.put_index_back(&before),
-            )?;
-            self.record_change(VaultAuditAction::Changed, &updated.id);
-            Ok(updated)
-        })
+            }
+            item.replace_value(value)?;
+            entry.vault = Some(item.summary());
+            plain = item.to_plain()?;
+            (Format::Item, plain.as_slice())
+        } else if of_login {
+            return Err(VaultError::Refused);
+        } else {
+            // The new value is sealed for the listed site, which only the old record proves.
+            let old = unlocked.open_sealed_record(Format::Value, &record)?;
+            old.ok_or(VaultError::Storage)?;
+            (Format::Value, value.as_str().as_bytes())
+        };
+        entry.rotated_at = Some(goat2_engine_api::rfc3339_ms((self.clock)()));
+        let updated = entry.clone();
+        unlocked.replace_record(
+            format,
+            &record,
+            bytes,
+            || self.write_index(&index),
+            || self.put_index_back(&before),
+        )?;
+        self.record_change(VaultAuditAction::Changed, &updated.id);
+        Ok(updated)
     }
 
     /// Revokes a secret: removes its value first (failing toward revoking), then its metadata.
