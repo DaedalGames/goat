@@ -341,22 +341,27 @@ mod tests {
         (&grown)
             .write_all(&[b"\n", &whole[..], &whole[..]].concat())
             .unwrap();
-        let before = Line::read(
-            whole
-                .trim_ascii_end()
-                .rsplit(|b| *b == b'\n')
-                .next()
-                .unwrap(),
-        )
-        .unwrap();
-        // The second time as after a crash right behind the move.
-        for id in ["e", "f", "g"] {
+        let last = |text: &[u8]| text.rsplit(|b| *b == b'\n').find_map(Line::read).unwrap();
+        let before = last(&whole);
+        // The next file is new, then missing after a crash behind the move, then empty, then damaged.
+        for (id, left) in [
+            ("e", None),
+            ("f", Some("")),
+            ("g", Some("damaged\n")),
+            ("h", None),
+        ] {
             append(dir.path(), entry(id)).unwrap();
-            let next = Line::read(std::fs::read(&path).unwrap().trim_ascii_end()).unwrap();
-            assert_eq!((next.seq, &next.prev), (before.seq + 1, &before.hash));
-            match id {
-                "e" => std::fs::remove_file(&path).unwrap(),
-                _ => std::fs::write(&path, "").unwrap(),
+            let next = last(&std::fs::read(&path).unwrap());
+            assert_eq!(
+                (next.seq, &next.prev),
+                (before.seq + 1, &before.hash),
+                "{id}"
+            );
+            // The pages go on into the file before.
+            assert!(!page(dir.path(), Some("b"), None).unwrap().0.is_empty());
+            match left {
+                None => std::fs::remove_file(&path).unwrap(),
+                Some(text) => std::fs::write(&path, text).unwrap(),
             }
         }
         // Nothing to go on from: uses are still written down.
