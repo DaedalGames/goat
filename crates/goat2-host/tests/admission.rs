@@ -896,10 +896,8 @@ async fn hard_resources_hold_the_first_run_until_a_healthy_reading() {
             },
         ),
     ];
-    assert_eq!(
-        Settings::default().critical_recover,
-        Duration::from_secs(90)
-    );
+    let got = Settings::default().critical_recover;
+    assert_eq!(got, Duration::from_secs(90));
     for (name, critical, healthy) in cases {
         let t = setup_with_policy(None, None, Duration::from_secs(30), Some(true)).await;
         t.machine.set(critical);
