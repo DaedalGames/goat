@@ -266,6 +266,8 @@ describe("Desktop browser path on real Chrome: in-page waitFor and single-hop ve
       [frame(anchor + "invisible"), null], [frame(puzzle), "recaptcha"], [`<div style="position:absolute;top:-9999px">${frame(puzzle)}</div>`, null],
       [`<div>${frame(hcaptcha + "checkbox&size=normal") + token("h-captcha-response")}</div>`, "hcaptcha"], [frame(hcaptcha + "checkbox&size=invisible"), null], [frame(hcaptcha + "challenge&size=invisible"), "hcaptcha"],
       [`<div class="cf-turnstile" style="height:65px">${token("cf-turnstile-response")}</div>`, "turnstile"], [`<div class="cf-turnstile" style="height:65px">${token("cf-turnstile-response", "0.x")}</div>`, null],
+      // One answered widget says nothing about the one beside it.
+      [`<div>${frame(anchor + "normal") + token("g-recaptcha-response", "03A") + token("g-recaptcha-response")}</div>`, "recaptcha"],
       ['<form action="/?__cf_chl_tk=1"></form>', "cloudflare"], [frame("geo.captcha-delivery.com/captcha/"), "datadome"], [frame("client-api.arkoselabs.com/fc/"), "arkose"],
       ['<div id="px-captcha" style="height:100px"></div>', "perimeterx"], ['<div id="px-captcha" style="height:20px"></div>', null], [frame("hcaptcha.com.evil.test/#frame=challenge"), null], [frame("www.google.com/maps/embed"), null],
     ] as const) {
@@ -277,11 +279,18 @@ describe("Desktop browser path on real Chrome: in-page waitFor and single-hop ve
     const target = { kind: "selector", selector: "#inert" };
     for (const [op, request] of [["click", { target }], ["click", { target: { kind: "point", point: { x: 20, y: 20 } } }], ["type_text", { text: "x" }], ["paste", { target, text: "x" }], ["press_key", { key: "Enter" }], ["evaluate", { expression: "pressed = 9" }]] as const)
       assert.deepEqual(await serve(op, request), { kind: "refused", reason: "bot_challenge" }, op);
+    const count = async () => ((await cdp?.send("Runtime.evaluate", { expression: "pressed", returnByValue: true })) as { result: { value: number } }).result.value;
+    assert.equal(await count(), 0);
     assert.deepEqual((await serve("observe")).value?.challenge, { vendor: "perimeterx", kind: "widget" });
     // The person answered it. Chrome may still give the button's place from before the page moved up, so the click may retry.
     await page("");
     assert.equal((await serve("click", { target, timeoutMs: 5_000 })).kind, "ok");
     assert.equal((await serve("observe")).value?.challenge, undefined);
+    // A click that did not take is not tried again once it brought up a challenge.
+    await page('<input type="checkbox" id="brings" onclick="event.preventDefault(); this.nextSibling.id = \'px-captcha\'"><div style="height:100px"></div>');
+    assert.equal((await serve("click", { target: { kind: "selector", selector: "#brings" }, checked: true, timeoutMs: 5_000 })).kind, "ok");
+    assert.equal(await count(), 1);
+    await page("");
   });
 
   it("does not count a layer that went away before the click as the click's effect", async () => {

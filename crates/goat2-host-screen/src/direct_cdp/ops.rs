@@ -6,7 +6,7 @@
 //! anything could not be verified, the capture is refused (`redaction_refused`).
 
 #[path = "challenge.rs"]
-mod challenge;
+pub(crate) mod challenge;
 #[path = "ops_screenshot.rs"]
 mod ops_screenshot;
 
@@ -134,8 +134,8 @@ pub(crate) async fn dispatch(
     {
         return refusal;
     }
-    if challenge::could_act(op) && challenge::visible(handle).await.is_some() {
-        return refused("bot_challenge");
+    if let Some(refusal) = challenge::refusal(handle, op).await {
+        return refusal;
     }
     let script = match super::ops_fill::admit(handle, op, request).await {
         Ok(script) => script,
@@ -759,7 +759,7 @@ async fn observe(handle: &TabHandle, request: &Map<String, Value>) -> Value {
     };
     match observed {
         Ok((mut observation, truncated)) => {
-            if let Some(shown) = challenge::visible(handle).await {
+            if let Ok(Some(shown)) = challenge::visible(handle).await {
                 observation["challenge"] = shown;
             }
             if let Some(final_url) = observation.get("url").and_then(Value::as_str)

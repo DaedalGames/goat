@@ -10,17 +10,19 @@ const COULD_ACT: ReadonlySet<string> = new Set([
 type Port = Pick<AutomationPort, "visibleChallenge" | "wakeAgentTab">;
 
 /** Gets the tab ready for a step. Answers why nothing may be sent to it now, or null. */
-export async function heldBack(port: Port, op: string, ref: AgentTabRef, deadline: number, now: () => number): Promise<"expired" | "bot_challenge" | null> {
+export async function heldBack(port: Port, op: string, ref: AgentTabRef, deadline: number, now: () => number): Promise<string | null> {
   // A tab that hibernated for idleness wakes before any step but close (AutomationAgentTabSleep.ts).
   if (op !== "close" && port.wakeAgentTab) {
     await port.wakeAgentTab(ref, deadline);
     if (now() >= deadline) return "expired";
   }
-  return COULD_ACT.has(op) && (await port.visibleChallenge?.(ref)) ? "bot_challenge" : null;
+  const shown = COULD_ACT.has(op) ? await port.visibleChallenge?.(ref) : null;
+  if (!shown) return null;
+  return typeof shown === "string" ? shown : "bot_challenge";
 }
 
 /** The observation, with the challenge the page shows. */
 export async function withChallenge(port: Port, ref: AgentTabRef, value: Record<string, unknown>): Promise<Record<string, unknown>> {
   const challenge = await port.visibleChallenge?.(ref);
-  return challenge ? { ...value, challenge } : value;
+  return typeof challenge === "object" && challenge ? { ...value, challenge } : value;
 }

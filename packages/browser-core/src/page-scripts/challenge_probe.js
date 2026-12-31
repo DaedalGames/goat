@@ -14,11 +14,11 @@
     var root = el.getRootNode();
     return el.parentElement || (root && root.host) || null;
   }
-  // The hidden field a widget puts its token into stands beside it.
+  // The hidden field a widget puts its token into stands beside it. Where several stand together, all need an answer.
   function answered(el, name) {
-    for (var up = el, hops = 0; up && hops < 6; up = outside(up), hops += 1) {
+    for (var up = el, hops = 0; up && hops < 4; up = outside(up), hops += 1) {
       var fields = up.querySelectorAll('[name="' + name + '"]');
-      if (fields.length) return Array.prototype.some.call(fields, function (field) { return Boolean(field.value); });
+      if (fields.length) return Array.prototype.every.call(fields, function (field) { return Boolean(field.value); });
     }
     return false;
   }
@@ -45,17 +45,17 @@
   function interstitial(doc) {
     return doc.querySelector('script[src*="/cdn-cgi/challenge-platform/"][src*="/orchestrate/"], form[action*="__cf_chl_"]') ? "cloudflare" : null;
   }
-  var roots = [document], left = 200000;
+  var roots = [document];
   for (var i = 0; i < roots.length; i += 1) {
     var root = roots[i], found = root.nodeType === 9 && interstitial(root);
     if (found) return { vendor: found, kind: "page" };
     var walker = (root.ownerDocument || root).createTreeWalker(root, 1);
-    for (var el = walker.nextNode(); el && left > 0; el = walker.nextNode(), left -= 1) {
+    for (var el = walker.nextNode(); el; el = walker.nextNode()) {
       if (el.shadowRoot) roots.push(el.shadowRoot);
       var frame = el.tagName === "IFRAME", vendor = frame ? ofFrame(el) : ofElement(el);
       if (vendor && seen(el)) return { vendor: vendor, kind: "widget" };
       // A same-origin frame that shows can hold one too.
-      if (frame && el.contentDocument && el.contentDocument.documentElement && roots.length < 64 && seen(el)) roots.push(el.contentDocument);
+      if (frame && el.contentDocument && el.contentDocument.documentElement && seen(el)) roots.push(el.contentDocument);
     }
   }
   return null;

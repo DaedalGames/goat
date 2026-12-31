@@ -20,7 +20,7 @@ import { createDocIdentityReader, liveOriginOf } from "./AutomationSecretFence.t
 import { expandRedactedCookies } from "./cookieEligibility.ts";
 
 const WITNESS_READ_MS = 250;
-const CHALLENGE_READ_MS = 1_000;
+const CHALLENGE_READ_MS = 3_000;
 const IN_PAGE_SLACK_MS = 250;
 const SETTLE_REPLY_RESERVE_MS = 50;
 /** Tries in a row a page may leave unanswered while one document replaces another. */
@@ -50,22 +50,27 @@ export interface ActionProbeResult {
   readonly activeElement?: PageActiveElement | null;
 }
 
+export type ChallengeLook = object | string | null;
+
 export interface AutomationWitnessPort {
   // Retry a null result because navigation can interrupt an in-page wait.
   waitInPage?(ref: AgentTabRef, args: PageWaitArgs, options?: { readonly deadlineAt?: number }): Promise<PageWaitResult | null | AutomationRefusal>;
   domSettle?(ref: AgentTabRef, args: DomSettleArgs, options?: { readonly deadlineAt?: number }): Promise<DomSettleResult | AutomationRefusal>;
   /** Installs the action witness early (after a read), so the next action can tell a quiet page from a busy one. */
   primeWitness?(ref: AgentTabRef): void;
-  /** The CAPTCHA or bot challenge a person sees on the page now. A page that cannot be read has none. */
-  visibleChallenge?(ref: AgentTabRef): Promise<object | null>;
+  /** The CAPTCHA or bot challenge a person sees on the page now, or why the page could not be looked at. */
+  visibleChallenge?(ref: AgentTabRef): Promise<ChallengeLook>;
 }
 
-async function lookForChallenge(ctx: ActionContext, ref: AgentTabRef): Promise<object | null> {
-  const runInPage = ctx.tabs.runInPage;
-  if (!runInPage || "kind" in ctx.live(ref) || ctx.tabs.hasOpenDialog?.(ref.tabId)) return null;
-  const looked = await runInPage(ref.tabId, challengeExpression(), CHALLENGE_READ_MS).catch(() => null);
-  const shown = looked !== null && typeof looked === "object" ? looked.value : null;
-  return typeof shown === "object" ? shown : null;
+async function lookForChallenge(ctx: ActionContext, ref: AgentTabRef): Promise<ChallengeLook> {
+  // A dialog blocks the page's scripts.
+  const dialogOpen = () => ctx.tabs.hasOpenDialog?.(ref.tabId) === true;
+  const live = ctx.live(ref);
+  if ("kind" in live) return live.reason;
+  if (dialogOpen()) return "dialog_open";
+  const looked = await ctx.tabs.runInPage?.(ref.tabId, challengeExpression(), CHALLENGE_READ_MS).catch(() => null);
+  if (!looked || typeof looked === "string") return dialogOpen() ? "dialog_open" : (looked ?? "unavailable");
+  return typeof looked.value === "object" ? looked.value : null;
 }
 
 export function createWitnessActions(ctx: ActionContext): {
@@ -73,7 +78,7 @@ export function createWitnessActions(ctx: ActionContext): {
   waitInPage(ref: AgentTabRef, args: PageWaitArgs, options?: { readonly deadlineAt?: number }): Promise<PageWaitResult | null | AutomationRefusal>;
   domSettle(ref: AgentTabRef, args: DomSettleArgs, options?: { readonly deadlineAt?: number }): Promise<DomSettleResult | AutomationRefusal>;
   primeWitness(ref: AgentTabRef): void;
-  visibleChallenge(ref: AgentTabRef): Promise<object | null>;
+  visibleChallenge(ref: AgentTabRef): Promise<ChallengeLook>;
 } {
   const readDoc = createDocIdentityReader(ctx.tabs);
   const historyWired = typeof ctx.tabs.mainFrameHistoryEntryId === "function";

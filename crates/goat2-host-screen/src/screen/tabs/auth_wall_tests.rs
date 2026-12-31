@@ -136,38 +136,26 @@ fn refuses_calls_that_act_on_the_page_and_annotates_replies() {
             "{method:?} needs no status first"
         );
     }
-    assert!(needs_current_page(
-        TabMethod::Observe,
-        Some("https://vault.bitwarden.com/")
-    ));
-    assert_eq!(
-        refusal(TabMethod::Click, Some("https://example.com/")),
-        None
-    );
-    assert_eq!(refusal(TabMethod::Click, None), None);
-    assert_eq!(
-        refusal(
-            TabMethod::Click,
-            Some("https://checkout.stripe.com/c/pay/x")
-        )
-        .expect("payment page refused")["error"]["code"],
-        "read_only_origin"
-    );
+    let vault = "https://vault.bitwarden.com/";
+    assert!(needs_current_page(TabMethod::Observe, Some(vault)));
+    let click = |url| refusal(TabMethod::Click, url);
+    assert_eq!(click(Some("https://example.com/")), None);
+    assert_eq!(click(None), None);
+    let payment = click(Some("https://checkout.stripe.com/c/pay/x")).unwrap();
+    assert_eq!(payment["error"]["code"], "read_only_origin");
 
-    let mut reply =
-        json!({"url": "https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/b"});
-    annotate(TabMethod::Observe, &mut reply);
-    assert_eq!(reply["authWall"]["kind"], "bot_challenge");
-    assert_eq!(reply["authWall"]["needsHuman"], true);
-    let mut fetched = json!({"url": "https://accounts.google.com/"});
-    annotate(TabMethod::Fetch, &mut fetched);
-    assert!(
-        fetched.get("authWall").is_none(),
-        "a fetch reply names the resource, not the tab"
-    );
-    let mut plain = json!({"url": "https://example.com/"});
-    annotate(TabMethod::Observe, &mut plain);
-    assert!(plain.get("authWall").is_none());
+    let note = |method, url: &str| {
+        let mut reply = json!({"url": url});
+        annotate(method, &mut reply);
+        reply["authWall"].take()
+    };
+    let challenge = "https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/b";
+    let wall = note(TabMethod::Observe, challenge);
+    assert_eq!(wall["kind"], "bot_challenge");
+    assert_eq!(wall["needsHuman"], true);
+    // A fetch reply names the resource, not the tab.
+    assert!(note(TabMethod::Fetch, "https://accounts.google.com/").is_null());
+    assert!(note(TabMethod::Observe, "https://example.com/").is_null());
 }
 
 #[test]
@@ -184,9 +172,15 @@ fn a_challenge_goes_to_the_person_with_the_lan_warning_whatever_the_page_address
     assert_eq!(error["code"], "auth_wall");
     assert_eq!(error["needsHuman"], true);
     assert_eq!(error["nothingSent"], true);
-    assert_eq!(error["warning"], BOT_CHALLENGE_LAN_CASCADE_WARNING);
+    assert_eq!(error["effectStarted"], false);
+    let warning = error["warning"].as_str().unwrap();
     let next_step = error["nextStep"].as_str().unwrap();
-    assert!(next_step.contains("Never try to solve or get around it"));
+    assert!(
+        ["LAN", "IP", "cascade"]
+            .iter()
+            .all(|part| warning.contains(part))
+    );
+    assert!(next_step.contains("Never try to solve or get around it") && next_step.contains("IP"));
 
     let shown = json!({"vendor": "hcaptcha", "kind": "widget"});
     let mut observed = json!({"url": "https://example.com/", "challenge": shown});
@@ -196,10 +190,10 @@ fn a_challenge_goes_to_the_person_with_the_lan_warning_whatever_the_page_address
 
     // Other pages for the person carry no CAPTCHA warning.
     for page in [
-        "https://accounts.google.com/v3/signin/identifier",
-        "https://checkout.stripe.com/c/pay/cs_test",
+        "accounts.google.com/v3/signin",
+        "checkout.stripe.com/c/pay/x",
     ] {
-        let refused = refusal(TabMethod::Click, Some(page)).unwrap();
+        let refused = refusal(TabMethod::Click, Some(&format!("https://{page}"))).unwrap();
         assert!(refused["error"].get("warning").is_none(), "{page}");
     }
 }
@@ -269,45 +263,24 @@ fn saved_login_handoff_guard_requires_recent_fill_login_or_explicit_reason() {
 #[test]
 fn recent_fill_login_attempt_tracker_scopes_by_thread_origin_and_window() {
     let base_ms: i64 = 1_700_000_000_000;
-    let thread_a = "thr-saved-login-test-a";
-    let thread_b = "thr-saved-login-test-b";
-    let origin = "https://tracker-test.example.com";
-
-    record_fill_login_attempt_at(thread_a, "https://tracker-test.example.com/login", base_ms);
-
-    assert!(has_recent_fill_login_attempt_at(
-        thread_a,
-        origin,
-        base_ms + 1_000
-    ));
-    // Different thread or different origin must NOT inherit the attempt.
-    assert!(!has_recent_fill_login_attempt_at(
-        thread_b,
-        origin,
-        base_ms + 1_000
-    ));
-    assert!(!has_recent_fill_login_attempt_at(
-        thread_a,
-        "https://other.example.com",
-        base_ms + 1_000
-    ));
-    // Expired outside the window must return false.
-    assert!(!has_recent_fill_login_attempt_at(
-        thread_a,
-        origin,
-        base_ms + RECENT_FILL_LOGIN_WINDOW_MS + 1
-    ));
+    let (thread, site) = ("thr-saved-login-test-a", "https://tracker-test.example.com");
+    record_fill_login_attempt_at(thread, "https://tracker-test.example.com/login", base_ms);
+    let window = RECENT_FILL_LOGIN_WINDOW_MS;
+    for (thread, origin, after_ms, recent) in [
+        (thread, site, 1_000, true),
+        ("thr-saved-login-test-b", site, 1_000, false),
+        (thread, "https://other.example.com", 1_000, false),
+        (thread, site, window + 1, false),
+    ] {
+        let found = has_recent_fill_login_attempt_at(thread, origin, base_ms + after_ms);
+        assert_eq!(found, recent, "{thread} at {origin} after {after_ms}");
+    }
 }
 
 /// Typing can submit a form (Enter in the text, a field that submits itself), so the page is asked for again.
 #[test]
 fn typing_and_setting_a_value_may_navigate() {
-    for method in [
-        TabMethod::TypeText,
-        TabMethod::SetValue,
-        TabMethod::PressKey,
-    ] {
-        assert!(may_navigate(method), "{method:?}");
-    }
-    assert!(!may_navigate(TabMethod::Observe));
+    use TabMethod::*;
+    assert!([TypeText, SetValue, PressKey].into_iter().all(may_navigate));
+    assert!(!may_navigate(Observe));
 }

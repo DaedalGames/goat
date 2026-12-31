@@ -785,7 +785,9 @@ async fn a_challenge_is_named_and_nothing_that_could_act_on_the_page_is_sent() {
     let server = Server::start(Arc::new(|path: &str| {
         let wall = r##"<div id="px-captcha" style="height:100px"></div>"##;
         let shown = if path.starts_with("/wall") { wall } else { "" };
-        let page = format!(r##"<!doctype html>{shown}<button id="b" onclick="fetch('/pressed')">Go</button><input id="i">"##);
+        // The box stays as it is and brings up a challenge.
+        let ticked = r##"fetch('/ticked'); event.preventDefault(); w.id = 'px-captcha'"##;
+        let page = format!(r##"<!doctype html>{shown}<button id="b" onclick="fetch('/pressed')">Go</button><input id="c" type="checkbox" onclick="{ticked}"><div id="w" style="height:100px"></div>"##);
         ("text/html".to_owned(), Vec::new(), page)
     }))
     .await;
@@ -816,5 +818,22 @@ async fn a_challenge_is_named_and_nothing_that_could_act_on_the_page_is_sent() {
     let (_, seen) = ok_parts(sent(&tab, &look).await);
     assert!(seen.unwrap().get("challenge").is_none());
     ok_parts(sent(&tab, &press).await);
+    // A click that did not take is not tried again once it brought up a challenge.
+    let box_ = json!({"kind": "selector", "selector": "#c"});
+    let (_, tried) = ok_parts(
+        sent(
+            &tab,
+            &json!({"op": "click", "target": box_, "checked": true}),
+        )
+        .await,
+    );
+    assert_eq!(tried.unwrap()["checked"], false);
+    assert_eq!(refusal(sent(&tab, &press).await), "bot_challenge");
+    let ticks = server
+        .hits()
+        .iter()
+        .filter(|(path, _)| path == "/ticked")
+        .count();
+    assert_eq!(ticks, 1);
     port.shutdown().await;
 }
