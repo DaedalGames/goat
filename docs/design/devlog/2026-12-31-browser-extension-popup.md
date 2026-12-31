@@ -38,7 +38,8 @@ Second change, on `goat2` at `97138a6d6c`.
 - Two popups can ask for opposite things, so changes run one after the other. A saved state that cannot be read counts as a pause.
 - The pause is kept in `storage.local`. It outlives the service worker, an update of the extension and a restart of the browser.
   `storage.session` would end it with an update, without the person asking for that. Which tabs the pause took is kept in the session,
-  because tab IDs mean nothing in the next one. After an update or a browser restart "Resume GOAT" therefore hands back no single tab.
+  because tab IDs mean nothing after a restart. `KeptPauses` of #8102 keeps the tabs a person has over an update, and leaves out those only
+  the pause took. After an update "Resume GOAT" therefore frees every tab except the ones the person took themselves.
 - The state belongs to `HumanYieldManager`, which already fences what a person controls.
 - The extension's hello says `fileSchemeAccess`, and the bridge status passes it on per profile. Chrome reloads the extension when the
   person changes the switch, so the value of the hello stays true. An older extension or a browser without the switch sends nothing, and
@@ -51,6 +52,8 @@ Second change, on `goat2` at `97138a6d6c`.
 - State changes pushed to the popup in place of polling.
 
 ## Verification
+- Suite 8 of `test:e2e` fails at times with a refused screenshot. `goat2` at `ebfcb0ba2d` without this change did so in 5 of 16 runs on this
+  machine, this branch in 3 of 16. Another of those 16 hung in suite 8, with no cause found.
 - `pnpm --filter @goat2/chrome-extension typecheck`, `test`, `build`, `lint:bundle` and `test:e2e`.
 - `ChromeExtensionBridgeCard.test.tsx` and `SettingsNav.test.tsx`.
 - Popup captures in Chromium with the real extension and broker, in all states, Light and Dark.

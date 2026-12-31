@@ -289,7 +289,7 @@ describe("browserRuntime & auth: cross-browser detection and safe boot without C
         debugger: { attach: vi.fn(), sendCommand: vi.fn(), onEvent: { addListener: vi.fn() }, onDetach: { addListener: vi.fn() }, getTargets: () => new Promise((resolve) => { foundTargets = resolve; }) },
         runtime: { ...api.runtime, reload, onUpdateAvailable: { addListener: (heard: () => void) => updates.push(heard) } },
         storage: { session: area(session), local: area(local) },
-        tabs: { ...api.tabs, query: async () => [{ id: 8 }, { id: 9 }], onRemoved: { addListener: (heard: typeof close) => { close = heard; } } },
+        tabs: { ...api.tabs, query: async () => [{ id: 8 }, { id: 9 }, { id: 11 }], onRemoved: { addListener: (heard: typeof close) => { close = heard; } } },
         alarms: { ...api.alarms, onAlarm: { addListener: (heard: (alarm: { name: string }) => void) => alarms.push(heard) } },
       } as unknown as ChromeGlobalApi);
       const started = controller.start();
@@ -329,8 +329,9 @@ describe("browserRuntime & auth: cross-browser detection and safe boot without C
     await second.wake();
     expect(reload).toHaveBeenCalledOnce();
     await debuggerManager.handleDebuggerDetach({ tabId: 8 }, "canceled_by_user");
-    // Tab 10 closes while the extension restarts, tab 9 after it did.
-    for (const tabId of [9, 10]) await humanYield.triggerYield(tabId, "take_over_button", { alreadyDetached: true });
+    // Tab 10 closes while the extension restarts, tab 9 after it did. Tab 11 only a pause of the whole browser took.
+    for (const tabId of [9, 10, 11]) await humanYield.triggerYield(tabId, "take_over_button", { alreadyDetached: true });
+    humanYield.setAgentPause([11]);
     await new Promise(setImmediate);
     second.controller.nativePort.disconnect();
     for (const startsBrowser of [false, true]) {
