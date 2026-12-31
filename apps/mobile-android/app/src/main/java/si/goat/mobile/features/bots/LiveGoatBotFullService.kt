@@ -400,11 +400,10 @@ internal class LiveGoatBotFullService(
         val botSummary = LiveGoatBotFullSupport.matchWorkspaceBot(ws.bots, botId, route.effectiveEnvId)
         val isMember = profile?.entry?.isMain == false || (!botId.isNullOrBlank() && botId != "goat" && botSummary?.isMain != true)
         val tabs = RustWave2BotSessionAdapter.projectOpenTabs(profile)
-        val titles = ws.tabTitles(tabs, route.effectiveEnvId)
+        val titles = ws.tabTitles(tabs, route.effectiveEnvId, profile?.entry?.name)
         val openTabs = tabs.map { tab ->
-            val title = titles[tab.threadId]?.takeIf { it.isNotBlank() && it != profile?.entry?.name }
             val fallback = if (tabs.size == 1) profile?.entry?.name else null
-            tab.copy(title = title ?: fallback ?: tab.title)
+            tab.copy(title = titles[tab.threadId] ?: fallback ?: tab.title)
         }
         val activeTabId = openTabs.firstOrNull { it.threadId == rawTid }?.tabId ?: openTabs.firstOrNull()?.tabId?.takeIf { chatChoice.asked == null }
         val canReopenClosed = canRelay && profile?.chatTabs?.any { !it.closedAt.isNullOrBlank() } == true
@@ -765,7 +764,7 @@ internal class LiveGoatBotFullService(
             Triple(
                 LiveGoatBotFullSupport.activeWorkSignature(ws.threads, botId ?: "goat", rawActiveId, envId),
                 scopedKey?.let { chatFaceInput(ws.threads, it) },
-                ws.tabTitles(lastSnapshot?.chatTabs.orEmpty(), envId),
+                lastSnapshot?.let { ws.tabTitles(it.chatTabs, envId, it.botName) },
             )
         }.distinctUntilChanged().news()
         val base = mutableListOf(

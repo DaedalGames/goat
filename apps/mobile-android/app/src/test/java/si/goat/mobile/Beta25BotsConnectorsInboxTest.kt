@@ -935,8 +935,6 @@ class Beta25BotsConnectorsInboxTest {
         assertFalse(ui.has("Keep cache warm"))
     }
 
-    // ---- BO-16: chat names ----
-
     @Test
     fun bo16_aChatIsRenamedFromItsTab() = runTest {
         val live = attachLive()
@@ -945,6 +943,8 @@ class Beta25BotsConnectorsInboxTest {
         live.emitCards(chat("thr-main", "GOAT"), chat("thr-two", "GOAT"))
         val ui = renderChat(live)
         ui.await("the tabs") { ui.has("Chat 1") && ui.has("Chat 2") }
+        live.emitCards(chat("thr-main", "GOAT").put("titleSource", "person"))
+        ui.await("a chosen bot name") { !ui.has("Chat 1") && ui.has("Chat 2") }
         live.emitCards(chat("thr-two", "Release plan").put("titleSource", "auto"))
         ui.await("the idle tab gets its title") { ui.has("Release plan") && !ui.has("Chat 2") }
         ui.longClick("Release plan")

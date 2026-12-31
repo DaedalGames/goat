@@ -248,13 +248,7 @@ async fn failures_are_fixed_sentences_on_the_card_never_thread_errors() {
         .set_text_answer(Some(Err("codex: secret detail".into())), Duration::ZERO);
     t.host.command(regenerate_frame("f-1", &id)).await.unwrap();
     eventually("failed", || outcome(&t, &id).is_some()).await;
-    assert_eq!(
-        outcome(&t, &id),
-        Some((
-            TitleRegenerationOutcome::Failed,
-            Some(GENERATION_FAILED.into())
-        ))
-    );
+    assert_failed(&t, &id, GENERATION_FAILED);
 
     // An answer that does not match the schema.
     t.fake
@@ -268,13 +262,7 @@ async fn failures_are_fixed_sentences_on_the_card_never_thread_errors() {
                 .is_some_and(|r| r.request_id.as_str() != "")
     })
     .await;
-    assert_eq!(
-        outcome(&t, &id),
-        Some((
-            TitleRegenerationOutcome::Failed,
-            Some(GENERATION_FAILED.into())
-        ))
-    );
+    assert_failed(&t, &id, GENERATION_FAILED);
 
     // The deadline: the answer is held, so the job's deadline is the only way the call can end.
     let short = open(Duration::from_millis(300)).await;
@@ -330,13 +318,7 @@ async fn a_thread_without_messages_or_a_provider_without_text_generation_fails_p
     t.fake.set_text_answer(None, Duration::ZERO);
     t.host.command(regenerate_frame("u-1", &id)).await.unwrap();
     eventually("failed", || outcome(&t, &id).is_some()).await;
-    assert_eq!(
-        outcome(&t, &id),
-        Some((
-            TitleRegenerationOutcome::Failed,
-            Some(GENERATION_FAILED.into())
-        ))
-    );
+    assert_failed(&t, &id, GENERATION_FAILED);
 
     let missing = t
         .host
@@ -841,13 +823,7 @@ async fn the_first_title_is_tried_three_times_then_fails_quietly() {
         start.elapsed() >= Duration::from_secs(6),
         "2 s and 4 s apart"
     );
-    assert_eq!(
-        outcome(&t, &id),
-        Some((
-            TitleRegenerationOutcome::Failed,
-            Some(GENERATION_FAILED.into())
-        ))
-    );
+    assert_failed(&t, &id, GENERATION_FAILED);
     assert_eq!(card(&t, &id).title, "plan the release");
 }
 
@@ -866,13 +842,7 @@ async fn a_refused_first_title_is_tried_once() {
     let id = start_untitled(&t, "refused", "plan the release").await;
     eventually("done", || outcome(&t, &id).is_some()).await;
     assert_eq!(text_calls(&t).len(), 1, "a refusal is not retried");
-    assert_eq!(
-        outcome(&t, &id),
-        Some((
-            TitleRegenerationOutcome::Failed,
-            Some(GENERATION_FAILED.into())
-        ))
-    );
+    assert_failed(&t, &id, GENERATION_FAILED);
     assert_eq!(card(&t, &id).title, "plan the release");
 }
 
@@ -965,6 +935,7 @@ async fn a_greeting_s_title_gives_way_once_to_the_first_message_with_a_task() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bot_chats_title_the_first_task_but_keep_a_person_s_name() {
+    use goat2_host::core::actor::{Msg, NewInput};
     let t = open(Duration::from_secs(30)).await;
     let bot = t.host.roster_main().unwrap();
     let tab = |key: &str, title: Option<&str>| {
@@ -1000,6 +971,24 @@ async fn bot_chats_title_the_first_task_but_keep_a_person_s_name() {
     send(&t, &renamed, "request", "plan the release").await;
     assert!(card(&t, &renamed).title_regeneration.is_none());
     assert_eq!(card(&t, &renamed).title, "New thread");
+
+    let routine = tab("bound", None).await.unwrap().thread_id.unwrap();
+    let wake = NewInput::system("Check the queue".into(), "routine".into());
+    goat2_host::core::commands::ask(&t.host, &routine, |tx| Msg::Input(wake, tx))
+        .await
+        .unwrap();
+    eventually("routine finished", || {
+        card(&t, &routine).latest_run_completed_at.is_some()
+    })
+    .await;
+    assert_eq!(card(&t, &routine).title, bot.name);
+    assert!(card(&t, &routine).title_regeneration.is_none() && outcome(&t, &routine).is_none());
+    send(&t, &routine, "direct", "plan the release").await;
+    assert!(card(&t, &routine).title_regeneration.is_some() || outcome(&t, &routine).is_some());
+    eventually("first direct title", || {
+        card(&t, &routine).title == "Release Plan"
+    })
+    .await;
 
     let main = bot.session_thread_id;
     send(&t, &main, "hello", "  hi  ").await;

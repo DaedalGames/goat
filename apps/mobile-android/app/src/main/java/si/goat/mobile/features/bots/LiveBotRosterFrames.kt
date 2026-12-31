@@ -26,12 +26,14 @@ internal data class LiveBotChatTabRecord(
 
 internal typealias LiveBotChatTab = LiveBotChatTabRecord
 
-internal fun WorkspaceSnapshot.tabTitles(tabs: List<GoatBotChatTab>, environmentId: String?): Map<String, String> {
+internal fun WorkspaceSnapshot.tabTitles(tabs: List<GoatBotChatTab>, environmentId: String?, botName: String?): Map<String, String> {
     val ids = tabs.associateBy { HostScopedThreadId.format(environmentId, it.threadId) }
     return buildMap {
         for (thread in threads) {
             val tab = ids[thread.id] ?: continue
-            put(tab.threadId, thread.title.trim())
+            val title = thread.title.trim()
+            if (title.isBlank() || (thread.titleSource == null && (title == botName || title == "Untitled thread"))) continue
+            put(tab.threadId, title)
         }
     }
 }

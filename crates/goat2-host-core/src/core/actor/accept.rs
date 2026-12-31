@@ -536,16 +536,19 @@ impl Actor {
                     "merge input requires a checked target boundary",
                 );
             }
-            // Bot channel threads also receive human input but keep their channel names.
-            let title_candidate = accepted.from.is_human()
+            let fresh = crate::thread_actions::title::never_used(&card);
+            let first_message = accepted.from.is_human()
                 && !automatic
                 && !accepted.client_request_id.starts_with(CONTINUATION_PREFIX)
-                && (crate::thread_actions::title::never_used(&card)
-                    || crate::thread_actions::title::trivial_seed(&card))
-                && (card.kind != ThreadKind::Bot
-                    || (person
-                        && accepted.from == InputSource::User
-                        && crate::bot::registry::is_bot_thread(&self.host, &self.id)));
+                && (fresh || crate::thread_actions::title::trivial_seed(&card));
+            let title_candidate = if self.bot_conversation {
+                // Channel threads keep their names. A routine can precede the first message.
+                ((first_message && person && accepted.from == InputSource::User)
+                    || (fresh && accepted.from == InputSource::System))
+                    && crate::bot::registry::is_bot_thread(&self.host, &self.id)
+            } else {
+                first_message
+            };
             // An agent run's send to its own thread (MCP thread.send_attachments): this actor ends
             // that run, so checking it here, before the write, is exact.
             if input

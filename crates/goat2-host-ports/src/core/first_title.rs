@@ -1,7 +1,7 @@
 //! The title of a chat that gets its first message.
 
 use goat2_contracts::{
-    RequestId, ThreadCard, ThreadChanged, ThreadKind, TitleRegeneration, TitleSource,
+    InputSource, RequestId, ThreadCard, ThreadChanged, ThreadKind, TitleRegeneration, TitleSource,
 };
 use goat2_host_kit::title_prompt::title_set_before_first_message;
 
@@ -15,8 +15,8 @@ pub fn never_used(card: &ThreadCard) -> bool {
         && card.engine_ref.is_none()
 }
 
-/// Part 4 P4-D: the automatic title the trivial guard took from a greeting ("hi"); the thread's
-/// first message with a task replaces it with the model's title, once.
+/// A greeting or a bot's default name left in place by a routine. The first
+/// substantive message replaces it once.
 pub fn trivial_seed(card: &ThreadCard) -> bool {
     card.title_source == Some(TitleSource::Auto) && card.last_title_regeneration.is_none()
 }
@@ -29,15 +29,26 @@ pub fn initial_title_request(
     request_id: &RequestId,
     now: &str,
 ) -> Option<ThreadChanged> {
+    if card.title_regeneration.is_some() {
+        return None;
+    }
+    let bot = card.kind == ThreadKind::Bot;
+    if bot && accepted.from == InputSource::System {
+        // Mark the default as automatic in the same append, without titling a routine's text.
+        return (never_used(card) && card.title_source.is_none()).then(|| ThreadChanged {
+            title_source: Some(Some(TitleSource::Auto)),
+            ..Default::default()
+        });
+    }
     let first_message = goat2_host_kit::media_turn::input_summary(accepted);
-    if card.title_regeneration.is_some() || first_message.trim().is_empty() {
+    if first_message.trim().is_empty() {
         return None;
     }
     let trivial = accepted.attachments.is_empty()
         && goat2_host_kit::title_prompt::trivial_first_message(&first_message);
     let by_person = card.title_source == Some(TitleSource::Person);
     // A bot name is a seed. Even an identical explicit tab name has a source.
-    let seed = if card.kind == ThreadKind::Bot {
+    let seed = if bot {
         card.title_source.is_none()
     } else {
         (!by_person
