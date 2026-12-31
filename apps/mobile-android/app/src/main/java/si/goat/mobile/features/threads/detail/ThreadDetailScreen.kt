@@ -1,5 +1,6 @@
 package si.goat.mobile.features.threads.detail
 
+import si.goat.mobile.designsystem.components.hideKeyboardOnTap
 import si.goat.mobile.designsystem.components.ownsKeyboard
 import kotlinx.coroutines.flow.drop
 import androidx.compose.runtime.snapshotFlow
@@ -313,19 +314,21 @@ fun ThreadDetailScreen(
             .imePadding(),
     ) {
         CompositionLocalProvider(LocalThreadOperations provides operations, LocalLiveViewThread provides liveViewThread) {
-            ThreadHeaderSlot(
-                ref = ref,
-                threadKey = threadKey,
-                coreClient = coreClient,
-                viewModel = viewModel,
-                feedController = feedController,
-                controlCoordinator = controlCoordinator,
-                wave11f = wave11f,
-                onNavigateBack = onNavigateBack,
-                onOpenThread = resolvedOnOpenThread,
-                destinations = destinations,
-                onOpenComputerUseHistory = onOpenComputerUseHistory,
-            )
+            Box(Modifier.hideKeyboardOnTap()) {
+                ThreadHeaderSlot(
+                    ref = ref,
+                    threadKey = threadKey,
+                    coreClient = coreClient,
+                    viewModel = viewModel,
+                    feedController = feedController,
+                    controlCoordinator = controlCoordinator,
+                    wave11f = wave11f,
+                    onNavigateBack = onNavigateBack,
+                    onOpenThread = resolvedOnOpenThread,
+                    destinations = destinations,
+                    onOpenComputerUseHistory = onOpenComputerUseHistory,
+                )
+            }
         }
 
         val findReportProvider = remember(viewModel) { { viewModel.uiState.value.let { aiReportProvider(it.availableModels, it.composerSelection) } } }
@@ -344,7 +347,7 @@ fun ThreadDetailScreen(
                 anchor = session.feedAnchor,
                 feedActions = feedActions,
                 uiScope = uiScope,
-                modifier = Modifier.weight(1f).fillMaxWidth(),
+                modifier = Modifier.weight(1f).fillMaxWidth().hideKeyboardOnTap(),
             )
         }
         CompositionLocalProvider(LocalCrossThreadBotSource provides rememberCrossThreadBotSource(feedActions)) {

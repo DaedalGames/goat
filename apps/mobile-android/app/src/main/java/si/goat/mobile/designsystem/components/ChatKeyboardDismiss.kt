@@ -59,6 +59,13 @@ internal suspend fun PointerInputScope.watchChatTouches(onTap: () -> Unit, onDra
     }
 }
 
+/** The header and the empty space of a chat: a tap that nothing took hides the keyboard, and the message box keeps its focus. */
+@Composable
+fun Modifier.hideKeyboardOnTap(): Modifier {
+    val keyboard by rememberUpdatedState(LocalSoftwareKeyboardController.current)
+    return pointerInput(Unit) { watchChatTouches(onTap = { keyboard?.hide() }, onDrag = {}) }
+}
+
 /** When the last finger landed in a part of the screen that [ownsKeyboard]. */
 private var ownedTouchAt = -1L
 
