@@ -14,7 +14,7 @@ pub mod source;
 mod tools;
 pub mod webhooks;
 
-pub use tools::caller_of;
+pub use tools::{ONE_MORE_MESSAGE, caller_of};
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

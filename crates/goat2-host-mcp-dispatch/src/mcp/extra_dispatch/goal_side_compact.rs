@@ -1,13 +1,10 @@
 //! MCP handlers for `goal.pause`, `goal.resume`, `thread.side_chat.create`,
 //! and `thread.pre_compact_fork`.
 
-use goat2_contracts::limits::BLOB_THRESHOLD_BYTES;
-use goat2_contracts::{Actor, CreationSource, GoalControlAction, InputMode};
+use goat2_contracts::GoalControlAction;
 
 use super::*;
 use crate::api::Command;
-use crate::core::actor::{Msg, NewInput};
-use crate::core::commands;
 use crate::core::queue_ops::command_surface;
 
 pub(super) fn check_caller_ceiling(
@@ -128,16 +125,6 @@ pub(super) async fn handle_thread_side_chat_create(
         Ok(v) => v,
         Err(err) => return invalid_params(err.to_string()),
     };
-    let prompt = args.prompt.filter(|prompt| !prompt.trim().is_empty());
-    if (prompt.as_ref()).is_some_and(|prompt| prompt.len() > BLOB_THRESHOLD_BYTES) {
-        let message = "prompt is larger than 64 KB";
-        return SurfaceResult::err(
-            ErrorCode::InvalidRequest,
-            "payload_too_large",
-            message,
-            false,
-        );
-    }
     let card = match resolve_thread_target(host, caller, args.thread_id.as_ref()) {
         Ok(card) => card,
         Err(err) => return (*err).into(),
@@ -163,42 +150,22 @@ pub(super) async fn handle_thread_side_chat_create(
         client_request_id: key.clone(),
         thread_id: card.id,
         title: args.title,
-        prompt: None,
+        prompt: args.prompt,
         model_selection: None,
         context_records: None,
     };
-    let mut created = match WsHost::command(host, create).await {
-        Ok(created) => created,
-        refused => return command_surface(refused),
-    };
-    let (Some(text), Some(side_chat)) = (prompt, &mut created.side_chat) else {
-        return command_surface(Ok(created));
-    };
-    // The command would log it as the person's words. This way it says which run sent it.
-    let input = NewInput {
-        created_by: Some(Actor::Agent),
-        sender_thread_id: Some(caller.thread_id.clone()),
-        creation_source: Some(CreationSource::Mcp),
-        mode: Some(InputMode::Followup),
-        ..NewInput::system(text, format!("{key}:initial"))
-    };
-    host.screen_state().record_pending_dispatched_input(
-        &side_chat.thread_id,
-        &input.client_request_id,
-        &caller.thread_id,
-        &caller.run_id,
-        host.store().last_seq(&caller.thread_id),
-    );
-    let sent = commands::ask(host, &side_chat.thread_id, |tx| Msg::Input(input, tx)).await;
-    command_surface(match sent {
-        Ok(sent) => {
-            side_chat.input_id = Some(sent.input_id.clone());
-            created.input_id = Some(sent.input_id);
-            created.run_id = sent.run_id;
-            Ok(created)
-        }
-        Err(refused) => Err(api::command_error(refused.code, refused.message)),
-    })
+    let created = WsHost::command(host, create).await;
+    // The log keeps the prompt as the person's own words. For what only the owner may do it counts when the run that
+    // wrote it is the owner's.
+    if let Ok(created) = &created
+        && let Some(side_chat) = &created.side_chat
+        && crate::cua::desk::is_inside_run(host, &caller.thread_id, &caller.run_id).await
+    {
+        let words = format!("{key}:initial");
+        let screen = host.screen_state();
+        screen.note_owner_words(&side_chat.thread_id, words, true);
+    }
+    command_surface(created)
 }
 
 pub(super) async fn handle_thread_pre_compact_fork(
