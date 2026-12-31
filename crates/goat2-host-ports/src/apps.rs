@@ -208,7 +208,3 @@ impl AppsHub {
         Ok(json!(self.blocking(open).await?))
     }
 }
-
-#[cfg(test)]
-#[path = "apps_tests.rs"]
-mod tests;

@@ -5,8 +5,8 @@ use goat2_host_assets::app_bundle::archive::{names_and_text, repository_zip};
 use goat2_host_store::apps::storage_id;
 use goat2_host_store::artifacts::{ArtifactStore, ArtifactStoreConfig};
 
-use super::sidecar::{Sidecar, SidecarError, SidecarSpec, Unpack};
-use super::*;
+use super::super::sidecar::{Sidecar, SidecarError, SidecarSpec, Unpack};
+use super::super::*;
 
 const SHA_1: &str = "1111111111111111111111111111111111111111";
 const SHA_2: &str = "2222222222222222222222222222222222222222";

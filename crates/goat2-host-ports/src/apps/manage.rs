@@ -294,3 +294,7 @@ fn check_page(manifest: &GoatAppManifest, files: &Bundle) -> Result<(), AppStore
     };
     app_bundle::check_page(entry, files).map_err(|e| AppStoreError::Invalid(e.0))
 }
+
+#[cfg(test)]
+#[path = "manage_tests.rs"]
+mod tests;

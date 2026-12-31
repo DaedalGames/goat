@@ -114,7 +114,6 @@ fn an_app_frame_keeps_its_own_storage_until_the_app_changes() {
     );
     let copies = f.call(&two, "keys", json!({"prefix": "conflict/doc/"}));
     assert_eq!(copies.unwrap().as_array().unwrap().len(), 1);
-    // No artifact of this host holds any of it.
     assert_eq!(
         f.svc.store.kv().keys(&one.render.artifact_id).unwrap(),
         [""; 0]
@@ -151,7 +150,6 @@ async fn the_feed_names_who_changed_a_key() {
     let news = f.events(&one, news["seq"].as_u64()).await.unwrap();
     assert_eq!(news["events"][0]["op"], "delete");
     assert_eq!(news["events"][0]["source"], "self");
-    // A position of another run of the host.
     assert_eq!(f.events(&one, Some(99)).await.unwrap()["reset"], true);
 }
 
