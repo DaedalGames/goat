@@ -89,6 +89,7 @@ const SKIP_KEYS: Readonly<Record<VaultSkipReason, WebTranslationKey>> = {
   account_choice: "secret.skip.accountChoice",
   vault_locked: "secret.skip.vaultLocked",
   other_machine: "secret.skip.otherMachine",
+  sandbox_bypass: "secret.skip.sandboxBypass",
   no_secret: "secret.skip.noSecret",
   field_kind: "secret.skip.fieldKind",
   agent_script: "secret.skip.agentScript",
@@ -119,6 +120,10 @@ function suggestVaultName(label: string): string {
     .join("")
     .slice(0, 64);
   return isValidPendingKeyName(name) ? name : "SECRET";
+}
+
+function emptyInputs(form: HTMLFormElement | null): void {
+  for (const input of form?.querySelectorAll("input") ?? []) input.value = "";
 }
 
 /** Without a parent that answers, the card talks to the host itself (the timeline). */
@@ -239,9 +244,7 @@ function SecretRequestCardContent({
   // ratchet-allow react-effect-hooks -- Clears sensitive DOM input values on unmount so credentials never linger in detached nodes.
   useEffect(() => {
     const form = formRef.current;
-    return () => {
-      for (const input of form?.querySelectorAll("input") ?? []) input.value = "";
-    };
+    return () => emptyInputs(form);
   }, []);
 
   // From the page's own connection. The name in the host's reply is never shown: a host could give another machine's.
@@ -287,6 +290,11 @@ function SecretRequestCardContent({
   const vaultSkip = items?.vaultSkip ?? null;
   const choices = items?.vaultChoices ?? [];
   const savedCard = kind === "card" ? choices.find((choice) => choice.id === savedCardId) : undefined;
+  // The host no longer offers the picked card. Its security code must not go out with another one.
+  if (savedCardId !== null && !savedCard) {
+    setSavedCardId(null);
+    setCardValues(EMPTY_CARD);
+  }
   const origin = actions.originConflict ? null : canonicalSecretOrigin(item.siteOrigin);
   const canInteract = !disabled && !submitting && Boolean(onSubmit || onDecline || client);
   const canEnter = canInteract && !actions.inputLocked;
@@ -297,7 +305,8 @@ function SecretRequestCardContent({
     hostFacts !== undefined &&
     canSaveSecretToVault(kind) &&
     actions.canSave &&
-    !isReference;
+    !isReference &&
+    vaultSkip !== "sandbox_bypass";
   const saves = offersSave && saveOn;
   const suggested = suggestedVaultChoice({
     origin: item.siteOrigin,
@@ -343,9 +352,11 @@ function SecretRequestCardContent({
 
   const useChoice = (choice: SecretVaultChoice) => {
     if (kind !== "card") return void send(vaultChoiceAnswer(choice), choice.name);
-    // A card still needs its security code. What was typed belongs to another card.
+    // A card still needs its security code. What was typed belongs to another card, also in the fields that go away now.
+    emptyInputs(formRef.current);
     setCardValues(EMPTY_CARD);
     setSavedCardId(choice.id === savedCard?.id ? null : choice.id);
+    if (choice.id !== savedCard?.id) formRef.current?.querySelector<HTMLInputElement>('[autocomplete="cc-csc"]')?.focus();
   };
 
   const handleFormSubmit = (event: FormEvent<HTMLFormElement>) => {
