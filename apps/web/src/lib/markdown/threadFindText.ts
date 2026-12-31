@@ -91,15 +91,14 @@ function assistantTextProcessor(lineBreaks = false, renderInsights = false) {
     .use(remarkRehype, { allowDangerousHtml: true })
     .use(CHAT_MARKDOWN_REHYPE_PLUGINS);
 }
-const assistantProcessor = assistantTextProcessor();
-const assistantBreaksProcessor = assistantTextProcessor(true);
-const insightProcessor = assistantTextProcessor(false, true);
-const insightBreaksProcessor = assistantTextProcessor(true, true);
-const userProcessor = unified()
-  .use(remarkParse)
-  .use(CHAT_MARKDOWN_REMARK_PLUGINS_WITH_BREAKS)
-  .use(CHAT_USER_MARKDOWN_REMARK_PLUGINS)
-  .use(remarkRehype, { allowDangerousHtml: true });
+const literalMarkdown = unified().use(remarkParse).use(CHAT_MARKDOWN_REMARK_PLUGINS_WITH_BREAKS);
+const processors = {
+  plan: assistantTextProcessor(),
+  assistant: assistantTextProcessor(false, true),
+  assistantBreaks: assistantTextProcessor(true, true),
+  report: literalMarkdown().use(remarkRehype, { allowDangerousHtml: true }),
+  user: literalMarkdown().use(CHAT_USER_MARKDOWN_REMARK_PLUGINS).use(remarkRehype, { allowDangerousHtml: true }),
+};
 
 interface TextTree {
   readonly type: string;
@@ -115,22 +114,12 @@ interface TextTree {
 
 function markdownThreadFindText(
   markdown: string,
-  userMessage = false,
+  kind: keyof typeof processors,
   cwd?: string,
   skills: readonly InlineSkill[] = [],
-  lineBreaks = false,
-  renderInsights = false,
 ): string[] {
-  const processor = userMessage
-    ? userProcessor
-    : lineBreaks
-      ? assistantBreaksProcessor
-      : assistantProcessor;
-  const renderer = renderInsights
-    ? lineBreaks
-      ? insightBreaksProcessor
-      : insightProcessor
-    : processor;
+  const renderer = processors[kind];
+  const literalHtml = kind === "user" || kind === "report";
   const tree = renderer.runSync(renderer.parse(markdown), markdown);
   const paths = [
     ...extractMarkdownLinkHrefs(renderCodexInlineDirectivesAsMarkdown(markdown)).map(
@@ -150,7 +139,7 @@ function markdownThreadFindText(
   };
   const visit = (node: TextTree, inPre = false, inlineSkills = false) => {
     const href = node.properties?.href ?? node.properties?.src;
-    if (userMessage && typeof href === "string" && parseComposerContextHref(href)) {
+    if (kind === "user" && typeof href === "string" && parseComposerContextHref(href)) {
       flush();
       return;
     }
@@ -197,7 +186,7 @@ function markdownThreadFindText(
     }
     const block = THREAD_FIND_BLOCK_TAGS.has(node.tagName ?? "");
     if (block) flush();
-    if (node.type === "text" || (userMessage && node.type === "raw")) {
+    if (node.type === "text" || (literalHtml && node.type === "raw")) {
       let value = node.value ?? "";
       if (inlineSkills) {
         let cursor = 0;
@@ -232,7 +221,7 @@ function markdownThreadFindText(
 export function searchablePlanSegments(markdown: string, cwd?: string): readonly string[] {
   return [
     proposedPlanTitle(markdown) ?? "Proposed plan",
-    ...markdownThreadFindText(stripDisplayedPlanMarkdown(markdown), false, cwd, []),
+    ...markdownThreadFindText(stripDisplayedPlanMarkdown(markdown), "plan", cwd),
   ];
 }
 
@@ -250,20 +239,18 @@ export function searchableMessageSegments(
       const frame = attribution === "agent" || attribution === "goat2" ? parseRemoteReports(text) : null;
       if (frame) {
         return [...frame.reports.map((report) => report.body), frame.outside].flatMap((body) =>
-          markdownThreadFindText(body, false, undefined, [], true),
+          markdownThreadFindText(body, "report"),
         );
       }
     }
     const text = message.context ? message.text : upgradeLegacyContextMessage(message.text).text;
-    return markdownThreadFindText(text, true, cwd, skills);
+    return markdownThreadFindText(text, "user", cwd, skills);
   }
   if (message.role !== "assistant") return null;
   return markdownThreadFindText(
     message.text || (message.streaming ? "" : "(empty response)"),
-    false,
+    shouldPreserveAssistantLineBreaks(message.text) ? "assistantBreaks" : "assistant",
     cwd,
     skills,
-    shouldPreserveAssistantLineBreaks(message.text),
-    true,
   );
 }

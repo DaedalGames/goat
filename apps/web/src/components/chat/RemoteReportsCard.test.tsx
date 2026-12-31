@@ -98,7 +98,7 @@ describe("RemoteReportsCards", () => {
   it("opens the full body on demand and opens the source thread on its machine", () => {
     const id = "thr_1f277bfd6711ee970a91b46f00fc8dbf";
     const { container, navigated } = renderCards([
-      card(id, "Wrong local thread", null),
+      card(id, "Wrong local thread", undefined),
       card(id, "Wrong remote thread", { name: "Studio", nodeId: "studio" }),
       card(id, "Host core wave F", CC05),
     ]);
