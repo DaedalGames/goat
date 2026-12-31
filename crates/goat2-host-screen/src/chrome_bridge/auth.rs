@@ -865,7 +865,11 @@ fn write_secret_file_atomic(dir: &Path, target: &Path, contents: &str) -> Result
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)).inspect_err(
+            |_| {
+                let _ = std::fs::remove_file(&tmp);
+            },
+        )?;
     }
 
     std::fs::rename(&tmp, target).inspect_err(|_| {

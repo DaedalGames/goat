@@ -44,7 +44,10 @@ Baseline `c848569e7c` (2026-12-31).
   proves ownership while a program is still running, so a later uninstall can finish.
 - An extension open checks the tab limit first. Before, the extension opened the tab and the host then
   refused it, so automatic routing opened the same page again elsewhere. A failure after the request
-  was sent now answers "unknown" and is never tried in another engine.
+  was sent, a timeout included, now answers "unknown" and is never tried in another engine.
+- When the browser refuses to create the tab, for example with every window closed, the extension says
+  that nothing was opened and automatic routing goes on to the next engine.
+- Consent is checked again after the readiness check, right before the open is sent.
 - Starting the person's own Chrome is not part of this work (coordinator).
 
 ## Active Branches/SHAs
@@ -73,6 +76,11 @@ Second pull request (2026-12-31):
 - Without the tab limit check the new routing test fails: a ninth tab is opened.
 - Two independent reviews of `03db824efe`: GO-WITH-FIXES. The one P1 (the tab limit) and all P2
   findings are fixed.
+- A review of `3cfdbe18be`: no P0 or P1. Its findings on timeouts, refused tabs, late consent and a
+  leftover temporary token file are fixed.
+- Extension: typecheck, 151 tests and `lint:bundle` passed. The new test fails without the change.
+- `goat2-host-ws` chrome_bridge: 4 passed.
+- NOT RUN: a real browser with every window closed.
 - NOT RUN: replacing a wrapper that is running on a real Windows machine.
 
 ## Open Gaps

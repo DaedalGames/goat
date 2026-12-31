@@ -259,7 +259,7 @@ impl ChromeExtensionEngine {
             .await
         {
             Ok(summary) => summary,
-            Err(LifecycleError::Protocol(_)) => return maybe_opened(),
+            Err(LifecycleError::Protocol(_) | LifecycleError::Timeout) => return maybe_opened(),
             Err(err) => return map_lifecycle_error(err, true),
         };
         let post_policy = self

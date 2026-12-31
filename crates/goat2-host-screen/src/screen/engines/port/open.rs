@@ -134,7 +134,7 @@ impl RoutingTabPort {
             let (mut serving, mut sending) = (engine, request.clone());
             let mut profile = None;
             let mut unpinned_chrome = false;
-            let consent = consent_now(engine);
+            let mut consent = consent_now(engine);
             if personal(engine) {
                 if consent.is_none() {
                     if self.selection == EngineSelection::Explicit(BrowserEngine::Chrome) {
@@ -187,6 +187,12 @@ impl RoutingTabPort {
             if unpinned_chrome {
                 // A browser that connected during the check was not chosen, so nothing opens in it.
                 attempts.push(skip(engine, "extension not connected".to_owned()));
+                continue;
+            }
+            // The readiness check may have taken seconds, and consent can end meanwhile.
+            consent = consent_now(engine);
+            if personal(engine) && consent.is_none() {
+                attempts.push(skip(engine, "chrome_access_refused".to_owned()));
                 continue;
             }
             let sent = external.send(thread_key, sending, deadline).await;

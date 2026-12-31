@@ -60,7 +60,9 @@ fn serve_extension(
             match answered {
                 Ok(result) => frame["result"] = result,
                 Err(code) => {
-                    frame["error"] = json!({"code": code, "message": code, "nothingSent": true})
+                    let nothing_sent = !matches!(code, "timeout" | "tab_id_missing");
+                    frame["error"] =
+                        json!({"code": code, "message": code, "nothingSent": nothing_sent})
                 }
             }
             send_json(&mut stream, &frame).await;
@@ -301,7 +303,7 @@ async fn aside_calls_and_minted_tab_ids_stay_on_their_own_profile() {
     }
 
     // Automatic routing prefers the connected Aside, keeps its tab on the consented Chrome route, and says Aside.
-    let (auto, _) = chrome_router_for(&broker, EngineSelection::Auto);
+    let (auto, auto_builtin) = chrome_router_for(&broker, EngineSelection::Auto);
     let opened = Arc::new(std::sync::atomic::AtomicI64::new(8));
     let numbered = opened.clone();
     let _aside = serve_extension(aside, move |op, _| {
@@ -339,9 +341,17 @@ async fn aside_calls_and_minted_tab_ids_stay_on_their_own_profile() {
         "{}",
         choice.reason
     );
-    // At the tab limit nothing more is opened there, and the connected Chrome is next.
-    let _chrome = serve_extension(chrome, |_, _| {
-        Ok(extension_tab(1, "https://example.com/", true))
+    // At the tab limit nothing more is opened there, and the connected Chrome is next. An error that may have
+    // left a page open ends the search, and one that surely opened nothing passes it on to the built-in browser.
+    let mut answered = 0;
+    let _chrome = serve_extension(chrome, move |op, _| {
+        answered += i32::from(op == "open_tab");
+        match answered {
+            0 | 1 => Ok(extension_tab(1, "https://example.com/", true)),
+            2 => Err("tab_id_missing"),
+            3 => Err("timeout"),
+            _ => Err("open_tab_failed"),
+        }
     });
     let mut last = None;
     for _ in 0..8 {
@@ -351,6 +361,18 @@ async fn aside_calls_and_minted_tab_ids_stay_on_their_own_profile() {
     assert_eq!(opened.load(Ordering::SeqCst), 16, "a ninth tab was opened");
     let in_chrome = format_tab_id(&chrome_key, 1);
     assert!(format!("{last:?}").contains(&in_chrome), "{last:?}");
+    for _ in 0..2 {
+        let open = ScreenTabRequest::Open { url: url.clone() };
+        let sent = auto.send(&thread, open, deadline).await;
+        assert!(
+            matches!(sent, TabSend::Answered(ScreenTabOutcome::Unknown { .. })),
+            "{sent:?}"
+        );
+    }
+    assert_eq!(auto_builtin.call_count(), 0);
+    let unopened = ScreenTabRequest::Open { url: url.clone() };
+    auto.send(&thread, unopened, deadline).await;
+    assert_eq!(auto_builtin.call_count(), 1);
     auto.set_chrome_authorizer(Arc::new(NoConsent));
     for request in [
         ScreenTabRequest::Status { tab_ref },

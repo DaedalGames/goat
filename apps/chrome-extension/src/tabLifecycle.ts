@@ -175,7 +175,11 @@ export class TabLifecycleManager {
       });
     }
 
-    const created = await this.api.createTab({ url, active: false });
+    // Rejects when no tab came to be, for example while the browser has no window.
+    const created = await this.api.createTab({ url, active: false }).catch((err: unknown) => {
+      const message = err instanceof Error ? err.message : String(err);
+      throw new BridgeOperationError({ code: "open_tab_failed", message, nothingSent: true });
+    });
     const tabId = created.id;
     if (tabId === undefined) {
       throw new BridgeOperationError({
