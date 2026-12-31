@@ -93,8 +93,8 @@ function NetworkSettings({ app, submit }: Settings) {
   </>;
 }
 
-function Binding({ label, slot, hook, current, options, bind }: {
-  label: string; slot?: string; hook?: string; current: string;
+function Binding({ label, slot, target, hook, current, options, bind }: {
+  label: string; slot?: string; target?: string; hook?: string; current: string;
   options: readonly { value: string; label: string }[]; bind: (value: string) => void;
 }) {
   const t = useWebT();
@@ -102,6 +102,7 @@ function Binding({ label, slot, hook, current, options, bind }: {
   const missing = selected !== "" && !options.some((option) => option.value === selected);
   return <div className="goat-app-field">
     <span className="goat-app-label">{label} · {current ? t("goatApps.bridge.bound") : t("goatApps.bridge.unbound")}</span>
+    {slot && target && <span className="goat-app-meta-quiet goat-app-mono">{slot} · {target}</span>}
     <div className="goat-app-sha-row">
       <select className="goat-app-input" aria-label={label} data-secret-slot={slot} data-webhook-target={hook}
         value={selected} onChange={(e) => setSelected(e.currentTarget.value)}>
@@ -137,9 +138,9 @@ function VaultSettings({ app, submit }: Settings) {
     </div>
     {refs === "unavailable" ? <span role="alert">{t("goatApps.bridge.unavailable")}</span> : null}
     {refs?.length === 0 ? <span role="status">{t("goatApps.bridge.empty")}</span> : null}
-    {app.manifest.secrets?.map(({ slot, label }) => {
+    {app.manifest.secrets?.map(({ slot, label, target }) => {
       const current = secretRef(app, slot);
-      return <Binding key={JSON.stringify([slot, current])} label={label || slot} slot={slot} current={current} options={options}
+      return <Binding key={JSON.stringify([slot, current])} label={label || slot} slot={slot} target={target} current={current} options={options}
         bind={(value) => submit({ method: "bind_secret", slot, vaultKeyRef: value || null })} />;
     })}
   </>;

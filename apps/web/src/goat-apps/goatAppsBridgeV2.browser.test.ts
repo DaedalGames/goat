@@ -466,7 +466,11 @@ it("imports the headless template, configures exact origins, binds only a Vault 
   const manifest = { ...OFFICIAL_APPS_CATALOG[0].manifest, id: appId, name: "Fedi", ui: undefined,
     runtime: { remoteMcp: { url: "https://relay.test/mcp", auth: "oauth2" } },
     network: { allowlist: ["https://relay.test"] },
-    secrets: [{ slot: "signature", label: "Signature", target: "webhook_hmac", value: sentinel }],
+    secrets: [
+      { slot: "signature", label: "Signature", target: "webhook_hmac", value: sentinel },
+      { slot: "auth", label: "Access", target: "remote_mcp_bearer" },
+      { slot: "process", label: "Sidecar", target: "sidecar_env" },
+    ],
     webhooks: [{ id: "inbox", secretSlot: "signature" }] } as const;
   let app: InstalledGoatApp = { manifest, bundleId: "v2", permissions: { ...manifest.permissions, network: true },
     installedAtMs: 0, updatedAtMs: 0, source: { kind: "local_dir" } };
@@ -524,6 +528,13 @@ it("imports the headless template, configures exact origins, binds only a Vault 
     await userEvent.fill(await find("[data-bridge-origins]"), "https://relay.test\nhttps://other.test");
     await click("[data-bridge-save]");
     expect(body.get("set_bridge")).toEqual({ appId, network: { allowlist: ["https://relay.test", "https://other.test"] }, remoteMcp: manifest.runtime.remoteMcp });
+    for (const { slot, target } of manifest.secrets) {
+      expect(host.textContent).toContain(slot + " · " + target);
+    }
+    await select("[data-bridge-auth]", "bearer_secret");
+    await select("[data-bridge-secret-slot]", "auth");
+    await click("[data-bridge-save]");
+    expect(body.get("set_bridge")).toMatchObject({ remoteMcp: { auth: "bearer_secret", secretSlot: "auth", url: manifest.runtime.remoteMcp.url } });
     await click("[data-vault-load]");
     await find("[data-secret-slot] option[value=vault-ref]");
     await select("[data-secret-slot]", key.id);
@@ -537,6 +548,9 @@ it("imports the headless template, configures exact origins, binds only a Vault 
     await select("[data-webhook-target]", "bot:reviewer");
     await click("[data-bind-webhook]");
     expect(body.get("bind_webhook")).toEqual({ appId, hookId: "inbox", target: { botId: "reviewer" } });
+    await select("[data-webhook-target]", "thread:t-billing");
+    await click("[data-bind-webhook]");
+    expect(body.get("bind_webhook")).toEqual({ appId, hookId: "inbox", target: { threadId: "t-billing" } });
     await click("[data-permission-toggle=network]");
     await vi.waitFor(() => expect(host.querySelector("[data-bridge-network]")?.textContent).toContain("Network: blocked"));
     expect(JSON.stringify([...body])).not.toContain(sentinel);
