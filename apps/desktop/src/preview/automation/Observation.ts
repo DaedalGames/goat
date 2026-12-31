@@ -357,15 +357,16 @@ export function maskAndCapSlots(
   let cut = false, raw = 0;
   const emptied = new Set<Slot>();
   for (const slot of slots) {
-    const value = slot.get();
+    const clean = stripDataUrls(slot.get()), least = slot.max + lookahead;
     if (raw > totalChars + lookahead) {
       emptied.add(slot);
       slot.set("");
       continue;
     }
-    const kept = value.slice(0, slot.max + lookahead), masked = mask(stripDataUrls(kept)); raw += kept.length;
+    let size = least, masked = mask(clean.slice(0, size)); raw += Math.min(clean.length, least);
+    while (size < clean.length && size < least * 8 && masked.length < least) masked = mask(clean.slice(0, (size *= 2)));
     // A secret that the cut goes through is not recognised, so what stands close to the cut goes too.
-    if (kept === value) slot.set(masked); else { slot.set(masked.slice(0, -lookahead) + TRUNCATION_MARKER); cut = true; }
+    if (size >= clean.length) slot.set(masked); else { slot.set(masked.slice(0, -lookahead) + TRUNCATION_MARKER); cut = true; }
   }
   maskAcrossSlots(slots, mask, masking.replacement);
   let budget = totalChars;

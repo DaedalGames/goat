@@ -24,11 +24,12 @@ const STARTS_IN_WORD = /^[\p{L}\p{N}_*.-]/u;
 const HEADER = /^\s*(?:(?:set-)?cookie|authorization|proxy-)/i;
 /** The lengths of the secrets that no letter or digit may follow: card numbers and one kind of key. Both hold digits. */
 const [MIN_CLOSED_SECRET, MAX_CLOSED_SECRET] = [13, 64];
-/** How many edges of lines and boxes a secret is looked for across. */
-const MAX_PLACES = 6;
-/** How far a search goes at first. It goes further where it ends inside a secret, or where a rule needs more to match. */
+/** How many edges of lines and boxes are each tried as the one that stands for a space. */
+const MAX_PLACES = 4;
+/** How far a search goes at first. It goes further where it ends inside a secret or a token in parts. */
 const FIRST_REACH = 256;
-const NEEDS_MORE = /eyJ|g2s1\./;
+const TOKEN = /eyJ|g2s1\./;
+const NO_TOKEN = /[^\w.+/=-]/;
 /** More of one text than a read delivers. */
 const MAX_SEARCHED = 120_000;
 /** The names of plans and tabs in a row are no credentials: "Basic", "Standard", "Premium". */
@@ -38,6 +39,7 @@ type Between = "" | " " | ((next: number) => string) | undefined;
 
 /** Whether a read shows the space of a text as it is. */
 const isCode = (el: ObservedElement | undefined): boolean => el?.flow?.pre !== undefined && el.flow.row === undefined;
+const bothEnds = (text: string): string => (text.length > MAX_SEARCHED ? text.slice(0, MAX_SEARCHED / 2) + "\n" + text.slice(-MAX_SEARCHED / 2) : text);
 const oneSpaced = (text: string): string => text.replace(/\s+/g, " ");
 
 /** Whether texts count up, as the days of a month and the links to more pages do. The digits of a card never do. */
@@ -50,7 +52,7 @@ class SplitSearch {
   /** How many of the first texts were searched to the end. */
   searched = 0;
   // Bounds the work a page can ask for: what is not searched any more is hidden.
-  private left = 12_000_000;
+  private left = 14_000_000;
   private readonly texts: ReadonlyArray<ObservedElement>;
   private readonly raw: ReadonlyArray<string>;
   /** The texts with the space a read shows. */
@@ -59,7 +61,7 @@ class SplitSearch {
 
   constructor(texts: ReadonlyArray<ObservedElement>, masking: ObservationMasking) {
     this.texts = texts;
-    this.raw = texts.map((el) => (el.text ?? el.name ?? "").slice(0, MAX_SEARCHED));
+    this.raw = texts.map((el) => bothEnds(el.text ?? el.name ?? ""));
     this.values = texts.map((el, at) => (isCode(el) ? (this.raw[at] ?? "") : oneSpaced(this.raw[at] ?? "")));
     this.masking = masking;
     this.run();
@@ -126,31 +128,29 @@ class SplitSearch {
     return goesOn;
   }
 
-  private searchFrom(at: number, isFirst: boolean): void {
-    const { texts, values } = this, isLine = isFirst || this.isOpen(at);
-    let reach = isFirst ? MAX_SEARCHED : FIRST_REACH, edges = MAX_PLACES;
-    let to = at, first = 0, size = 0, more = false, tail = "";
+  /** Searches from the start of a line, a header or, in the middle of a word, a text. The first one of a line or box goes to
+   * its end. The others go on while a secret that starts early in them does, or a token. */
+  private searchFrom(at: number, isFirst: boolean, inWord: boolean): void {
+    const { texts, values } = this, isLine = this.isOpen(at);
+    let reach = isFirst ? MAX_SEARCHED : isLine ? FIRST_REACH : FIRST_REACH / 2;
+    let to = at, first = 0, size = 0, tail = "";
     const places: number[] = [];
     for (;;) {
       const before = to;
-      for (; to < texts.length && this.goesOn(at, to) && (to <= Math.max(before, at + 1) || size < reach || ((more || (isLine && places.length === 0)) && size < MAX_SEARCHED)); to++) {
-        if (to > at && this.isOpen(to)) {
-          // The lines of a code block are one text.
-          if (!more && !isCode(texts[at]) && this.isEdge(to) && places.length >= edges && size >= FIRST_REACH) break;
-          if (places.length === 0) reach = Math.max(reach, size + FIRST_REACH);
-          places.push(to);
-        }
+      for (; to < texts.length && this.goesOn(at, to) && (to <= Math.max(before, at + 1) || size < reach || ((TOKEN.test(tail) || (isLine && places.length === 0)) && size < MAX_SEARCHED)); to++) {
+        if (to > at && this.isOpen(to) && places.push(to) === 1) reach = Math.max(reach, size + FIRST_REACH);
         size += values[to]?.length ?? 0;
         // A page can break the start of a token too.
-        tail = tail.slice(-4) + (values[to] ?? "").trim();
-        more ||= NEEDS_MORE.test(tail);
+        const word = (tail + (values[to] ?? "").trim()).split(NO_TOKEN).at(-1) ?? "";
+        tail = TOKEN.exec(word)?.[0] ?? word.slice(-4);
       }
       const isNamed = (place: number): boolean => /\bbasic\s*$/i.test(values[place - 1] ?? "") && [place, place + 1].every((next) => NAME.test(values[next] ?? "Name"));
       const single = places.slice(0, MAX_PLACES).filter((place) => !isNamed(place)).map((place) => (next: number) => (next === place ? " " : this.tight(next)));
-      const goesOn = this.search(at, to, [undefined, "", " ", this.shown(""), this.shown(" "), this.shown("\n"), this.tight, ...single], (first ||= to));
+      // Where a line starts, the search of the whole box finds what stands after space.
+      const apart = isFirst || !isLine ? [this.shown(" "), this.shown("\n")] : [];
+      const goesOn = this.search(at, to, [undefined, ...(inWord ? [] : ["" as const, " " as const]), this.shown(""), ...apart, this.tight, ...single], (first ||= to));
       if (!goesOn || to === before || to >= texts.length || this.spent()) return;
       reach = size + Math.max(reach, FIRST_REACH);
-      edges = Math.max(edges, places.length) * 2;
     }
   }
 
@@ -160,7 +160,7 @@ class SplitSearch {
       const isFirst = at === 0 || !this.goesOn(at - 1, at);
       const inWord = !isFirst && ENDS_IN_WORD.test((values[at - 1] ?? "").slice(-20)) && STARTS_IN_WORD.test(values[at] ?? "");
       const ahead = values.slice(at, at + 13).map((value) => value.slice(0, 40).trim()).join("");
-      if (isFirst || this.isOpen(at) || inWord || HEADER.test(ahead)) this.searchFrom(at, isFirst);
+      if (isFirst || this.isOpen(at) || inWord || HEADER.test(ahead)) this.searchFrom(at, isFirst, inWord && !this.isOpen(at));
       for (let from = at - 1, size = 0, digits = false; inWord && from >= 0 && size < MAX_CLOSED_SECRET && this.goesOn(from, at); from--) {
         size += values[from]?.length ?? 0;
         digits ||= /\d/.test(values[from] ?? "");
@@ -247,5 +247,5 @@ export function maskThenFilter(draft: ObservationDraft, masking: ObservationMask
       el.href !== alone(uncut.href, limits.maxUrlChars) || JSON.stringify(el.field) !== JSON.stringify(uncut.field);
   });
   const isMain = filter.read && !filter.scope && kept.some((el) => el.flow?.region === "main");
-  return { ...out, truncated: isCut || out.truncated || whole.spent || together.spent, wholeElements: cut < 0 ? out.elements.length : cut, ...(isMain ? { part: "main" as const } : {}) };
+  return { ...out, truncated: (filter.read === true && isCut) || out.truncated || whole.spent || together.spent, wholeElements: cut < 0 ? out.elements.length : cut, ...(isMain ? { part: "main" as const } : {}) };
 }

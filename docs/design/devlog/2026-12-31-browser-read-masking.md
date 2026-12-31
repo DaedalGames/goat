@@ -21,7 +21,11 @@ A page can split a secret with a link, a line break or a box. Read as separate r
 
 Desktop has no page script for this. It works out the same places from the browser's snapshot, which already lists slotted content where it is shown. The search is a smaller version of the direct engine's: it hides whole texts where the direct engine hides parts of them. It runs on the raw texts. A first version ran after each text had been masked alone, and half of a random set of split secrets stayed readable, because a marker in one half keeps a rule from matching both.
 
-The first review of the Desktop reader failed it on three leaks that the direct engine did not have. A split secret was skipped when its last text also held another secret, because a text that is masked on its own was taken as done. A secret over more than about seven lines was hidden only in its first lines. Space inside one text was searched as the page has it and shown as one space. A hit is now skipped only if masking each text alone gives the same result as masking them together, a search goes on while a secret that began in it is still open, and texts are searched both as they are and as shown. The random test then found no leak in 25,200 split secrets, half of them cut into up to 12 pieces.
+The first review of the Desktop reader failed it on three leaks that the direct engine did not have. A split secret was skipped when its last text also held another secret, because a text that is masked on its own was taken as done. A secret over more than about seven lines was hidden only in its first lines. Space inside one text was searched as the page has it and shown as one space. A hit is now skipped only if masking each text alone gives the same result as masking them together, and texts are searched both as they are and as shown.
+
+The second review failed it on secrets that a rule recognises only at their end, an address with a password or a quoted value, over more than six lines. The search had a limit of lines. Now each line or box is searched whole once from its start, and the short searches from every later line only try what that one cannot see. This also made them cheap enough for a highlighted code block of 1,000 lines, which was hidden before.
+
+A text that is too long is masked further than it is shown, so that masked secrets do not make it shorter, and what stands close to the cut goes.
 
 Chrome needs about 30 seconds to list a code block of 80,000 lines on Desktop, with or without this change.
 
