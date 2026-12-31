@@ -34,5 +34,7 @@ the extension when the second file was missing.
 - NOT RUN: a live turn with Codex, Claude or Antigravity, the standalone OmO binary, macOS and Windows.
 
 ## Open Gaps
+- Rows of Pi and OpenCode, and answers between 16 and 32 KiB, reach the recovery without a cell id. Such a row still takes the
+  oldest finished cell of its run, as before. The id would have to be read before the row is redacted.
 - The Pi prompt text repeats the host's text by hand. No test compares them.
 - Locators, waits and pacing of screen cells follow in the next pull request.

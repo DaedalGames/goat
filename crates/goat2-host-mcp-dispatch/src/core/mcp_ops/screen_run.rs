@@ -346,9 +346,13 @@ impl McpSurface {
             )
         };
         // What the agent now reads is the base of the next desktop diff; a cell that failed shows
-        // nothing, and a cut answer not all of it. Beside the frame and its calls an answer holds
-        // under 2 KiB.
-        let rest = json!([&steps, &raw_targets, &calls]).to_string().len() + 2 * 1024;
+        // nothing, and a cut answer not all of it. Beside these parts an answer holds under 2 KiB
+        // and up to 160 bytes for each picture.
+        let rest = json!([&steps, &raw_targets, &calls, &shortened])
+            .to_string()
+            .len()
+            + 2 * 1024
+            + 160 * (images.len() + dropped_count);
         if status == goat2_contracts::ScreenRunStatus::Completed
             && frame.to_string().len() + rest <= answer_bytes
             && let (Some(engine), Some(shown)) = (&self.options().app_engine, frame.get("value"))
