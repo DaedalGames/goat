@@ -7,10 +7,7 @@ import vm from "node:vm";
 import ts from "typescript";
 import * as GuestProtocol from "./GuestProtocol.ts";
 
-interface RecordedIpcMessage {
-  readonly channel: string;
-  readonly payload: unknown;
-}
+type RecordedIpcMessage = { readonly channel: string; readonly payload: unknown };
 
 type PreloadHarness = ReturnType<typeof loadPreload>;
 type FakeEvent = Record<string, unknown>;
@@ -132,12 +129,8 @@ function loadPreload(file: string, options?: {
 
   const documentElement = makeFakeElement("html");
   class MockDate extends Date {
-    constructor(value?: number) {
-      super(value ?? nowMs);
-    }
-    static override now(): number {
-      return nowMs;
-    }
+    constructor(value = nowMs) { super(value); }
+    static override now(): number { return nowMs; }
   }
 
   const schedule = (callback: () => void) => {
@@ -212,18 +205,8 @@ function loadPreload(file: string, options?: {
 }
 
 const keyEvent = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
-  isTrusted: true,
-  repeat: false,
-  isComposing: false,
-  defaultPrevented: false,
-  key: "a",
-  code: "KeyA",
-  keyCode: 65,
-  ctrlKey: false,
-  metaKey: false,
-  altKey: false,
-  shiftKey: false,
-  ...over,
+  isTrusted: true, repeat: false, isComposing: false, defaultPrevented: false, key: "a", code: "KeyA", keyCode: 65,
+  ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, ...over,
 });
 
 describe("guestPreload", () => {
