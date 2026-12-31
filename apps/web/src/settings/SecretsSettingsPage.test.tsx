@@ -33,9 +33,8 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function setNativeValue(element: HTMLInputElement | HTMLSelectElement, value: string): void {
-  const proto = element instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
-  Object.getOwnPropertyDescriptor(proto, "value")?.set?.call(element, value);
+function setNativeValue(element: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement, value: string): void {
+  Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), "value")?.set?.call(element, value);
   element.dispatchEvent(new Event("input", { bubbles: true }));
   element.dispatchEvent(new Event("change", { bubbles: true }));
 }
@@ -87,17 +86,11 @@ function makeMemoryStore(initial: readonly SecretEntry[], overrides?: Partial<Se
   return { store, listSpy, createSpy, rotateSpy, revokeSpy };
 }
 
-const roots = new WeakMap<HTMLElement, Root>();
-/** The same page for another machine's Vault. */
-const showAsRemote = (container: HTMLElement, store: SecretsStorePort) =>
-  roots.get(container)?.render(<ForgetSecretValueOnFailure.Provider value={true}><SecretsSettingsMain store={store} /></ForgetSecretValueOnFailure.Provider>);
-
-async function renderSecretsPage(store?: SecretsStorePort): Promise<{ readonly container: HTMLDivElement; readonly root: Root }> {
+async function renderSecretsPage(store?: SecretsStorePort, remote = false): Promise<{ readonly container: HTMLDivElement; readonly root: Root }> {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
-  roots.set(container, root);
-  await act(async () => { root.render(store ? <SecretsSettingsMain store={store} /> : <SecretsSettingsMain />); });
+  await act(async () => { root.render(<ForgetSecretValueOnFailure.Provider value={remote}><SecretsSettingsMain {...(store ? { store } : {})} /></ForgetSecretValueOnFailure.Provider>); });
   cleanups.push(() => { act(() => root.unmount()); container.remove(); });
   await flush();
   return { container, root };
@@ -229,12 +222,7 @@ describe("SecretsSettingsPage", () => {
     const edit = async (id: string, fields: Readonly<Record<string, string>>) => {
       await act(async () => { findButton(container.querySelector<HTMLElement>(`[data-secret-row="${id}"]`)!, "Edit")?.click(); });
       for (const [name, value] of Object.entries(fields)) {
-        const field = container.querySelector<HTMLInputElement>(`[name="${name}"]`)!;
-        await act(async () => {
-          if (field.tagName !== "TEXTAREA") return setNativeValue(field, value);
-          Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, value);
-          field.dispatchEvent(new Event("input", { bubbles: true }));
-        });
+        await act(async () => { setNativeValue(container.querySelector<HTMLInputElement>(`[name="${name}"]`)!, value); });
       }
       await clickButton(container, "Save changes");
       await flush();
@@ -243,10 +231,8 @@ describe("SecretsSettingsPage", () => {
     expect(container.querySelector('[role="dialog"] [role="alert"]')?.textContent).toContain("Enter plain host names");
     expect(command).toHaveBeenCalledTimes(1);
     await edit("s1", { editHosts: "EU.example.net\nus.example.net." });
-    expect(command).toHaveBeenLastCalledWith({
-      type: "update_secret_metadata", id: "s1",
-      patch: { itemKind: "api_key", agentAccess: "ask_every_time", allowedHosts: ["eu.example.net", "us.example.net"] },
-    });
+    const patch = { itemKind: "api_key", agentAccess: "ask_every_time", allowedHosts: ["eu.example.net", "us.example.net"] };
+    expect(command).toHaveBeenLastCalledWith({ type: "update_secret_metadata", id: "s1", patch });
     expect(container.querySelector('[role="dialog"]')).toBeNull();
     // The host refuses the change to a plain value while the key has other sites, so they are cleared with it.
     await edit("s2", { editKind: "secret" });
@@ -255,11 +241,10 @@ describe("SecretsSettingsPage", () => {
     await edit("s3", {});
     expect(command).toHaveBeenCalledTimes(3);
 
-    await act(async () => { showAsRemote(container, store); });
-    await flush();
-    expect(container.querySelectorAll("[data-secret-row]")).toHaveLength(3);
-    expect(findButton(container, "Edit")).toBeUndefined();
-    expect(container.textContent).not.toContain("GOAT encrypts each value");
+    const { container: remote } = await renderSecretsPage(store, true);
+    expect(remote.querySelectorAll("[data-secret-row]")).toHaveLength(3);
+    expect(findButton(remote, "Edit")).toBeUndefined();
+    expect(remote.textContent).not.toContain("GOAT encrypts each value");
   });
 
   it("keeps a refused edit open and never leaves the focus behind", async () => {
