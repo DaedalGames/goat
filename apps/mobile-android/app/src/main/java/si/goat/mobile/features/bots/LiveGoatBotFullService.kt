@@ -130,12 +130,8 @@ internal class LiveGoatBotFullService(
     private fun directProfile(route: BotTargetRoute): LiveBotProfile? {
         val envId = route.transportEnvId ?: return null
         val profiles = runtime.frames.botRoster.machines.value[envId]?.profiles?.values.orEmpty()
-        if (profiles.isEmpty()) return null
-        return if (botId.isNullOrBlank()) {
-            profiles.firstOrNull { it.entry.isMain } ?: profiles.firstOrNull()
-        } else {
-            profiles.firstOrNull { it.entry.id == botId }
-        }
+        if (!botId.isNullOrBlank()) return profiles.firstOrNull { it.entry.id == botId }
+        return profiles.firstOrNull { it.entry.isMain } ?: profiles.firstOrNull()
     }
 
     private fun cachedRemoteProfile(route: BotTargetRoute): LiveBotProfile? {
