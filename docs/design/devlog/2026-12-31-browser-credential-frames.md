@@ -24,12 +24,22 @@ Base: c848569e7cc9d16137daf725c993d64546892985.
 - A lost context after the call started counts as an unknown outcome. The tab stays fenced until it closes.
 - The fill arguments, the fill memory, the secrets seen on a tab and the redactor's forms are cleared when dropped.
 
+- Cards follow the same frame rule for now, so a card field in a frame of another site is refused too. Payment gateway
+  frames get their own rule in the next change.
+
 ## Limits
 
 - Copies inside the CDP message, the WebSocket buffer and the relay request are not cleared. Neither are short-lived
   copies of the redactor's forms while it is built.
 - direct_cdp/witness.rs keeps only hashes, counters and flags, so nothing there needed clearing.
+- Desktop reads the public suffix list through a yes or no check, so it puts city.kobe.jp and kobe.jp into one site. Rust
+  keeps such exception names apart. No two exceptions in the list share a parent, so no two customers are merged.
+- Desktop checks the documents around a field only when the caller names its frame. Observed references always do.
 
 ## Checks
 
-The pull request lists the commands and results.
+- a_frame_that_goes_away_as_it_is_filled_leaves_the_page_fenced fails with the old "Cannot find context" rule and passes
+  now. It runs in real Chrome over https pages.
+- Two independent reviews of the change found no P0 or P1. Their smaller findings are fixed or listed above.
+- NOT RUN: the whole workspace Rust build and tests, because the machine lacks the OpenSSL headers.
+- The pull request lists every command and result.

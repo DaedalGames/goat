@@ -379,10 +379,12 @@ async fn a_card_and_a_code_go_only_into_fields_made_for_them() {
 }
 
 /// Opens hosts of one https site: each entry is a host and the page it answers with. The first is the tab's own.
-async fn secure_site(port: &DirectCdpTabPort, pages: &[(&str, &str)]) -> Value {
+/// What the pages notice being typed goes to log.
+async fn secure_site(port: &DirectCdpTabPort, log: &Server, pages: &[(&str, &str)]) -> Value {
     let tab = open(port, "about:blank").await;
+    let track = TRACK.replace("/got?", &log.url("/got?"));
     for (host, body) in pages {
-        let answer = json!({"kind": "fulfill", "status": 200, "contentType": "text/html", "body": format!("{TRACK}{body}")});
+        let answer = json!({"kind": "fulfill", "status": 200, "contentType": "text/html", "body": format!("{track}{body}")});
         assert_eq!(
             route(port, &tab, &format!("https://{host}/*"), answer).await,
             None
@@ -418,17 +420,21 @@ async fn a_frame_takes_only_its_own_origins_login_and_only_inside_its_own_site()
         assert_eq!(evaluate(&port, &tab, "1").await, Ok(json!(1)));
     }
 
+    let (log, _, _) = site(None).await;
     let pages = [(SHOP, &*frame(&MEMBERS[8..])), (&MEMBERS[8..], MEMBER)];
-    let tab = secure_site(&port, &pages).await;
+    let tab = secure_site(&port, &log, &pages).await;
     let hidden = |e: &Value| in_child_frame(e) && e["omitted"] == "sensitive";
     let field = element(&port, &tab, hidden).await;
     let mut request = login(&tab, MEMBERS);
     request["target"] = element(&port, &tab, |e| e["name"] == "Member email").await;
     // Neither the origin the frame's scripts claim nor the page's opens the field.
-    for wrong in ["http://claimed.example", "https://www.shop.localhost"] {
+    for (wrong, reason) in [
+        ("http://claimed.example", "top_origin_mismatch"),
+        ("https://www.shop.localhost", "origin_mismatch"),
+    ] {
         let mut request = request.clone();
         request["origin"] = json!(wrong);
-        assert!(refusal(send(&port, request).await).ends_with("origin_mismatch"));
+        assert_eq!(refusal(send(&port, request).await), reason);
     }
     let click = json!({"op": "click", "tabRef": tab, "target": field});
     ok_parts(send(&port, click).await);
@@ -439,8 +445,13 @@ async fn a_frame_takes_only_its_own_origins_login_and_only_inside_its_own_site()
         value.unwrap()["filledFields"],
         json!(["username", "password"])
     );
+    let wanted = [
+        "user=jun%40example.test".to_owned(),
+        format!("pass={PASSWORD}"),
+    ];
+    assert_eq!(typed_until(&log, 2).await, wanted);
     // Another tab on the frame's origin could read what the frame stored.
-    let sibling = secure_site(&port, &[(&MEMBERS[8..], MEMBER)]).await;
+    let sibling = secure_site(&port, &log, &[(&MEMBERS[8..], MEMBER)]).await;
     for tab in [&tab, &sibling] {
         assert_eq!(
             evaluate(&port, tab, "1").await.unwrap_err(),
@@ -453,6 +464,7 @@ async fn a_frame_takes_only_its_own_origins_login_and_only_inside_its_own_site()
 #[tokio::test]
 async fn a_frame_that_goes_away_as_it_is_filled_leaves_the_page_fenced() {
     let Some(port) = port_or_skip() else { return };
+    let (log, _, _) = site(None).await;
     // The innermost frame has the page's own origin, so it can take away the frames around itself.
     let leaving = r##"<input type="password" id="pass"><input aria-label="Member email">
 <script>pass.addEventListener("input", () => top.document.body.replaceChildren());</script>"##;
@@ -461,7 +473,12 @@ async fn a_frame_that_goes_away_as_it_is_filled_leaves_the_page_fenced() {
         frame(&MEMBERS[8..]),
         base64::Engine::encode(&base64::engine::general_purpose::STANDARD, leaving)
     );
-    let tab = secure_site(&port, &[(SHOP, &nested), (&MEMBERS[8..], &frame(SHOP))]).await;
+    let tab = secure_site(
+        &port,
+        &log,
+        &[(SHOP, &nested), (&MEMBERS[8..], &frame(SHOP))],
+    )
+    .await;
     let mut request = login(&tab, &format!("https://{SHOP}"));
     request["target"] = element(&port, &tab, |e| e["name"] == "Member email").await;
     let outcome = send(&port, request).await;

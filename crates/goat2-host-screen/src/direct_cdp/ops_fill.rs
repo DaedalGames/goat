@@ -456,10 +456,11 @@ fn fill_values(op: &str, request: &Map<String, Value>) -> Option<FillValues> {
             (args, [password].map(str::to_owned).to_vec())
         }
         "fill_card" => {
-            let (number, cvc) = (text("number")?, text("cvc")?);
+            let (number, cvc, name) = (text("number")?, text("cvc")?, text("name")?);
+            let (month, year) = (text("expiryMonth")?, text("expiryYear")?);
             let args = json!({
-                "kind": "card", "origin": origin, "number": number, "cvc": cvc, "name": text("name")?,
-                "expiryMonth": text("expiryMonth")?, "expiryYear": text("expiryYear")?,
+                "kind": "card", "origin": origin, "number": number, "cvc": cvc, "name": name,
+                "expiryMonth": month, "expiryYear": year,
             });
             (args, [number, cvc].map(str::to_owned).to_vec())
         }
