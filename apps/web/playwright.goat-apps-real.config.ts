@@ -1,7 +1,7 @@
 import "./e2e/support/gitEnv.ts";
 import { defineConfig } from "@playwright/test";
 
-// GOAT Apps on a real host (goat-apps.real.spec.ts): build target/debug/goat2-host, goat2-acp-mcp-bridge and the web app first.
+// GOAT Apps on a real host (goat-apps.real.spec.ts): build target/debug/goat2-host, goat2-acp-mcp-bridge, goat2-dev-pen-rust (-p goat2-pen-cli) and the web app first.
 // Each test has a host of its own on an empty data folder. No retries, so that a flake is seen.
 /** GOAT2_E2E_HOUR=1 (with -g) also runs what waits until the host ends a page's session, after an hour, and the desktop app. */
 const hour = process.env.GOAT2_E2E_HOUR === "1";

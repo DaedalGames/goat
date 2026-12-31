@@ -710,7 +710,7 @@ test.describe("refusals that say what to do next", () => {
     const made = await rig.ws.command({ type: "create_scheduled_task", title: "Apps", prompt: prompt(calls), schedule: { type: "interval", everyMs: 3_600_000 }, boundThreadId: threadId });
     const [found, ...refused] = await rig.answersOf(threadId, calls.length, () => rig.ws.command({ type: "run_scheduled_task", scheduledTaskId: (made.scheduledTask as { scheduledTaskId: string }).scheduledTaskId }));
     expect(found!.text).not.toContain("goat_novel");
-    for (const answer of refused) expect(answer.text, said(answer)).toContain("write one more message here");
+    for (const answer of refused) expect(answer.text, said(answer)).toContain("send a message in this thread");
     expect(await installedIds(rig)).toEqual([NOVEL.id]);
     const [again] = await rig.tell(threadId, [{ path: "goat_apps.list" }]);
     expect(again!.text).toContain(NOVEL.id);
