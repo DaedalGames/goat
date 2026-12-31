@@ -424,10 +424,10 @@ fn settlement_follows_v1_failure_classes() {
             err(ErrorCode::Conflict, "partly_moved", true),
             Settle::Release,
         ),
-        // secret.delete removed the value and not the name. A locked Vault changed nothing.
+        // secret.delete removed the value and not the name: a repeat gets this answer again and deletes nothing.
         (
             err(ErrorCode::Conflict, "partly_deleted", false),
-            Settle::Unknown,
+            Settle::Complete,
         ),
         (
             err(ErrorCode::FailedPrecondition, "vault_locked", false),
