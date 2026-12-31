@@ -48,10 +48,12 @@ export function workflowAgentsOf(threadId: string, providerInstanceId: string | 
   const over = new Set<NativeAgentRecord>();
   const byTask = new Map<string, NativeAgentRecord>();
   const represented = new Set<NativeAgentRecord>();
-  const scope = (record: NativeAgentRecord, id: string) => nativeRunKey(record.driver, record.runId, id);
+  // The inferred run is for grouping only. Stop still requires the member's own live run id.
+  const scope = (record: NativeAgentRecord, id: string) =>
+    nativeRunKey(record.driver, record.runId ?? record.workflowParent?.runId, id);
   for (const record of records) {
     if (record.workflow) workflows.set(scope(record, record.subagentId), record);
-    else if (!record.ending) byTask.set(scope(record, record.subagentId), record);
+    else if (!record.ending && record.workflowParent !== null) byTask.set(scope(record, record.subagentId), record);
   }
   const unnamed = new Map<string, NativeAgentRecord>();
   for (const record of byTask.values()) {

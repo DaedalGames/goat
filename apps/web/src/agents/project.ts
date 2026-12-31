@@ -3,12 +3,11 @@ import { isItemOfWork } from '@goat2/client/ending-work'
 import { isKnownTurnItem } from '@goat2/contracts-rs'
 import { type HostState } from '../host/store.ts'
 import { deriveThreadCached } from '../host/HostProvider.tsx'
-import { isDelegatedChild } from './workerTree.ts'
 import { threadKey, threadKeyParts } from '../host/threadIdentity.ts'
 import type { ThreadCard, TurnItem } from '../host/wire.ts'
 import { cardNeedsYouCount } from '../requests/needsYouCount.ts'
-import { agentLifecycle as lifecycle, childLifecycle } from './lineageStatus.ts'
-import { currentWork, liveWorkDriver } from '@goat2/client/runtime/state/liveWork'
+import { agentLifecycle as lifecycle, childLifecycle, isDelegatedChild } from './childState.ts'
+import { currentWork, liveWorkDriver, workflowParents } from '@goat2/client/runtime/state/liveWork'
 import { nativeAgentKey, workflowAgentsOf } from './workflowAgents.ts'
 import { NativeItemAliases, nativeItemDriver, nativeRecordKey, type AgentEntry, type AgentProjection, type NativeAgentRecord, type RecoveredNativeSnapshot } from './model.ts'
 
@@ -209,6 +208,7 @@ export function projectAgents({ state, parentThreadId, recoveredNative, snapshot
   }
   // The host lists what runs now, also after its run ended, where the log and the running items know nothing of it.
   const current = valid && view ? currentWork(view) : []
+  const parentOf = workflowParents(current.map(({ work }) => work))
   for (const [nativeKey, { work, ending }] of latestWork(current)) {
     const driver = liveWorkDriver(work), at = time(work.updatedAt) ?? 0
     const known = candidates.get(nativeKey)
@@ -217,7 +217,7 @@ export function projectAgents({ state, parentThreadId, recoveredNative, snapshot
     if (ending && known && !old && known.lastAt >= at) continue
     if (old && terminal(old.status) && old.lastAt >= at) continue
     candidates.set(nativeKey, { epoch: epoch ?? '', nativeKey, itemId: work.itemId ?? old?.itemId ?? '', firstItemId: known?.firstItemId || known?.itemId, ordinal: old?.ordinal ?? null,
-      workflow: work.workflow ?? old?.workflow, live: work, ending,
+      workflow: work.workflow ?? old?.workflow, workflowParent: parentOf(work), live: work, ending,
       ...(work.parentTaskId ? { parentTaskId: work.parentTaskId } : {}), parentItemId: old?.parentItemId ?? null,
       runId: work.runId ?? old?.runId ?? null, driver, subagentId: work.taskId, childThreadId: old?.childThreadId ?? null, status: work.status,
       title: work.workflow?.workflowName ?? work.title ?? old?.title ?? null, task: old?.task ?? null,
@@ -238,7 +238,7 @@ export function projectAgents({ state, parentThreadId, recoveredNative, snapshot
       ...(registryDriver ? { registryDriver } : {}),
       ...(record.parentItemId ? { parentItemId: record.parentItemId } : {}),
       ...(itemAliases.length ? { itemAliases } : {}),
-      ...(record.parentTaskId ? { parentTaskId: record.parentTaskId } : {}),
+      ...(record.parentTaskId && record.workflowParent !== null ? { parentTaskId: record.parentTaskId } : {}),
       ...(record.status === 'waiting' ? { waiting: true as const } : {}),
       childThreadId: record.childThreadId, itemId: record.itemId || null, runId: record.runId || null, driver: record.driver, subagentId: record.subagentId, title: workflow?.workflowName ?? record.title,
       // A workflow's prompt is its script.

@@ -1,6 +1,6 @@
 import type { ThreadCard } from "@goat2/contracts-rs";
 import { matchesThreadParent, resolveLauncherOwnerKey, threadKey } from "../host/threadIdentity.ts";
-import { childLifecycle } from "./lineageStatus.ts";
+import { childLifecycle, isDelegatedChild } from "./childState.ts";
 import { cardNeedsYouCount } from "../requests/needsYouCount.ts";
 import { nativeRunKey, type AgentEntry } from "./model.ts";
 
@@ -9,12 +9,6 @@ export interface WorkerNode {
   card?: ThreadCard;
   agent?: AgentEntry;
   children: WorkerNode[];
-}
-
-export function isDelegatedChild(card: ThreadCard, parentKey: string, cards: Readonly<Record<string, ThreadCard>>, localNodeId?: string | null) {
-  return card.parent === null && card.launchedBy?.via === "delegate_task"
-    && (!card.launchedBy.kind || card.launchedBy.kind === "launch")
-    && matchesThreadParent(card, parentKey, cards, { localNodeId });
 }
 
 export const isSubagent = (card?: ThreadCard) => !card || !!card.parent || card.launchedBy?.via === "delegate_task";
