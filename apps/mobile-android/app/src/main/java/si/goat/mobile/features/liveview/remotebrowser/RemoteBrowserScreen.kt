@@ -7,6 +7,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -29,6 +30,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -39,6 +41,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -60,6 +63,10 @@ import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 
 internal const val REMOTE_BROWSER_DOCK_TAG = "remote-browser-dock"
+internal const val REMOTE_BROWSER_STAGE_TAG = "remote-browser-stage"
+private val MIN_PICTURE = 96.dp
+private val SHORT_SCREEN = 620.dp
+private val TINY_SCREEN = 240.dp
 
 @Composable
 fun RemoteBrowserScreen(
@@ -96,18 +103,12 @@ fun RemoteBrowserScreen(
     val activeIdx = state.tabs.indexOfFirst { it.tabId == state.selectedTabId }
     val headerTitle = if (!isDesktop && activeIdx >= 0) remoteBrowserTabTitle(baseTitle, activeIdx) else baseTitle
 
-    Column(
+    BoxWithConstraints(
         modifier = modifier.ownsKeyboard().fillMaxSize().background(colors.screen).windowInsetsPadding(WindowInsets.safeDrawing),
     ) {
-        RemoteBrowserHeader(
-            title = headerTitle,
-            collapseLabel = stringResource(R.string.secondary_ux_collapse_view),
-            state = state,
-            onBack = onBack,
-            onOpenTabsSheet = { showsTabsSheet = true },
-            onNewTab = if (state.canOpenPage && !state.showsOpenPageForm) viewModel::requestNewTab else null,
-        )
-
+        // A split screen that also has the keyboard keeps only the picture, the field that is typed in and the step's button.
+        val isShort = maxHeight < SHORT_SCREEN
+        val isTiny = maxHeight < TINY_SCREEN
         confirmingCloseTabId?.let { tabId ->
             GoatConfirmDialog(
                 title = stringResource(R.string.hb_browser_close_tab_title),
@@ -135,23 +136,69 @@ fun RemoteBrowserScreen(
 
         if (state.askingForNewTab) RemoteBrowserNewTabDialog(state, viewModel)
 
-        RemoteBrowserStage(
-            state = state,
-            viewModel = viewModel,
-            onTap = viewModel::tap,
-            onScroll = viewModel::scroll,
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-        )
+        Column(Modifier.fillMaxSize()) {
+            if (!isTiny) RemoteBrowserHeader(
+                title = headerTitle,
+                collapseLabel = stringResource(R.string.secondary_ux_collapse_view),
+                state = state,
+                onBack = onBack,
+                onOpenTabsSheet = { showsTabsSheet = true },
+                onNewTab = if (state.canOpenPage && !state.showsOpenPageForm) viewModel::requestNewTab else null,
+            )
+            RemoteBrowserBody(
+                stage = {
+                    val onPictureShown = remember(handoff, state.selectedTabId) { { handoff?.shows(state.selectedTabId) ?: Unit } }
+                    CompositionLocalProvider(LocalPictureShown provides onPictureShown) {
+                        RemoteBrowserStage(
+                            state = state,
+                            viewModel = viewModel,
+                            onTap = viewModel::tap,
+                            onScroll = viewModel::scroll,
+                            modifier = Modifier.fillMaxSize().testTag(REMOTE_BROWSER_STAGE_TAG),
+                        )
+                    }
+                },
+                dock = {
+                    Column {
+                        HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.border)
+                        RemoteBrowserControlDock(
+                            state = state,
+                            viewModel = viewModel,
+                            onOpenTabsSheet = { showsTabsSheet = true },
+                            onRequestCloseTab = { confirmingCloseTabId = state.selectedTabId },
+                            pinsStop = isShort && !isTiny,
+                        )
+                    }
+                },
+                footer = {
+                    if (handoff != null) Column(Modifier.background(colors.card)) {
+                        if (isShort) HorizontalDivider(Modifier.padding(bottom = 8.dp), thickness = GoatTokens.BorderWidth, color = colors.border)
+                        RemoteBrowserHandoffBar(handoff, onDone = onStepDone, onLeave = { onBack?.invoke() })
+                    }
+                },
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}
 
-        HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.border)
-
-        RemoteBrowserControlDock(
-            state = state,
-            viewModel = viewModel,
-            onOpenTabsSheet = { showsTabsSheet = true },
-            onRequestCloseTab = { confirmingCloseTabId = state.selectedTabId },
-        )
-        handoff?.let { RemoteBrowserHandoffBar(it, state, onDone = onStepDone, onLeave = { onBack?.invoke() }) }
+/** The picture gets what the controls leave, and never less than [MIN_PICTURE] while there is room. The [dock] scrolls then. */
+@Composable
+private fun RemoteBrowserBody(stage: @Composable () -> Unit, dock: @Composable () -> Unit, footer: @Composable () -> Unit, modifier: Modifier) {
+    Layout(contents = listOf(stage, dock, footer), modifier = modifier) { (stages, docks, footers), constraints ->
+        val loose = constraints.copy(minHeight = 0)
+        val foot = footers.map { it.measure(loose) }
+        val room = (constraints.maxHeight - foot.sumOf { it.height }).coerceAtLeast(0)
+        val controls = docks.map { it.measure(loose.copy(maxHeight = room - minOf(MIN_PICTURE.roundToPx(), room / 2))) }
+        val pictureHeight = (room - controls.sumOf { it.height }).coerceAtLeast(0)
+        val picture = stages.map { it.measure(loose.copy(minHeight = pictureHeight, maxHeight = pictureHeight)) }
+        layout(constraints.maxWidth, constraints.maxHeight) {
+            var y = 0
+            for (part in picture + controls + foot) {
+                part.place(0, y)
+                y += part.height
+            }
+        }
     }
 }
 

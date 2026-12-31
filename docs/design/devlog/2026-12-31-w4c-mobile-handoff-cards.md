@@ -22,7 +22,10 @@ Base `fdf5020d27`, read from the code.
   tab, so the machine ends every control of this phone in the thread. That covers a request that a change of the tab gave up, and one whose answer
   never arrived. Then it completes the same request as the button on the card. The view closes only when the machine has accepted this answer. If the
   release or the answer fails, the view stays open and says so.
-- The button can be used once the view has shown the tab of the step. A list of tabs that is older than the step can show another tab first.
+- The button can be used once a picture of the step's tab was decoded and drawn. A picture that only arrived can be broken, and a list of tabs that is
+  older than the step can show another tab first. The button stays usable when the tab closes afterwards, as after a sign-in.
+- On a screen under 620 dp, such as a split screen or a phone with its keyboard open, the controls of the browser scroll. The picture keeps at least
+  96 dp, and Stop and "Done, Resume Agent" stay in place. Under 240 dp the header goes, and Stop scrolls with the other controls.
 - A machine that is connected directly can list a hand-off without its reason and its tab. The phone then reads the request from its thread, as it
   already does for the approval of a single call.
 - A machine behind a hub is reached through the hub, so the card opens the same route as the live view of a running step.

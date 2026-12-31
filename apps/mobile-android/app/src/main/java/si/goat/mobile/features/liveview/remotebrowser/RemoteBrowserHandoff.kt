@@ -11,11 +11,13 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -64,8 +66,9 @@ class RemoteBrowserHandoff(
         takeOver(this)
     }
 
-    fun shows(browser: RemoteBrowserUiState) {
-        if (browser.frame != null && browser.unavailableReason == null && (tabId == null || browser.selectedTabId == tabId)) wasOnTab = true
+    /** A picture of [shownTabId] is on screen. */
+    fun shows(shownTabId: String?) {
+        if (tabId == null || shownTabId == tabId) wasOnTab = true
     }
 
     /** Gives back control first: the agent cannot use the tab while this phone controls it. */
@@ -84,6 +87,9 @@ class RemoteBrowserHandoff(
         }
     }
 }
+
+/** Called when a picture was decoded and is drawn. One that has only arrived can still turn out to be broken. */
+internal val LocalPictureShown = staticCompositionLocalOf<() -> Unit> { {} }
 
 private const val RELEASE_WAIT_MS = 5_000L
 
@@ -124,9 +130,8 @@ internal class RemoteBrowserHandoffHolder(val handoff: RemoteBrowserHandoff?) : 
 
 /** Under the browser view while a step is open: tells the agent to go on, then leaves. */
 @Composable
-internal fun RemoteBrowserHandoffBar(handoff: RemoteBrowserHandoff, browser: RemoteBrowserUiState, onDone: () -> Unit, onLeave: () -> Unit) {
+internal fun RemoteBrowserHandoffBar(handoff: RemoteBrowserHandoff, onDone: () -> Unit, onLeave: () -> Unit) {
     val step = handoff.step.collectAsStateWithLifecycle(initialValue = null).value
-    LaunchedEffect(handoff, browser) { handoff.shows(browser) }
     LaunchedEffect(handoff.isDone) { if (handoff.isDone) onLeave() }
     // What went wrong stays also when the step is gone, for one that someone else has answered.
     if (step?.isOpen != true && handoff.error == null) return
@@ -136,7 +141,7 @@ internal fun RemoteBrowserHandoffBar(handoff: RemoteBrowserHandoff, browser: Rem
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         handoff.error?.let {
-            Text(it.resolve(), style = GoatTheme.type.caption, color = colors.danger, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+            Text(it.resolve(), style = GoatTheme.type.caption, color = colors.danger, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
         }
         if (step?.isOpen == true) GoatPrimaryButton(
             text = stringResource(R.string.w4c_handoff_done),
