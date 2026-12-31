@@ -779,7 +779,7 @@ fn a_person_changes_the_rule_of_an_entry_and_its_value_stays() {
     unruled.access = None;
     let paid = place.save(unruled).unwrap();
     let rule = paid.vault.as_ref().unwrap().agent_access.clone();
-    assert_eq!(rule, Some(VaultAgentAccessPolicy::AlwaysAskOnce));
+    assert_eq!(rule, Some(AskEveryTime));
     let both = vault.create(secret("BOTH", None)).unwrap();
     change(
         &both.id,

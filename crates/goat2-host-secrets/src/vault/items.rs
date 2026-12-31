@@ -259,7 +259,7 @@ impl VaultItem {
         self.name = validate_name(&self.name)?;
         self.domain = validate_domain(self.domain.as_deref())?;
         if self.kind() == VaultItemKind::PaymentCard && self.access.is_none() {
-            self.access = Some(VaultAgentAccessPolicy::AlwaysAskOnce);
+            self.access = Some(VaultAgentAccessPolicy::AskEveryTime);
         }
         // Nobody lets an agent pay without being asked.
         let pays_alone = self.kind() == VaultItemKind::PaymentCard
