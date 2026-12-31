@@ -63,13 +63,13 @@ import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 
 internal const val REMOTE_BROWSER_DOCK_TAG = "remote-browser-dock"
+internal const val REMOTE_BROWSER_CONTROLS_TAG = "remote-browser-controls"
 internal const val REMOTE_BROWSER_STAGE_TAG = "remote-browser-stage"
-private val MIN_PICTURE = 96.dp
+private val MIN_PICTURE = 88.dp
 private val SHORT_SCREEN = 620.dp
-private val HEADER_ROOM = 340.dp
-private val STOP_ROOM = 290.dp
-/** Three lines of what went wrong with a step. */
-private val STEP_ERROR = 62.dp
+private val STOP_ROOM = 314.dp
+/** Two lines of what went wrong with a step. */
+private val STEP_ERROR = 44.dp
 
 @Composable
 fun RemoteBrowserScreen(
@@ -110,8 +110,8 @@ fun RemoteBrowserScreen(
         modifier = modifier.ownsKeyboard().fillMaxSize().background(colors.screen).windowInsetsPadding(WindowInsets.safeDrawing),
     ) {
         val isShort = maxHeight < SHORT_SCREEN
-        // On less room first the header goes, then Stop scrolls too, so a whole row of the controls can always be used.
-        val room = maxHeight - (if (handoff?.error != null) STEP_ERROR else 0.dp)
+        // Stop stays above the scrolling controls while a whole row of them still fits under it.
+        val pinsStop = isShort && maxHeight - (if (handoff?.error != null) STEP_ERROR else 0.dp) >= STOP_ROOM
         confirmingCloseTabId?.let { tabId ->
             GoatConfirmDialog(
                 title = stringResource(R.string.hb_browser_close_tab_title),
@@ -140,7 +140,7 @@ fun RemoteBrowserScreen(
         if (state.askingForNewTab) RemoteBrowserNewTabDialog(state, viewModel)
 
         Column(Modifier.fillMaxSize()) {
-            if (room >= HEADER_ROOM) RemoteBrowserHeader(
+            RemoteBrowserHeader(
                 title = headerTitle,
                 collapseLabel = stringResource(R.string.secondary_ux_collapse_view),
                 state = state,
@@ -171,14 +171,14 @@ fun RemoteBrowserScreen(
                             viewModel = viewModel,
                             onOpenTabsSheet = { showsTabsSheet = true },
                             onRequestCloseTab = { confirmingCloseTabId = state.selectedTabId },
-                            pinsStop = isShort && room >= STOP_ROOM,
+                            pinsStop = pinsStop,
                         )
                     }
                 },
                 footer = {
                     if (handoff != null) Column(Modifier.background(colors.card)) {
                         if (isShort) HorizontalDivider(Modifier.padding(bottom = 8.dp), thickness = GoatTokens.BorderWidth, color = colors.border)
-                        RemoteBrowserHandoffBar(handoff, onDone = onStepDone, onLeave = { onBack?.invoke() })
+                        RemoteBrowserHandoffBar(handoff, isShort, onDone = onStepDone, onLeave = { onBack?.invoke() })
                     }
                 },
                 modifier = Modifier.weight(1f),

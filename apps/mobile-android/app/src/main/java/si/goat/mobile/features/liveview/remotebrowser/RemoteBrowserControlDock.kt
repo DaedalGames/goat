@@ -109,6 +109,7 @@ internal fun RemoteBrowserControlDock(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f, fill = false)
+                .testTag(REMOTE_BROWSER_CONTROLS_TAG)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),

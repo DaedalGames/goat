@@ -130,7 +130,7 @@ internal class RemoteBrowserHandoffHolder(val handoff: RemoteBrowserHandoff?) : 
 
 /** Under the browser view while a step is open: tells the agent to go on, then leaves. */
 @Composable
-internal fun RemoteBrowserHandoffBar(handoff: RemoteBrowserHandoff, onDone: () -> Unit, onLeave: () -> Unit) {
+internal fun RemoteBrowserHandoffBar(handoff: RemoteBrowserHandoff, isShort: Boolean, onDone: () -> Unit, onLeave: () -> Unit) {
     val step = handoff.step.collectAsStateWithLifecycle(initialValue = null).value
     LaunchedEffect(handoff.isDone) { if (handoff.isDone) onLeave() }
     // What went wrong stays also when the step is gone, for one that someone else has answered.
@@ -141,7 +141,7 @@ internal fun RemoteBrowserHandoffBar(handoff: RemoteBrowserHandoff, onDone: () -
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         handoff.error?.let {
-            Text(it.resolve(), style = GoatTheme.type.caption, color = colors.danger, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+            Text(it.resolve(), style = GoatTheme.type.caption, color = colors.danger, maxLines = if (isShort) 2 else 5, overflow = TextOverflow.Ellipsis, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
         }
         if (step?.isOpen == true) GoatPrimaryButton(
             text = stringResource(R.string.w4c_handoff_done),

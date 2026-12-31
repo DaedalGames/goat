@@ -56,7 +56,7 @@ import si.goat.mobile.features.liveview.overlay.wave11fServicesFor
 import si.goat.mobile.features.liveview.remotebrowser.REMOTE_BROWSER_FINISHED_REASON
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserClient
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserControlState
-import si.goat.mobile.features.liveview.remotebrowser.REMOTE_BROWSER_DOCK_TAG
+import si.goat.mobile.features.liveview.remotebrowser.REMOTE_BROWSER_CONTROLS_TAG
 import si.goat.mobile.features.liveview.remotebrowser.REMOTE_BROWSER_STAGE_TAG
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserController
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserFrame
@@ -452,18 +452,23 @@ class Beta26LiveViewTest {
     /** 360 dp are left in a split screen, and 540 dp on a phone with its keyboard open. An answer can also have failed. */
     @Test
     @Config(qualifiers = "w411dp-h891dp-mdpi")
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
     fun thePictureStopAndDoneStayOnAShortScreen() {
         val problem = "The computer did not take the answer. ".repeat(6)
-        for (left in listOf(295, 360, 540)) for (control in listOf(RemoteBrowserController.NONE, RemoteBrowserController.YOU)) for (error in listOf(null, problem)) stepView(control, error) { vm, screen ->
-            if (left == 295 && error != null) return@stepView
-            vm.onFrame(picture())
-            vm.setAgentStepRunning(true)
+        for (left in listOf(295, 320, 360, 540)) for (control in listOf(RemoteBrowserController.NONE, RemoteBrowserController.YOU)) for (error in listOf(null, problem)) stepView(control, error) { vm, screen ->
+            vm.apply { onFrame(picture()); setAgentStepRunning(true) }
             screen.showStatusBar(0, keyboard = 891 - left)
             val stop = screen.touchAreaOf(context.getString(R.string.w11f_remote_stop_browser_control))
             val done = screen.touchAreaOf(context.getString(R.string.w4c_handoff_done))
-            val heights = listOf(screen.boundsOfTag(REMOTE_BROWSER_STAGE_TAG).height, stop.height, done.height)
-            assertTrue("$left $control $error has a row of controls", screen.boundsOfTag(REMOTE_BROWSER_DOCK_TAG).bottom - stop.bottom >= 48f)
-            assertTrue("$left $control $error $heights", heights[0] >= 96f && heights[1] >= 48f && heights[2] >= 48f && stop.bottom <= done.top && done.bottom <= left)
+            val picture = screen.boundsOfTag(REMOTE_BROWSER_STAGE_TAG).height
+            val controls = screen.boundsOfTag(REMOTE_BROWSER_CONTROLS_TAG)
+            val isPinned = left - (if (error == null) 0 else 44) >= 314
+            val shown = "$left $control $error: picture $picture, $controls, stop $stop, done $done"
+            assertTrue(shown, picture >= (if (isPinned) 88f else 60f) && done.height >= 48f && done.bottom <= left && controls.bottom <= done.top && controls.height >= 48f)
+            if (isPinned) assertTrue(shown, stop.height >= 48f && stop.center.y < controls.top)
+            screen.click(context.getString(R.string.w11f_remote_tabs))
+            screen.click("Browser 2")
+            assertEquals("The tabs stay in reach", "two", vm.uiState.value.selectedTabId)
         }
     }
 

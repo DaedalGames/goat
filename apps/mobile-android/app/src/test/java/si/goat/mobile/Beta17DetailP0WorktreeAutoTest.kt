@@ -439,7 +439,7 @@ class Beta17DetailP0WorktreeAutoTest {
             assertNull("Once", RemoteBrowserHandoffs.take("env-1::thr-1", "tab-1"))
         }
         bar.error = Wave11FText.Raw("The machine is busy")
-        mounted({ RemoteBrowserHandoffBar(bar, onDone = { handoffActions += "done" }, onLeave = {}) }) {
+        mounted({ RemoteBrowserHandoffBar(bar, isShort = false, onDone = { handoffActions += "done" }, onLeave = {}) }) {
             assertNotNull(findByText("The machine is busy"))
             bar.shows("tab-1")
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(150))

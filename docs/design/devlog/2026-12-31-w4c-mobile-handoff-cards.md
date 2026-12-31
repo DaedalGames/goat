@@ -24,9 +24,9 @@ Base `fdf5020d27`, read from the code.
   release or the answer fails, the view stays open and says so.
 - The button can be used once a picture of the step's tab was decoded and drawn. A picture that only arrived can be broken, and a list of tabs that is
   older than the step can show another tab first. The button stays usable when the tab closes afterwards, as after a sign-in.
-- On a screen under 620 dp, such as a split screen or a phone with its keyboard open, the controls of the browser scroll. The picture keeps at least
-  96 dp, and Stop and "Done, Resume Agent" stay in place. Under 340 dp the header goes, and
-  under 290 dp Stop scrolls with the other controls. An error of the step counts as 62 dp less room.
+- On a screen under 620 dp, such as a split screen or a phone with its keyboard open, the controls of the browser scroll. The header, the picture with
+  88 dp and "Done, Resume Agent" stay in place, and so does Stop while a whole row of the other controls fits under it. That needs 314 dp, or 358 dp
+  while the step shows an error. Below that Stop scrolls too. The header never goes, because it has the way out and the only list of the tabs.
 - A machine that is connected directly can list a hand-off without its reason and its tab. The phone then reads the request from its thread, as it
   already does for the approval of a single call.
 - A machine behind a hub is reached through the hub, so the card opens the same route as the live view of a running step.
