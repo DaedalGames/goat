@@ -14,18 +14,30 @@ A person sees in the browser and in GOAT whether the extension works, what GOAT 
 ## Decisions
 - `nativeHostFailure.ts` reads the reason. A missing, forbidden or broken native host is an error with its own next step. A host
   that quit is still waited for.
-- The popup has one state, one sentence and one button. The button takes over every tab GOAT controls, or hands all of them back.
-  It covers the tabs GOAT controls at that moment. GOAT can still open a new tab, because a lasting pause needs the service worker.
+- The popup has one state, one sentence and one button. The first version of the button took over the tabs GOAT controlled at
+  that moment. The pause below replaced it.
 - The profile label and "Detach all tabs" moved from the popup to Options.
 - An open popup asks again every 1.5 s, and a visible Settings card every 5 s. The card does not read over a running action, its
   error or an open takeover question.
 - The Settings card always lists Chrome and Aside. Aside reads "Not available on this computer" until the host lists it.
   The popup takes the browser name from `detectBrowserFamilyAndVersion`, so Aside detection reaches it without a change here.
-- The host does not learn whether file URL access is on. The card says where to find the switch, and the popup shows its state.
+- The card says where to find the switch for file URLs until every connected profile reports that it is on.
+
+## Pause and file URL access
+Second change, on `goat2` at `97138a6d6c`.
+
+- "Pause GOAT" takes every tab GOAT controls and refuses `open_tab` and `claim_user_tab` with `user_in_control` and nothing sent. A tab
+  that was being opened at that moment goes to the person at once. "Resume GOAT" hands back every tab.
+- A single tab can still be handed back during a pause. GOAT can then use that tab and no other.
+- The pause is kept in `storage.local`. It outlives the service worker, an update of the extension and a restart of the browser.
+  `storage.session` would end it with an update, without the person asking for that.
+- The state belongs to `HumanYieldManager`, which already fences what a person controls.
+- The extension's hello says `fileSchemeAccess`, and the bridge status passes it on per profile. Chrome reloads the extension when the
+  person changes the switch, so the value of the hello stays true. An older extension or a browser without the switch sends nothing, and
+  the card then says nothing about it.
 
 ## Follow-up
-- Send `fileSchemeAccess` in the extension's hello and return it in the bridge status, then show it per profile in the card.
-- A pause that also holds for new tabs, and state changes pushed to the popup in place of polling.
+- State changes pushed to the popup in place of polling.
 
 ## Verification
 - `pnpm --filter @goat2/chrome-extension typecheck`, `test`, `build`, `lint:bundle` and `test:e2e`.

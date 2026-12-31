@@ -2,6 +2,7 @@
 
 import { findScript, type ScriptCatalog } from "@goat2/browser-core/scriptCatalog";
 import type { PersistentIdentityStore, ProfileIdentity } from "./auth.ts";
+import { AGENT_PAUSED_KEY } from "./backgroundState.ts";
 import type { BrowserRuntimeCapabilities } from "./browserRuntime.ts";
 import type { DebuggerManager } from "./debugger.ts";
 import type { DownloadGuardManager } from "./downloads.ts";
@@ -14,6 +15,7 @@ import {
   isRecord,
   type BridgeUiSnapshot,
   type CdpCallFrame,
+  type ExternalTabSummary,
   type LifecycleReqFrame,
   type UiMessage,
 } from "./protocol.ts";
@@ -116,6 +118,35 @@ export function isUiMessage(value: unknown): value is UiMessage {
   return typeof type === "string" && type.startsWith("goat.ui.");
 }
 
+/** Gets the agent a tab unless the person paused it. One that was on its way when they did is theirs at once. */
+async function takeTabUnlessPaused(
+  { humanYield }: BridgeRoutesDeps,
+  take: () => Promise<ExternalTabSummary>,
+): Promise<ExternalTabSummary> {
+  if (humanYield.isAgentPaused()) {
+    throw new BridgeOperationError({
+      code: "user_in_control",
+      message: "The person paused GOAT in this browser. Wait until they resume it.",
+      nothingSent: true,
+    });
+  }
+  const tab = await take();
+  if (humanYield.isAgentPaused()) await humanYield.triggerYield(tab.externalTabId, "take_over_button");
+  return tab;
+}
+
+/** Pauses or resumes the agent as a whole, and gives every tab it controls to the person or back. */
+async function setAgentPaused(deps: BridgeRoutesDeps, paused: boolean): Promise<void> {
+  deps.humanYield.setAgentPaused(paused);
+  const { controlledTabs } = await deps.buildUiSnapshot();
+  await Promise.all(
+    controlledTabs
+      .filter((tab) => tab.paused !== paused)
+      .map(({ tabId }) => (paused ? deps.humanYield.triggerYield(tabId, "take_over_button") : deps.humanYield.handBack(tabId))),
+  );
+  await deps.api.storage.local.set({ [AGENT_PAUSED_KEY]: paused });
+}
+
 export async function handleLifecycleReqHelper(
   deps: BridgeRoutesDeps,
   req: LifecycleReqFrame,
@@ -125,7 +156,7 @@ export async function handleLifecycleReqHelper(
     case "open_tab": {
       const threadKey = readString(payload, "threadKey", "default");
       const url = readRequiredString(payload, "url");
-      return deps.tabLifecycle.openTab(threadKey, url);
+      return takeTabUnlessPaused(deps, () => deps.tabLifecycle.openTab(threadKey, url));
     }
     case "list_tabs":
       return deps.tabLifecycle.listTabs();
@@ -135,13 +166,15 @@ export async function handleLifecycleReqHelper(
       const expectedUrl = readOptionalString(payload, "expectedUrl");
       const expectedOrigin = readOptionalString(payload, "expectedOrigin");
       const expectedTitle = readOptionalString(payload, "expectedTitle");
-      return deps.tabLifecycle.claimUserTab({
-        threadKey,
-        externalTabId,
-        ...(expectedUrl !== undefined ? { expectedUrl } : {}),
-        ...(expectedOrigin !== undefined ? { expectedOrigin } : {}),
-        ...(expectedTitle !== undefined ? { expectedTitle } : {}),
-      });
+      return takeTabUnlessPaused(deps, () =>
+        deps.tabLifecycle.claimUserTab({
+          threadKey,
+          externalTabId,
+          ...(expectedUrl !== undefined ? { expectedUrl } : {}),
+          ...(expectedOrigin !== undefined ? { expectedOrigin } : {}),
+          ...(expectedTitle !== undefined ? { expectedTitle } : {}),
+        }),
+      );
     }
     case "attach_tab": {
       const tabId = readRequiredNumber(payload, "externalTabId", "tabId");
@@ -307,6 +340,9 @@ export async function handleUiMessageHelper(
       return deps.buildUiSnapshot();
     case "goat.ui.hand_back_tab":
       deps.humanYield.handBack(message.tabId);
+      return deps.buildUiSnapshot();
+    case "goat.ui.set_agent_paused":
+      await setAgentPaused(deps, message.paused === true);
       return deps.buildUiSnapshot();
     case "goat.ui.detach_all":
       await deps.debuggerManager.detachAll();

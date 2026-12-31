@@ -18,6 +18,8 @@ import type { TabLifecycleManager, TabLifecycleSessionSnapshot } from "./tabLife
 import type { UrlGuard } from "./urlGuard.ts";
 
 export const SESSION_STATE_KEY = "goatBridge.sessionState";
+/** In local storage: a pause also outlives an update of the extension and a restart of the browser. */
+export const AGENT_PAUSED_KEY = "goatBridge.agentPaused";
 
 export interface PersistedSessionState {
   readonly agentTabIds: readonly number[];
@@ -71,7 +73,7 @@ function filterStringRecord(obj: Record<string, unknown>): Record<string, string
 
 export function computeEffectiveStatus(deps: Pick<BridgeStateDeps, "nativePort" | "humanYield">): BridgeConnectionStatus {
   const base = deps.nativePort.getStatus();
-  if (base === "on" && deps.humanYield.hasAnyPausedTab()) {
+  if (base === "on" && (deps.humanYield.isAgentPaused() || deps.humanYield.hasAnyPausedTab())) {
     return "paused";
   }
   return base;
@@ -165,6 +167,7 @@ export async function buildUiSnapshotHelper(deps: BridgeStateDeps): Promise<Brid
 
   return {
     status: effectiveStatus,
+    agentPaused: deps.humanYield.isAgentPaused(),
     profileLabel: identity.profileLabel,
     instanceIdShort: identity.instanceId.slice(0, 6),
     profileKey: deps.nativePort.getProfileKey(),
@@ -184,6 +187,8 @@ export async function buildUiSnapshotHelper(deps: BridgeStateDeps): Promise<Brid
 }
 
 export async function rehydrateSessionStateHelper(deps: BridgeStateDeps): Promise<void> {
+  const kept = await deps.api.storage.local.get([AGENT_PAUSED_KEY]);
+  deps.humanYield.rehydrateAgentPause(kept[AGENT_PAUSED_KEY] === true);
   const sessionArea = deps.api.storage.session;
   if (!sessionArea) return;
   try {

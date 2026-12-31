@@ -212,6 +212,7 @@ export class BridgeController {
           ...computeAdvertisedCapabilities(this.capabilities),
           ...(this.capabilities.hasDebugger ? [SCRIPT_CATALOG_CAPABILITY] : []),
         ],
+        getFileSchemeAccess: () => (this.capabilities.hasAllowedFileSchemeAccess ? this.cachedFileSchemeAllowed : undefined),
         identityStore: this.identityStore,
       },
       {

@@ -3,12 +3,11 @@
 import type { BridgeUiSnapshot } from "../protocol.ts";
 
 export interface PopupView {
-  readonly connection: "connected" | "waiting" | "disconnected";
+  readonly connection: "connected" | "paused" | "waiting" | "disconnected";
   readonly title: string;
   readonly detail: string;
-  readonly action: "take_over" | "hand_back" | "reconnect";
+  readonly action: "pause" | "resume" | "reconnect";
   readonly actionLabel: string;
-  readonly actionEnabled: boolean;
   /** GOAT can only let this extension in once it knows the ID. */
   readonly needsExtensionId: boolean;
 }
@@ -27,7 +26,7 @@ const NEXT_STEP: Readonly<Record<string, string>> = {
 const tabs = (count: number): string => (count === 1 ? "1 tab" : `${count} tabs`);
 
 export function buildPopupView(snapshot: BridgeUiSnapshot | null, browserName: string): PopupView {
-  const reconnect = { action: "reconnect", actionLabel: "Try again", actionEnabled: true } as const;
+  const reconnect = { action: "reconnect", actionLabel: "Try again" } as const;
   if (snapshot === null) {
     return {
       ...reconnect,
@@ -59,24 +58,29 @@ export function buildPopupView(snapshot: BridgeUiSnapshot | null, browserName: s
 
   const held = snapshot.controlledTabs.filter((tab) => tab.paused).length;
   const active = snapshot.controlledTabs.length - held;
-  const connected = { connection: "connected", title: "Connected", needsExtensionId: false } as const;
-  if (active === 0 && held > 0) {
+  if (snapshot.agentPaused) {
     return {
-      ...connected,
-      detail: `You have control of ${tabs(held)}. GOAT waits until you hand ${held === 1 ? "it" : "them"} back.`,
-      action: "hand_back",
-      actionLabel: `Hand back ${tabs(held)}`,
-      actionEnabled: true,
+      connection: "paused",
+      title: "Paused",
+      detail:
+        active === 0
+          ? `GOAT cannot open or use tabs in ${browserName} until you resume.`
+          : `GOAT can use ${tabs(active)} in ${browserName} that you handed back. It cannot open or use others.`,
+      action: "resume",
+      actionLabel: "Resume GOAT",
+      needsExtensionId: false,
     };
   }
+  const yours = held === 0 ? "" : ` You have control of ${tabs(held)}.`;
   return {
-    ...connected,
+    connection: "connected",
+    title: "Connected",
     detail:
-      active === 0
+      active + held === 0
         ? `GOAT controls no tabs in ${browserName}. Tabs it opens or uses appear here.`
-        : `GOAT controls ${tabs(active)} in ${browserName}.${held > 0 ? ` You have control of ${tabs(held)}.` : ""}`,
-    action: "take_over",
-    actionLabel: active === 0 ? "Take over" : `Take over ${tabs(active)}`,
-    actionEnabled: active > 0,
+        : `GOAT controls ${active === 0 ? "no tabs" : tabs(active)} in ${browserName}.${yours}`,
+    action: "pause",
+    actionLabel: "Pause GOAT",
+    needsExtensionId: false,
   };
 }

@@ -6,10 +6,8 @@ import pageScripts from "virtual:goat2-page-scripts";
 import { detectBrowserFamilyAndVersion, validateExtensionIdForBrowser } from "../auth.ts";
 import { BridgeController, DEFERRED_RELOAD_ALARM_NAME, SESSION_STATE_KEY } from "../background.ts";
 import { handleLifecycleReqHelper, withCatalogScript } from "../backgroundRoutes.ts";
-import {
-  computeAdvertisedCapabilities,
-  detectRuntimeCapabilities,
-} from "../browserRuntime.ts";
+import { computeAdvertisedCapabilities, detectRuntimeCapabilities } from "../browserRuntime.ts";
+import { HumanYieldManager } from "../humanYield.ts";
 import {
   BROWSER_TARGETS,
   EXPECTED_EXTENSION_CSP,
@@ -222,23 +220,32 @@ describe("browserRuntime & auth: cross-browser detection and safe boot without C
     };
 
     const caps = detectRuntimeCapabilities(minimalSafariApi);
-    expect(caps.hasDebugger).toBe(false);
-    expect(caps.hasTabGroups).toBe(false);
-    expect(caps.hasDownloads).toBe(false);
-    expect(caps.supportsOptionalDownloads).toBe(false);
-    expect(caps.hasStorageSession).toBe(false);
-    expect(caps.hasWebNavigation).toBe(true);
-    const advertised = computeAdvertisedCapabilities(caps);
-    expect(advertised).toContain("dns_rebinding_guard");
-    expect(advertised).toContain("web_navigation_guard");
-    expect(advertised).not.toContain("cdp_flat_session_125");
-    expect(advertised).not.toContain("tab_groups");
-    expect(advertised).not.toContain("dynamic_downloads");
-    expect(advertised).not.toContain("web_request_guard");
+    expect(caps).toMatchObject({ hasDebugger: false, hasTabGroups: false, hasDownloads: false, supportsOptionalDownloads: false, hasStorageSession: false, hasWebNavigation: true });
+    expect([...computeAdvertisedCapabilities(caps)].sort()).toEqual(["dns_rebinding_guard", "web_navigation_guard"]);
 
     const controller = new BridgeController(minimalSafariApi);
     await expect(controller.start()).resolves.toBeUndefined();
     controller.nativePort.disconnect();
+
+    // The person's pause holds in the next worker, which has no session state to read.
+    const [hear] = vi.mocked(minimalSafariApi.runtime.onMessage.addListener).mock.calls[0]!;
+    const reply = await new Promise((resolve) => hear({ type: "goat.ui.set_agent_paused", paused: true }, { id: minimalSafariApi.runtime.id }, resolve));
+    expect(reply).toMatchObject({ ok: true, data: { agentPaused: true } });
+    const next = new BridgeController(minimalSafariApi);
+    await next.start();
+    next.nativePort.disconnect();
+    expect(next.humanYield.isAgentPaused()).toBe(true);
+  });
+
+  it("gives the person a tab that was being opened when they paused, and opens no other", async () => {
+    const emitYield = vi.fn();
+    const humanYield = new HumanYieldManager({ emitYield, emitResume: vi.fn(), detachTabOnYield: async () => {} });
+    const openTab = vi.fn(async () => (humanYield.setAgentPaused(true), { externalTabId: 7 }));
+    const open = () => handleLifecycleReqHelper({ humanYield, tabLifecycle: { openTab } } as never, { v: 1, t: "lifecycle.req", reqId: "r", deadlineMs: 0, budgetMs: 0, op: "open_tab", payload: { url: "https://example.com/" } });
+    await open();
+    expect(emitYield).toHaveBeenCalledWith(expect.objectContaining({ tabId: 7 }));
+    await expect(open()).rejects.toMatchObject({ code: "user_in_control", nothingSent: true });
+    expect(openTab).toHaveBeenCalledTimes(1);
   });
 
   it("runs its own copy of a page script only when the host names that very copy", () => {

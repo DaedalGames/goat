@@ -217,6 +217,7 @@ export class HumanYieldManager {
   private readonly activeOverlayTabs = new Set<number>();
   private readonly activeWatcherTabs = new Set<number>();
   private readonly unusedTabs = new Set<number>();
+  private agentPaused = false;
 
   constructor(callbacks: HumanYieldCallbacks, clock: ClockAdapter = SYSTEM_CLOCK) {
     this.callbacks = callbacks;
@@ -236,6 +237,21 @@ export class HumanYieldManager {
     for (const tabId of tabIds) {
       this.mustLookAgainTabs.add(tabId);
     }
+  }
+
+  /** Brings back the pause of an earlier service worker, without the callbacks that would save the state again. */
+  rehydrateAgentPause(paused: boolean): void {
+    this.agentPaused = paused;
+  }
+
+  /** Whether the person keeps the agent from opening and claiming tabs. Each tab has its own pause besides. */
+  isAgentPaused(): boolean {
+    return this.agentPaused;
+  }
+
+  setAgentPaused(paused: boolean): void {
+    this.agentPaused = paused;
+    this.callbacks.onPauseStateChanged?.(this.getPausedTabIds());
   }
 
   getPausedTabIds(): number[] {
