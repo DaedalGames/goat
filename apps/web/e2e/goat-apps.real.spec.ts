@@ -349,6 +349,54 @@ test.describe("keeping work", () => {
     for (const page of pages) await page.context().close();
   });
 
+  test("steady work in two windows is stored within 5 seconds, and goes on by itself after a host that died", async ({ browser, rig }) => {
+    await install(rig, CANVAS, NOVEL);
+    const pages = [await newWindow(browser, rig), await newWindow(browser, rig), await newWindow(browser, rig)] as const;
+    const refused: number[] = [];
+    for (const page of pages) page.on("response", (answer) => { if (/storage\/(set|delete)$/.test(answer.url()) && !answer.ok()) refused.push(answer.status()); });
+    const novel = await openTab(pages[0], NOVEL);
+    const boards = [await openTab(pages[1], CANVAS), await openTab(pages[2], CANVAS)] as const;
+    await startWriting(novel);
+    await writer(novel).fill("");
+    await novelSaved(novel);
+    for (const [frame, text] of [[boards[0], /^Choose Team$/], [boards[1], /^Connect a repository$/]] as const) {
+      await canvasSaved(frame);
+      await frame.locator("[data-layer-id]", { hasText: text }).last().click();
+    }
+    const read = async () => Math.max(0, ...((await stored(novel, "goat-novel/book/demo"))?.value.match(/나+/g) ?? []).map((run) => run.length));
+    const typed: number[] = [];
+    const late = { novel: 0, canvas: 0 };
+    const since = [0, 0];
+    const work = async (ms: number, measure: boolean) => {
+      for (const end = performance.now() + ms; performance.now() < end;) {
+        await novel.page().keyboard.insertText("나");
+        typed.push(performance.now());
+        if (typed.length % 5 === 0) await Promise.all(boards.map((frame) => frame.page().keyboard.press(typed.length % 10 ? "ArrowLeft" : "ArrowRight")));
+        if (!measure) continue;
+        const first = typed[await read()];
+        if (first) late.novel = Math.max(late.novel, performance.now() - first);
+        for (const [n, frame] of boards.entries()) {
+          if (await frame.getByTestId("save-status").textContent() === "Saved") since[n] = 0;
+          else late.canvas = Math.max(late.canvas, performance.now() - (since[n] ||= performance.now()));
+        }
+      }
+    };
+    await work(75_000, true);
+    test.info().annotations.push({ type: "longest time without a save", description: JSON.stringify({ ...late, keys: typed.length }) });
+    expect(refused).toEqual([]);
+    expect(Math.max(late.novel, late.canvas)).toBeLessThan(5000);
+
+    await Promise.all([work(4000, false), rig.stopHost("SIGKILL")]);
+    await expect(novel.getByRole("alert")).toContainText("저장 실패");
+    const back = rig.startHost();
+    await work(15_000, false);
+    await back;
+    await expect(novel.getByRole("alert")).toHaveCount(0);
+    await Promise.all(boards.map(canvasSaved));
+    await expect.poll(read).toBe(typed.length);
+    for (const page of pages) await page.context().close();
+  });
+
   test("a host killed during a save shows it in both apps, and the typed work stays until it is saved", async ({ page, rig }) => {
     await install(rig, CANVAS, NOVEL);
     await goat(page, rig);

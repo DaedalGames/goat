@@ -12,7 +12,7 @@ export default defineConfig({
   outputDir: "e2e/.results/goat-apps-real",
   workers: 1,
   retries: 0,
-  grepInvert: hour ? undefined : /@hour|@desktop/,
+  grepInvert: hour || process.env.GOAT2_E2E_DESKTOP ? undefined : /@hour|@desktop/,
   timeout: hour ? 80 * 60_000 : 180_000,
   expect: { timeout: 60_000, toPass: { timeout: 60_000 } },
   use: { browserName: "chromium", viewport: { width: 1440, height: 900 }, actionTimeout: 15_000, launchOptions: { executablePath: process.env.GOAT2_PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH } },
