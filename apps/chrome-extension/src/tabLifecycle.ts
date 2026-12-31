@@ -37,6 +37,9 @@ async function onceDropped<T>(op: () => Promise<T>): Promise<T> {
   }
 }
 
+const hostGoneError = (nothingSent: boolean): BridgeOperationError =>
+  new BridgeOperationError({ code: "disconnected", message: "The host went away while the tab was being opened.", nothingSent });
+
 export interface TabLifecycleChromeApi {
   readonly getTab: (tabId: number) => Promise<chrome.tabs.Tab | null>;
   readonly queryTabs: (query: chrome.tabs.QueryInfo) => Promise<chrome.tabs.Tab[]>;
@@ -58,6 +61,8 @@ export interface TabLifecycleCallbacks {
   readonly emitTabUpdated: (frame: TabUpdatedFrame) => void;
   readonly emitTabRemoved: (frame: TabRemovedFrame) => void;
   readonly onTabDraggedOut: (tabId: number) => Promise<void>;
+  /** Whether the person took this very tab, other than by pausing the agent as a whole. */
+  readonly isHeldByPerson?: (tabId: number) => boolean;
   readonly onSessionStateChanged?: (snapshot: TabLifecycleSessionSnapshot) => void;
 }
 
@@ -81,8 +86,9 @@ export class TabLifecycleManager {
   private readonly expectedGroupByTabId = new Map<number, number>();
   private groupQueue: Promise<void> = Promise.resolve();
   private readonly making = new Set<Promise<unknown>>();
-  /** Counts the host's connections, so a tab being made knows that nobody waits for it any more. */
-  private connection = 0;
+  /** Counts the withdrawals, so a tab being made knows that it is not wanted any more, also when the next one is again. */
+  private withdrawals = 0;
+  private withdrawalError = hostGoneError;
 
   constructor(
     api: TabLifecycleChromeApi,
@@ -177,7 +183,7 @@ export class TabLifecycleManager {
    * (skipping pinned tabs).
    */
   async openTab(threadKey: string, url: string): Promise<ExternalTabSummary> {
-    const made = this.makeTab(threadKey, url, this.connection);
+    const made = this.makeTab(threadKey, url, this.withdrawals);
     this.making.add(made);
     return made.finally(() => this.making.delete(made));
   }
@@ -188,17 +194,22 @@ export class TabLifecycleManager {
 
   /** The host went away: tabs it asked for a moment ago go too, and then the groups left empty. */
   async handleHostGone(): Promise<void> {
-    this.connection += 1;
+    this.withdrawOpenings(hostGoneError);
     await Promise.allSettled(this.making);
     await this.dissolveEmptyAgentGroups();
   }
 
-  private assertStillWanted(connection: number, nothingSent: boolean): void {
-    if (connection === this.connection) return;
-    throw new BridgeOperationError({ code: "disconnected", message: "The host went away while the tab was being opened.", nothingSent });
+  /** The tabs being opened are not wanted any more: each closes again, or is never created. */
+  withdrawOpenings(error: (nothingSent: boolean) => BridgeOperationError): void {
+    this.withdrawals += 1;
+    this.withdrawalError = error;
   }
 
-  private async makeTab(threadKey: string, url: string, connection: number): Promise<ExternalTabSummary> {
+  private assertStillWanted(withdrawals: number, nothingSent: boolean): void {
+    if (withdrawals !== this.withdrawals) throw this.withdrawalError(nothingSent);
+  }
+
+  private async makeTab(threadKey: string, url: string, withdrawals: number): Promise<ExternalTabSummary> {
     const allowFileScheme = await this.api.isAllowedFileSchemeAccess().catch(() => false);
     const check = this.urlGuard.checkUrl(url, { allowFileScheme, allowAboutBlank: true });
     if (!check.allowed) {
@@ -209,7 +220,7 @@ export class TabLifecycleManager {
       });
     }
 
-    this.assertStillWanted(connection, true);
+    this.assertStillWanted(withdrawals, true);
     const failed = (message: string, nothingSent: boolean) =>
       new BridgeOperationError({ code: "open_tab_failed", message, nothingSent });
     // Rejects when no tab came to be, for example while the browser has no window.
@@ -237,10 +248,10 @@ export class TabLifecycleManager {
     this.notifyStateChanged();
     const refreshed = (await this.api.getTab(tabId)) ?? created;
     const summary = await this.buildSummary(refreshed, check.normalizedOrigin, assignedGroupId);
-    if (connection !== this.connection) {
+    if (withdrawals !== this.withdrawals) {
       // One that another thread took over belongs to that thread.
       if (this.threadByTabId.get(tabId) === threadKey) await this.closeTab(tabId, { unlessWatched: true });
-      this.assertStillWanted(connection, false);
+      this.assertStillWanted(withdrawals, false);
     }
     return summary;
   }
@@ -411,20 +422,28 @@ export class TabLifecycleManager {
       return;
     }
 
+    // Asked right before each step, also after a drag: a tab the person went to, dragged out or took is theirs to keep.
+    const isTheirs = async (): Promise<boolean> => {
+      if (options.unlessWatched !== true) return false;
+      const now = await this.api.getTab(externalTabId);
+      return now?.active === true || (now !== null && this.isOutOfGroup(externalTabId, now)) || this.callbacks.isHeldByPerson?.(externalTabId) === true;
+    };
+    let isKept = false;
     await this.enqueueGroupOp(async () => {
+      isKept = await isTheirs();
+      if (isKept) return;
       if (tab.groupId !== undefined && tab.groupId !== TAB_GROUP_ID_NONE) {
         // Clear expected group before ungrouping so our own ungroup does not look like a user drag-out.
         this.expectedGroupByTabId.delete(externalTabId);
         await onceDropped(() => this.api.ungroupTab(externalTabId)).catch(() => {});
       }
     });
+    if (isKept) return;
     // Unloading skips "leave this page?". A page a person may have used keeps asking, without holding up other tabs.
     const skipsQuestion = this.isAgentOwned(externalTabId) && options.unusedByPerson === true;
     const unloaded = skipsQuestion ? await this.api.discardTab?.(externalTabId).catch(() => undefined) : undefined;
-    let isKept = false;
     await onceDropped(async () => {
-      // Asked right before, also after a drag: a tab the person went to is theirs to keep.
-      isKept = options.unlessWatched === true && (await this.api.getTab(externalTabId))?.active === true;
+      isKept = await isTheirs();
       if (!isKept) await this.api.removeTab(unloaded?.id ?? externalTabId);
     });
     if (isKept) return;

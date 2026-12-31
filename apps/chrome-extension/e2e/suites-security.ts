@@ -62,8 +62,7 @@ export async function runSuite4HumanYieldAndMustLookAgain(
     assert.equal(blockedReattach.error?.code, "user_in_control");
 
     // 4b. Trigger real "Hand back" via loaded extension popup.html -> emits human.resume
-    const handBackReply = await tell({ type: "goat.ui.hand_back_tab", tabId });
-    assert.equal(handBackReply.ok, true, "popup Hand back message must succeed");
+    assert.equal((await tell({ type: "goat.ui.hand_back_tab", tabId })).ok, true, "popup Hand back message must succeed");
 
     await harness.waitForEvent((f) => f["t"] === "human.resume" && f["tabId"] === tabId);
 
@@ -71,8 +70,7 @@ export async function runSuite4HumanYieldAndMustLookAgain(
     const staleMutation = await harness.cdpCall(tabId, "Runtime.evaluate", {
       expression: `document.getElementById("action-btn").click()`,
     });
-    assert.equal(staleMutation.error?.code, "stale_generation");
-    assert.equal(staleMutation.error?.nothingSent, true);
+    assert.deepEqual([staleMutation.error?.code, staleMutation.error?.nothingSent], ["stale_generation", true]);
 
     // Fresh observation clears mustLookAgain -> follow-up mutation succeeds
     assertOkResult(await harness.cdpCall(tabId, "Accessibility.getFullAXTree"), "fresh observe clears mustLookAgain");

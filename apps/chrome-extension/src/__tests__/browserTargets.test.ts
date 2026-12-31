@@ -226,28 +226,29 @@ describe("browserRuntime & auth: cross-browser detection and safe boot without C
     const [hear] = vi.mocked(minimalSafariApi.runtime.onMessage.addListener).mock.calls[0]!;
     const tell = (message: object) => new Promise((resolve) => hear(message, { id: minimalSafariApi.runtime.id }, resolve));
     await tell({ type: "goat.ui.take_over_tab", tabId: 5 });
+    let answer = (_allowed: boolean): void => {};
+    Object.assign(minimalSafariApi, { extension: { isAllowedFileSchemeAccess: vi.fn(async () => false).mockReturnValueOnce(new Promise((resolve) => (answer = resolve))) } });
+    const opening = controller.tabLifecycle.openTab("t", "https://example.com/");
     const pause = tell({ type: "goat.ui.set_agent_paused", paused: true });
     await tell({ type: "goat.ui.set_agent_paused", paused: false });
+    answer(false);
+    await expect(opening).rejects.toMatchObject({ code: "user_in_control", nothingSent: true });
     expect([5, 6].map((tabId) => controller.humanYield.isPaused(tabId))).toEqual([true, false]);
-    expect([await pause, await tell({ type: "goat.ui.set_agent_paused", paused: true })]).toMatchObject([{ ok: true }, { data: { agentPaused: true } }]);
+    vi.spyOn(minimalSafariApi.storage.local, "set").mockRejectedValueOnce(new Error("full"));
+    expect([await pause, await tell({ type: "goat.ui.set_agent_paused", paused: true })]).toMatchObject([{ ok: true }, { data: { agentPaused: true, agentPauseSaved: false } }]);
+    expect(await tell({ type: "goat.ui.get_status" })).toMatchObject({ data: { agentPaused: true, agentPauseSaved: true } });
     const next = new BridgeController(minimalSafariApi);
     await next.start();
     next.nativePort.disconnect();
     expect(next.humanYield.isAgentPaused()).toBe(true);
   });
 
-  it("keeps every tab from a paused agent but those handed back since, one that was being opened too", async () => {
+  it("keeps every tab from a paused agent but those handed back since", async () => {
     const humanYield = new HumanYieldManager({ emitYield: vi.fn(), emitResume: vi.fn(), detachTabOnYield: async () => {} });
-    const openTab = vi.fn(async () => (humanYield.setAgentPause([]), { externalTabId: 7 }));
-    const closeTab = vi.fn();
-    const open = () => handleLifecycleReqHelper({ humanYield, tabLifecycle: { openTab, closeTab } } as never, { v: 1, t: "lifecycle.req", reqId: "r", deadlineMs: 0, budgetMs: 0, op: "open_tab", payload: { url: "https://example.com/" } });
-    await expect(open()).rejects.toMatchObject({ code: "open_tab_failed", nothingSent: false });
-    expect(closeTab).toHaveBeenCalledWith(7, { unlessWatched: true });
+    humanYield.setAgentPause([]);
     humanYield.handBack(8);
-    expect([7, 8, 9].map((tabId) => humanYield.isPaused(tabId))).toEqual([true, false, true]);
-    expect(() => humanYield.assertCommandAllowed(9, "Accessibility.getFullAXTree")).toThrow(expect.objectContaining({ code: "user_in_control" }));
-    await expect(open()).rejects.toMatchObject({ code: "user_in_control", nothingSent: true });
-    expect(openTab).toHaveBeenCalledTimes(1);
+    expect([7, 8].map((tabId) => humanYield.isPaused(tabId))).toEqual([true, false]);
+    await expect(handleLifecycleReqHelper({ humanYield } as never, { v: 1, t: "lifecycle.req", reqId: "r", deadlineMs: 0, budgetMs: 0, op: "open_tab" })).rejects.toMatchObject({ code: "user_in_control", nothingSent: true });
   });
 
   it("runs its own copy of a page script only when the host names that very copy", () => {

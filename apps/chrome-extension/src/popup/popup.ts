@@ -110,16 +110,10 @@ function render(snapshot: BridgeUiSnapshot | null): void {
   if (snapshot) setText(getEl("profile-meta"), `${snapshot.profileLabel} · v${snapshot.extensionVersion}`);
 }
 
-function failureNotice(message: UiMessage): string {
-  return message.type === "goat.ui.set_agent_paused" && message.paused
-    ? "GOAT is paused, but this could not be saved and may end by itself. Resume and pause again to save it."
-    : "That did not work. Try again.";
-}
-
 /** Sends the message, then shows the state after it: an older answer must not undo a newer one. */
 async function run(message?: UiMessage): Promise<void> {
   pending += 1;
-  if (message) notice = (await sendUiMessage(message)) ? "" : failureNotice(message);
+  if (message) notice = (await sendUiMessage(message)) ? "" : "That did not work. Try again.";
   const snapshot = await sendUiMessage({ type: "goat.ui.get_status" });
   pending -= 1;
   if (pending === 0) render(snapshot);

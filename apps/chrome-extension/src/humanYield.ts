@@ -219,6 +219,8 @@ export class HumanYieldManager {
   private readonly unusedTabs = new Set<number>();
   /** While the agent as a whole is paused, the tabs that pause took from it. */
   private agentPause: Set<number> | null = null;
+  /** Whether the pause, if there is one, outlives this service worker. */
+  isAgentPauseSaved = true;
   private pauseChanges: Promise<unknown> = Promise.resolve();
   /** The tabs handed back one by one while the agent as a whole is paused. */
   private readonly releasedTabs = new Set<number>();
@@ -246,6 +248,7 @@ export class HumanYieldManager {
   /** Brings back the pause of an earlier service worker, without the callbacks that would save the state again. */
   rehydrateAgentPause(takenTabIds: readonly number[] | null): void {
     this.agentPause = takenTabIds && new Set(takenTabIds);
+    if (takenTabIds === null) this.isAgentPauseSaved = true;
   }
 
   /** Whether the person paused the agent as a whole. No tab is the agent's then but those handed back since. */
@@ -256,6 +259,10 @@ export class HumanYieldManager {
   /** The tabs the pause took that are still held for it alone: one handed back, or taken by the person since, is not. */
   getTabsTakenByPause(): number[] {
     return [...(this.agentPause ?? [])].filter((tabId) => this.pausedTabs.has(tabId));
+  }
+
+  isHeldByPerson(tabId: number): boolean {
+    return this.pausedTabs.has(tabId) && this.agentPause?.has(tabId) !== true;
   }
 
   setAgentPause(takenTabIds: readonly number[] | null): void {

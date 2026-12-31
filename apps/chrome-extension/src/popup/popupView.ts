@@ -36,7 +36,8 @@ export function buildPopupView(snapshot: BridgeUiSnapshot | null, browserName: s
       needsExtensionId: false,
     };
   }
-  const stillPaused = snapshot.agentPaused ? ` GOAT is paused in ${browserName}, and stays so until you resume.` : "";
+  const unsaved = snapshot.agentPauseSaved ? "" : " The pause could not be saved yet and may end by itself. Keep this open while it tries again.";
+  const stillPaused = snapshot.agentPaused ? ` GOAT is paused in ${browserName}.${unsaved || " It stays so until you resume."}` : "";
   if (snapshot.status === "connecting") {
     return {
       ...reconnect,
@@ -64,9 +65,9 @@ export function buildPopupView(snapshot: BridgeUiSnapshot | null, browserName: s
       connection: "paused",
       title: "Paused",
       detail:
-        active === 0
+        (active === 0
           ? `GOAT cannot open or use tabs in ${browserName} until you resume.`
-          : `GOAT can use ${tabs(active)} in ${browserName} that you handed back. It cannot open or use others.`,
+          : `GOAT can use ${tabs(active)} in ${browserName} that you handed back. It cannot open or use others.`) + unsaved,
       action: "resume",
       actionLabel: "Resume GOAT",
       needsExtensionId: false,

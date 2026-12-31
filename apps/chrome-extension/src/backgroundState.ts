@@ -172,6 +172,7 @@ export async function buildUiSnapshotHelper(deps: BridgeStateDeps): Promise<Brid
   return {
     status: effectiveStatus,
     agentPaused: deps.humanYield.isAgentPaused(),
+    agentPauseSaved: deps.humanYield.isAgentPauseSaved,
     profileLabel: identity.profileLabel,
     instanceIdShort: identity.instanceId.slice(0, 6),
     profileKey: deps.nativePort.getProfileKey(),

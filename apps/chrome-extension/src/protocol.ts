@@ -343,6 +343,8 @@ export interface BridgeUiSnapshot {
   readonly status: BridgeConnectionStatus;
   /** The person keeps GOAT from taking any tab until they resume. */
   readonly agentPaused: boolean;
+  /** False while a pause could not be saved, so it would end with this service worker. */
+  readonly agentPauseSaved: boolean;
   readonly profileLabel: string;
   readonly instanceIdShort: string;
   readonly profileKey: string | null;

@@ -117,44 +117,41 @@ export function isUiMessage(value: unknown): value is UiMessage {
   return typeof type === "string" && type.startsWith("goat.ui.");
 }
 
-function assertAgentNotPaused({ humanYield }: BridgeRoutesDeps): void {
-  if (!humanYield.isAgentPaused()) return;
-  throw new BridgeOperationError({
-    code: "user_in_control",
+/** For work the pause stops. Once a page may have loaded, the host is not told of a refusal. */
+const agentPausedError = (nothingSent: boolean): BridgeOperationError =>
+  new BridgeOperationError({
+    code: nothingSent ? "user_in_control" : "open_tab_failed",
     message: "The person paused GOAT in this browser. Wait until they resume it.",
-    nothingSent: true,
+    nothingSent,
   });
+
+function assertAgentNotPaused({ humanYield }: BridgeRoutesDeps): void {
+  if (humanYield.isAgentPaused()) throw agentPausedError(true);
+}
+
+/** Keeps the pause for the next worker. One that cannot be saved holds in this worker, and the popup says so and has it tried again. */
+async function savePause({ api, humanYield }: BridgeRoutesDeps): Promise<void> {
+  humanYield.isAgentPauseSaved = await api.storage.local.set({ [AGENT_PAUSED_KEY]: true }).then(() => true, () => false);
 }
 
 /** Takes every tab from the agent, or gives it back those the pause took. A tab the person held before stays theirs. */
 async function setAgentPaused(deps: BridgeRoutesDeps, paused: boolean): Promise<void> {
   const { humanYield, debuggerManager } = deps;
-  const save = () => deps.api.storage.local.set({ [AGENT_PAUSED_KEY]: paused });
-  if (paused === humanYield.isAgentPaused()) return save();
   if (!paused) {
-    await save();
+    await deps.api.storage.local.set({ [AGENT_PAUSED_KEY]: false });
     const taken = humanYield.getTabsTakenByPause();
     humanYield.setAgentPause(null);
     for (const tabId of taken) humanYield.handBack(tabId);
     return;
   }
+  if (humanYield.isAgentPaused()) return savePause(deps);
   // Nothing waits between choosing the tabs and taking them, or one the person takes meanwhile would count as the pause's.
   humanYield.setAgentPause([]);
+  deps.tabLifecycle.withdrawOpenings(agentPausedError);
   const taken = [...controlledTabIds(deps)].filter((tabId) => !humanYield.getPauseState(tabId) && !debuggerManager.isUserCanceled(tabId));
   const yields = taken.map((tabId) => humanYield.triggerYield(tabId, "take_over_button"));
   humanYield.setAgentPause(taken);
-  await Promise.all([save(), ...yields]);
-}
-
-/** Closes it again unless the person took it or looks at it. Its page may have loaded, so the host is not told of a refusal. */
-async function dropTabOpenedDuringPause({ humanYield, tabLifecycle }: BridgeRoutesDeps, tabId: number): Promise<never> {
-  const isTheirs = humanYield.getPauseState(tabId) !== undefined && !humanYield.getTabsTakenByPause().includes(tabId);
-  if (!isTheirs) await tabLifecycle.closeTab(tabId, { unlessWatched: true });
-  throw new BridgeOperationError({
-    code: "open_tab_failed",
-    message: "The person paused GOAT while the tab was being opened.",
-    nothingSent: false,
-  });
+  await Promise.all([savePause(deps), ...yields]);
 }
 
 export async function handleLifecycleReqHelper(
@@ -167,9 +164,7 @@ export async function handleLifecycleReqHelper(
       assertAgentNotPaused(deps);
       const threadKey = readString(payload, "threadKey", "default");
       const url = readRequiredString(payload, "url");
-      const tab = await deps.tabLifecycle.openTab(threadKey, url);
-      if (deps.humanYield.isAgentPaused()) await dropTabOpenedDuringPause(deps, tab.externalTabId);
-      return tab;
+      return deps.tabLifecycle.openTab(threadKey, url);
     }
     case "list_tabs":
       return deps.tabLifecycle.listTabs();
@@ -337,6 +332,9 @@ export async function handleUiMessageHelper(
 ): Promise<BridgeUiSnapshot> {
   switch (message.type) {
     case "goat.ui.get_status":
+      if (!deps.humanYield.isAgentPauseSaved) {
+        await deps.humanYield.changeAgentPause(async () => (deps.humanYield.isAgentPaused() ? savePause(deps) : undefined));
+      }
       return deps.buildUiSnapshot();
     case "goat.ui.set_profile_label": {
       const saved = await deps.identityStore.saveProfileLabel(message.profileLabel);

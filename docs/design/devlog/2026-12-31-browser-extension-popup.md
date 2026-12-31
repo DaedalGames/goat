@@ -28,8 +28,11 @@ Second change, on `goat2` at `97138a6d6c`.
 
 - "Pause GOAT" takes every tab GOAT controls and refuses `open_tab` and `claim_user_tab` with `user_in_control` and nothing sent.
   "Resume GOAT" hands back the tabs the pause took. A tab the person had taken over before the pause stays theirs.
-- A tab that was just being opened when the person paused is closed again, unless they took it or are looking at it. Its page may have
-  loaded, so `open_tab` then fails with "may have been sent" and the host reports an unknown outcome.
+- A pause withdraws the tabs being opened the way a lost host does, also when the person resumes before they are done. One that Chrome
+  was not asked for yet is refused with nothing sent. One that exists is closed again, unless the person went to it, dragged it out or
+  took it, which is asked right before each step. Its page may have loaded, so `open_tab` then fails with "may have been sent" and the
+  host reports an unknown outcome.
+- A pause that cannot be saved still holds in this worker. The popup says that it may end, and each read of its state tries the save again.
 - During a pause the fence of `HumanYieldManager` refuses commands for every tab, also one that GOAT never claimed. Only a tab the person hands back during the pause is open to GOAT. That list is not saved, so a restarted worker refuses it again.
 - Two popups can ask for opposite things, so changes run one after the other. A saved state that cannot be read counts as a pause.
 - The pause is kept in `storage.local`. It outlives the service worker, an update of the extension and a restart of the browser.
@@ -41,6 +44,9 @@ Second change, on `goat2` at `97138a6d6c`.
   the card then says nothing about it.
 
 ## Follow-up
+- A screenshot or close that Chrome already works on when the person pauses is not stopped.
+- "Resume GOAT" is not offered while the extension is disconnected.
+- A failed read of the file URL switch at startup is reported as off until the extension connects again.
 - State changes pushed to the popup in place of polling.
 
 ## Verification
@@ -48,5 +54,6 @@ Second change, on `goat2` at `97138a6d6c`.
 - `ChromeExtensionBridgeCard.test.tsx` and `SettingsNav.test.tsx`.
 - Popup captures in Chromium with the real extension and broker, in all states, Light and Dark.
 - Card captures at 1440 and 390 px, Light and Dark, on the web fake host with a stubbed status answer.
-- NOT RUN: the card against a real host (this machine has no OpenSSL headers to build one).
+- The new cases fail without the withdrawal, the two ownership checks or the repeated save.
+- NOT RUN: the card against a real host, and a pause during a drag in a real browser.
 - NOT RUN: the popup in Aside (no Aside on Linux).

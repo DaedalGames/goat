@@ -191,6 +191,7 @@ export class BridgeController {
         onTabDraggedOut: async (tabId) => {
           await this.humanYield.triggerYield(tabId, "tab_dragged_out");
         },
+        isHeldByPerson: (tabId) => this.humanYield.isHeldByPerson(tabId),
         onSessionStateChanged: () => {
           void this.persistSessionState();
         },

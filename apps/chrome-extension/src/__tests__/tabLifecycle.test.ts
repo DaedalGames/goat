@@ -111,6 +111,7 @@ function createLifecycleHarness() {
     onTabDraggedOut: async (tabId) => {
       draggedOutTabs.push(tabId);
     },
+    isHeldByPerson: (tabId) => draggedOutTabs.includes(tabId),
   });
 
   return { manager, urlGuard, tabs, groups, opLog, draggedOutTabs, api };
@@ -141,8 +142,8 @@ describe("tabLifecycle: Saved-Group safe grouping, pinned skip, claim in-place, 
     expect(h.opLog.slice(-2)).toEqual([`discard:${t2.externalTabId}`, `remove:${t2.externalTabId}`]);
   });
 
-  it("closes the tab it was opening when the host goes away, unless the person went to it", async () => {
-    for (const [lostDuring, watchedDuring] of [["groupTabs"], ["getWindow"], ["groupTabs", "groupTabs"], ["groupTabs", "ungroupTab"]] as const) {
+  it("closes the tab it was opening when the host goes away, unless the person went to it or took it", async () => {
+    for (const [lostDuring, takenDuring, taken] of [["groupTabs"], ["getWindow"], ["groupTabs", "groupTabs", { active: true }], ["groupTabs", "ungroupTab", { active: true }], ["groupTabs", "ungroupTab", "held"], ["getWindow", "getWindow", { groupId: -1 }]] as const) {
       const h = createLifecycleHarness();
       let gone: Promise<void> | undefined;
       const before = (name: "groupTabs" | "getWindow" | "ungroupTab", happens: () => void): void => {
@@ -150,12 +151,12 @@ describe("tabLifecycle: Saved-Group safe grouping, pinned skip, claim in-place, 
         Object.assign(h.api, { [name]: async (value: unknown) => { happens(); return original(value); } });
       };
       before(lostDuring, () => { gone = h.manager.handleHostGone(); });
-      if (watchedDuring) before(watchedDuring, () => { const tab = h.tabs.get(100); if (tab) h.tabs.set(100, { ...tab, active: true }); });
+      if (takenDuring) before(takenDuring, () => { const tab = h.tabs.get(100); if (taken === "held") h.draggedOutTabs.push(100); else if (tab) h.tabs.set(100, { ...tab, ...taken }); });
       const opening = h.manager.openTab("thread-a", "https://example.com/1");
       expect(h.manager.isMakingTab()).toBe(true);
       await expect(opening).rejects.toMatchObject({ code: "disconnected", nothingSent: false });
       await gone;
-      expect([h.manager.isMakingTab(), h.tabs.has(100)], `${lostDuring} ${watchedDuring}`).toEqual([false, watchedDuring !== undefined]);
+      expect([h.manager.isMakingTab(), h.tabs.has(100)], `${lostDuring} ${takenDuring}`).toEqual([false, takenDuring !== undefined]);
     }
   });
 
