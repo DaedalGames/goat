@@ -405,11 +405,13 @@ class PendingComposerSecretsStore internal constructor(
         return null
     }
 
-    /** The names the next message carries. */
-    fun unsentNames(threadKey: String): List<String> {
+    /** The keys the next message names. */
+    fun unsent(threadKey: String): List<PendingComposerSecretChip> {
         expire()
-        return threads[threadKey]?.chips?.value.orEmpty().filterNot { it.sent }.map { it.name }
+        return threads[threadKey]?.chips?.value.orEmpty().filterNot { it.sent }
     }
+
+    fun unsentNames(threadKey: String): List<String> = unsent(threadKey).map { it.name }
 
     fun markSent(threadKey: String, names: Collection<String>) =
         updateChips(threadKey) { if (it.name in names) it.copy(sent = true, secured = true) else it }

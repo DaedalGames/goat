@@ -103,11 +103,12 @@ pub use replay_gap::{
     ThreadReplayBackfillStore, build_history_backfill_wire_json, should_offer_allow_replay_gap,
 };
 pub use requests::{
-    ProjectedApprovalOption, ProjectedDecisionOption, ProjectedHandoffTarget, ProjectedInboxItem,
-    ProjectedProviderRequestKind, ProjectedQuestion, ProjectedQuestionOption,
+    ProjectedApprovalOption, ProjectedDecisionOption, ProjectedHandoffNeed, ProjectedHandoffTarget,
+    ProjectedInboxItem, ProjectedProviderRequestKind, ProjectedQuestion, ProjectedQuestionOption,
     ProjectedRequestHandoff, ProjectedRequestInteraction, ProjectedRequestKind,
     ProjectedRequestOpened, ProjectedRequestResolutionState, ProjectedRequestResolved,
-    ProjectedRequestSecret, project_inbox_item, project_request_opened, project_request_resolved,
+    ProjectedRequestSecret, ProjectedSecretItemKind, ProjectedVaultChoice, project_inbox_item,
+    project_request_opened, project_request_resolved, project_request_secret,
 };
 pub use steer_attempts::{ProjectedSteerCutAttempt, project_steer_cut_attempts};
 pub use todo_list::{ProjectedTodoListSnapshot, project_latest_todo_list};
