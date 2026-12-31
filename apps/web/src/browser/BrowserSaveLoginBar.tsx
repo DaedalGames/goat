@@ -101,12 +101,13 @@ function SaveLoginForm({ offer, bridge }: { readonly offer: Goat2LoginOffer; rea
       className="border-b border-border bg-background px-3 py-1.5 text-[length:max(12px,0.75rem)] text-foreground"
     >
       <form {...imeForm} onSubmit={onSubmit} className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-        <span className="flex min-w-0 flex-1 basis-48 items-start gap-2">
+        {/* In a narrow panel the question takes a row of its own. */}
+        <span className="flex min-w-0 grow basis-72 items-start gap-2">
           <LockIcon aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
           {/* The whole site shows, however long: a cut one could hide who asks. */}
           <span className="min-w-0 break-words [overflow-wrap:anywhere]">
             {t(isUpdate ? "browser.saveLogin.updateTitle" : "browser.saveLogin.title", { site: siteOf(offer.origin) })}
-            {status ? <span role="status" className="block text-muted-foreground">{t(status)}</span> : null}
+            {status ? <> <span role="status" className="text-muted-foreground">{t(status)}</span></> : null}
           </span>
         </span>
         <span className="flex min-w-0 items-center gap-1.5">
@@ -120,13 +121,15 @@ function SaveLoginForm({ offer, bridge }: { readonly offer: Goat2LoginOffer; rea
             aria-label={t("browser.saveLogin.username")}
             placeholder={t("browser.saveLogin.username")}
             onChange={(event) => setUsername(event.target.value)}
-            className="h-6 w-44 min-w-0 rounded-md border border-input bg-background px-2 text-[length:max(12px,0.75rem)] text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring"
+            className="h-6 w-44 min-w-0 shrink rounded-md border border-input bg-background px-2 text-[length:max(12px,0.75rem)] text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring"
           />
+          {/* Stands for the password, so the button beside it is not taken for the user name's. Main never sends its length. */}
+          <span aria-hidden="true" className="pl-1 tracking-wider text-muted-foreground select-none">••••••••</span>
           <Button type="button" size="icon-xs" variant="ghost" disabled={busy} aria-label={t("browser.saveLogin.copy")} title={t("browser.saveLogin.copy")} onClick={copy}>
             {copied ? <CheckIcon aria-hidden="true" /> : <CopyIcon aria-hidden="true" />}
           </Button>
         </span>
-        <span className="flex items-center gap-1.5">
+        <span className="ml-auto flex items-center gap-1.5">
           <Button type="button" size="xs" variant="ghost" disabled={busy} data-save-login-dismiss="" onClick={dismiss}>
             {t("browser.saveLogin.notNow")}
           </Button>
