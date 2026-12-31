@@ -479,6 +479,7 @@ pub async fn run_streaming_turn(
         resume_session_id.map(str::to_owned),
     );
 
+    let scrub = cfg.clone();
     let mut stderr_task = tokio::spawn(async move {
         let mut unknown = String::new();
         while let Some(events) = stderr_events.next().await {
@@ -491,7 +492,10 @@ pub async fn run_streaming_turn(
                         stderr_errors_task.lock().await.push(msg.clone());
                     }
                     CliStreamEvent::UnknownLine(line) if unknown.len() < MAX_UNKNOWN_BYTES => {
-                        unknown.extend([line, "\n"]);
+                        // Secrets go first: a cut one would not be recognised.
+                        let line = scrub.without_token(line);
+                        let end = line.floor_char_boundary(MAX_UNKNOWN_BYTES - unknown.len());
+                        unknown.extend([&line[..end], "\n"]);
                     }
                     _ => {}
                 }
@@ -633,14 +637,15 @@ pub async fn run_streaming_turn(
     if !status.success() {
         let errs = stderr_errors.lock().await;
         let silent = errs.is_empty() && unknown.trim().is_empty();
-        let message = if silent {
-            format!("aside CLI exited with status {status}")
+        let error = if silent {
+            AsideError::internal(format!("aside CLI exited with status {status}"))
         } else if errs.is_empty() {
-            unknown
+            // Any text can stand here, so only the errors of an old CLI are recognised in it.
+            let old = unknown.lines().find_map(AsideError::outdated);
+            old.unwrap_or_else(|| AsideError::internal(unknown))
         } else {
-            errs.join("\n")
+            AsideError::classify(&cfg.without_token(&errs.join("\n")))
         };
-        let error = AsideError::classify(&cfg.without_token(&message));
         if (silent || matches!(error, AsideError::CliOutdated { .. }))
             && let Err(outdated @ AsideError::CliOutdated { .. }) =
                 crate::status::current_cli(cfg).await
