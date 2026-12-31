@@ -676,12 +676,8 @@ export async function serveExtendedTabOp(input: {
     case "drag": {
       const rawPath = request["path"];
       const rawSteps = request["steps"];
-      const requestedSteps =
-        rawSteps === undefined
-          ? undefined
-          : typeof rawSteps === "number" && Number.isSafeInteger(rawSteps) && rawSteps >= 1 && rawSteps <= MAX_DRAG_POINTS
-            ? rawSteps
-            : null;
+      const countable = typeof rawSteps === "number" && Number.isSafeInteger(rawSteps) && rawSteps >= 1 && rawSteps <= MAX_DRAG_POINTS;
+      const requestedSteps = countable || rawSteps === undefined ? rawSteps : null;
       if (requestedSteps === null) return refused("params_not_allowed");
       const explicitPath = rawPath === undefined ? undefined : parsePointArray(rawPath);
       if (rawPath !== undefined && !explicitPath) return refused("params_not_allowed");
