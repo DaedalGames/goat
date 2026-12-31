@@ -348,7 +348,7 @@ mod tests {
             ("e", None),
             ("f", Some("")),
             ("g", Some("damaged\n")),
-            ("h", None),
+            ("h", Some("")),
         ] {
             append(dir.path(), entry(id)).unwrap();
             let next = last(&std::fs::read(&path).unwrap());

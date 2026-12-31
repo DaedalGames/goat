@@ -863,7 +863,8 @@ fn a_shown_code_and_every_use_stand_in_the_history() {
         place.vault.history(None, Some("unknown")).unwrap(),
         (Vec::new(), None)
     );
-    no_file_holds(place.dir.path(), &code);
+    // In quotes: the digits alone can stand in a hash by chance.
+    no_file_holds(place.dir.path(), &format!("\"{code}\""));
 
     // An entry whose value is gone, but not its line in the list, was not used.
     fs::remove_file(sealed_path(place.dir.path(), &key.id)).unwrap();
