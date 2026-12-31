@@ -2,6 +2,8 @@
 // Live recording uses a closed shadow overlay in each frame.
 
 import type { CaptureChangeNotes } from "./captureRedactionChanges.ts";
+import type { recordingOverlay } from "./recordingOverlay.ts";
+import type { captureRedactionHover } from "./captureRedactionHover.ts";
 import type { GeneratedTextReader } from "./captureRedactionGenerated.ts";
 import type { AdoptResult, CollectedField, CollectedFrame, CollectedText, FrameDecision, FrameVerification, LiveCandidates, LiveDecision, LiveFieldCandidate, LiveTextCandidate, LiveTextGroupSegment, MaskGeometry, RedactionRect } from "./captureRedactionTypes.ts";
 export type { AdoptResult, CollectedField, CollectedFrame, CollectedText, FrameDecision, FrameVerification, LiveCandidates, LiveDecision, LiveFieldCandidate, LiveTextCandidate, LiveTextGroupSegment, RedactionRect };
@@ -10,14 +12,14 @@ export function captureRedactionPage(
   _showAttribute: string,
   _maskAttribute: string,
   key: string,
-  live?: boolean,
+  live?: false | { overlay: typeof recordingOverlay; hover?: typeof captureRedactionHover; signalPrivate: () => void },
   changes?: CaptureChangeNotes,
   documentSize?: { width: number; height: number; startsBeforeOrigin?: boolean },
   readGenerated?: GeneratedTextReader,
 ): boolean {
   const scope = globalThis as unknown as Record<string, unknown>;
   if (scope[key] !== undefined) return true;
-  const isLive = live === true;
+  const isLive = Boolean(live);
   const FIELDS = "input, textarea, select, [contenteditable]";
   const OWNERS = "iframe, frame, object, embed";
   const hiddenText =
@@ -26,7 +28,7 @@ export function captureRedactionPage(
     "transition: none !important; animation: none !important; forced-color-adjust: none !important;";
   // Live recording main-world pending sheet hides newly created script shadow roots for the
   // single frame before adopt() brings them into the closed-ShadowRoot overlay.
-  const pendingCss = ":host { " + hiddenText + " }\n*:not(#" + key + "p) { " + hiddenText + " }\n";
+  const pendingCss = ":host, *:not(#" + key + "p), *::before, *::after { " + hiddenText + " }\n";
   const maskCss = "/* " + key + " */";
   const ruleTexts = (candidate: CSSStyleSheet): string[] => {
     try { return [...candidate.cssRules].map((rule) => (rule as CSSStyleRule).selectorText ?? ""); } catch { return []; }
@@ -52,10 +54,9 @@ export function captureRedactionPage(
   let declined = new WeakMap<Element, string>();
   let holdFrame = 0;
 
-  let overlayHost: HTMLDivElement | null = null, overlayShadow: ShadowRoot | null = null, overlayLayer: HTMLDivElement | null = null;
-  const overlayBoxes: HTMLDivElement[] = [];
-  const knownTopLayer = new Set<Element>();
-  let topLayerPromotionFailed = false, captureFrozen: MaskGeometry | null = null;
+  const overlay = live ? live.overlay(roots, live.signalPrivate) : null;
+  const overlayHost = overlay?.host;
+  let captureFrozen: MaskGeometry | null = null;
   let domMutatedSinceFreeze = false, animDriftedSinceFreeze = false, maskedAtFreeze = true, captureWatchFrame = 0;
   let phase: "installed" | "collected" | "decided" = "installed";
   // A screenshot tolerates small motion as long as every place a box was painted at is known (redactionDrift.ts paints
@@ -68,34 +69,6 @@ export function captureRedactionPage(
     last: { rects: [] as RedactionRect[], childFrameRects: {} as Record<string, RedactionRect> } };
   let pausedAnimations: Array<{ readonly anim: Animation; readonly time: unknown }> = [];
 
-  const isOverlayInTopLayer = (): boolean => {
-    try { return overlayHost !== null && typeof overlayHost.matches === "function" && overlayHost.matches(":popover-open"); } catch { return false; }
-  };
-  const otherTopLayerElements = (): Element[] => {
-    try {
-      return typeof document.querySelectorAll === "function"
-        ? Array.from(document.querySelectorAll(":modal, :popover-open")).filter((n) => n !== overlayHost)
-        : [];
-    } catch { return []; }
-  };
-  const ensureOverlayTopmost = (forceRepromote: boolean): boolean => {
-    const others = otherTopLayerElements();
-    for (const el of [...knownTopLayer]) if (!others.includes(el)) knownTopLayer.delete(el);
-    const hasNew = others.some((el) => !knownTopLayer.has(el));
-    if (!overlayHost) return others.length === 0;
-    const el = overlayHost as HTMLDivElement & { showPopover?: () => void; hidePopover?: () => void };
-    if (forceRepromote || hasNew || !isOverlayInTopLayer()) {
-      if (typeof el.showPopover !== "function") { topLayerPromotionFailed = others.length > 0; return others.length === 0; }
-      try {
-        if (isOverlayInTopLayer() && typeof el.hidePopover === "function") el.hidePopover();
-        el.showPopover();
-        if (!isOverlayInTopLayer()) { topLayerPromotionFailed = true; return false; }
-        knownTopLayer.clear(); for (const o of others) knownTopLayer.add(o);
-        topLayerPromotionFailed = false;
-      } catch { topLayerPromotionFailed = true; return false; }
-    }
-    return others.length === 0 || (isOverlayInTopLayer() && !topLayerPromotionFailed);
-  };
   const freezeAnimations = (): void => {
     if (isLive || typeof document.getAnimations !== "function") return;
     try {
@@ -186,33 +159,6 @@ export function captureRedactionPage(
       for (const e of pausedAnimations) if (e.anim.playState !== "paused" || e.anim.currentTime !== e.time) return false;
       return true;
     } catch { return false; }
-  };
-
-  const ensureOverlay = (): boolean => {
-    if (!isLive) return true;
-    const docEl = document.documentElement;
-    if (!docEl || typeof document.createElement !== "function") return false;
-    if (!overlayHost) {
-      const host = document.createElement("div");
-      if (typeof host.attachShadow !== "function") return false;
-      if (typeof (host as { showPopover?: () => void }).showPopover === "function") host.setAttribute("popover", "manual");
-      const shadow = host.attachShadow({ mode: "closed" });
-      const style = document.createElement("style");
-      style.textContent =
-        ":host { all: initial !important; position: fixed !important; inset: 0 !important; " +
-        "margin: 0 !important; padding: 0 !important; border: 0 !important; background: transparent !important; " +
-        "width: 100vw !important; height: 100vh !important; pointer-events: none !important; " +
-        "z-index: 2147483647 !important; overflow: hidden !important; contain: layout style paint !important; " +
-        "display: block !important; visibility: visible !important; opacity: 1 !important; }\n" +
-        ".b { position: fixed !important; background: #808080 !important; pointer-events: none !important; " +
-        "box-sizing: border-box !important; margin: 0 !important; padding: 0 !important; border: 0 !important; }\n";
-      const layer = document.createElement("div");
-      shadow.appendChild(style);
-      shadow.appendChild(layer);
-      overlayHost = host; overlayShadow = shadow; overlayLayer = layer;
-    }
-    if (overlayHost.parentNode !== docEl) docEl.appendChild(overlayHost);
-    return ensureOverlayTopmost(false) && overlayHost.isConnected && overlayHost.parentNode === docEl && overlayShadow !== null;
   };
 
   const isField = (node: unknown): node is HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement =>
@@ -338,15 +284,13 @@ export function captureRedactionPage(
   };
 
   const maskChanges = (records: ReadonlyArray<MutationRecord>): void => {
-    let dirty = false;
     for (const { type, target, addedNodes, attributeName } of records) {
       if (target === overlayHost) continue;
-      if (type === "characterData") { maskText(target, true); dirty = true; }
+      if (type === "characterData") maskText(target, true);
       for (const added of type === "childList" ? addedNodes : []) {
         if (added === overlayHost) continue;
-        if (added.nodeType === Node.TEXT_NODE) { maskText(added, true); dirty = true; }
+        if (added.nodeType === Node.TEXT_NODE) maskText(added, true);
         else if (added instanceof Element || added instanceof DocumentFragment) {
-          dirty = true;
           eachText(added, (text) => { maskText(text, true); });
         }
       }
@@ -354,10 +298,8 @@ export function captureRedactionPage(
       const wasShown = shownElements.has(target);
       if (wasShown) unshow(target);
       if (!isLive && attributeName === "contenteditable") eachText(target, (text) => { maskText(text); });
-      if (wasShown || ["open", "popover", "style", "class", "hidden"].includes(attributeName ?? "")) dirty = true;
     }
-    if (isLive) generated?.look(records.flatMap((record) => record.type === "childList" ? [...record.addedNodes] : [record.target]));
-    if (isLive && dirty) syncOverlay();
+    if (isLive && records.length) syncOverlay("change", records);
   };
   /** Without notes only a style or class write is let through: it can only move or reveal what is masked. */
   const isRestyle = (record: MutationRecord): boolean =>
@@ -393,11 +335,15 @@ export function captureRedactionPage(
     }
   };
   const addRoot = (root: Document | ShadowRoot, noted?: boolean): boolean => {
-    if (roots.has(root)) return true;
+    if (root === overlay?.shadow || roots.has(root)) return true;
     if (!(root instanceof Document) && !(root instanceof ShadowRoot)) return false;
     roots.add(root);
-    if (root instanceof ShadowRoot) knownRoots.add(root);
+    if (notes && root instanceof ShadowRoot) knownRoots.add(root);
     observer.observe(root, observed);
+    if (isLive) {
+      root.addEventListener("beforetoggle", onTopLayerEvent, true);
+      root.addEventListener("toggle", onTopLayerEvent, true);
+    }
     root.addEventListener("input", onInput, true);
     root.addEventListener("change", onInput, true); if (notes) root.addEventListener("selectionchange", notes.onSelection, true);
     if (phase === "installed") { notes?.seeFields(root); if (noted !== true && root !== document && notes?.holdsEarly()) notes.setHides(); }
@@ -413,6 +359,10 @@ export function captureRedactionPage(
     if (Array.isArray(root.adoptedStyleSheets)) root.adoptedStyleSheets = root.adoptedStyleSheets.filter((adopted) => !isPending(adopted));
   };
   const leaveRoot = (root: Document | ShadowRoot): void => {
+    if (isLive) {
+      root.removeEventListener("beforetoggle", onTopLayerEvent, true);
+      root.removeEventListener("toggle", onTopLayerEvent, true);
+    }
     root.removeEventListener("input", onInput, true);
     root.removeEventListener("change", onInput, true); if (notes) root.removeEventListener("selectionchange", notes.onSelection, true);
     if (isLive) dropPendingSheet(root);
@@ -505,6 +455,8 @@ export function captureRedactionPage(
     } catch { return { rects: [], failed: true }; }
   };
 
+  // Overflowing generated glyphs can be visible beyond a zero-area tooltip.
+  const canPlace = (r: Sides) => isFiniteRect(r) && (!isLive || (r.right > r.left && r.bottom > r.top));
   const collectMaskGeometry = (): MaskGeometry => {
     const vp = viewportSize(), offset = pictureOffset();
     const dpr = typeof window !== "undefined" && typeof window.devicePixelRatio === "number" && window.devicePixelRatio > 0 ? window.devicePixelRatio : 1;
@@ -544,7 +496,7 @@ export function captureRedactionPage(
     }
 
     for (const place of generated?.places() ?? []) {
-      const rect = place && isFiniteRect(place.rect) ? clipRectToAncestors(place.rect, place.clippedBy, vp.width, vp.height) : undefined;
+      const rect = place && canPlace(place.rect) ? clipRectToAncestors(place.rect, place.clippedBy, vp.width, vp.height) : undefined;
       if (rect === undefined) failures += 1; else if (rect) rects.push(rect);
     }
 
@@ -652,24 +604,15 @@ export function captureRedactionPage(
       }
     }
   };
-  const syncOverlay = (): boolean => {
-    if (!isLive) return true;
-    revalidateShownFields();
-    if (!ensureOverlay() || !overlayLayer) return false;
-    const { rects, failures } = collectMaskGeometry();
-    if (failures > 0) return false;
-    while (overlayBoxes.length < rects.length) {
-      const box = Object.assign(document.createElement("div"), { className: "b" });
-      overlayLayer.appendChild(box);
-      overlayBoxes.push(box);
-    }
-    for (const [i, box] of overlayBoxes.entries()) {
-      const r = rects[i];
-      if (r) Object.assign(box.style, { left: r.x + "px", top: r.y + "px", width: r.width + "px", height: r.height + "px" });
-      box.style.display = r ? "block" : "none";
-    }
-    return true;
-  };
+  const syncOverlay = (when: "change" | "frame" | "verify" | "force" = "change", records?: ReadonlyArray<MutationRecord>) =>
+    overlay?.sync(() => {
+      revalidateShownFields();
+      if (generated && hover) {
+        if (records) hover.mutations(generated, records);
+        if (when === "frame" || when === "verify") hover.look(generated, when === "verify");
+      }
+      return collectMaskGeometry();
+    }, when);
 
   const labelTextOf = (element: Element): string | null => {
     const parts: string[] = [];
@@ -702,7 +645,9 @@ export function captureRedactionPage(
     all, allFields, isField, isContentEditableEl, isSkippedElement, isNodeInsideSkipped, hasTextSecurityMask, blockContainerOf, eachTextWithSep, watchRoot: (root) => { addRoot(root, true); }, valueOf,
     describeField: (element, index) => describeField(element, index, valueOf(element), hiddenEmptyShown.has(element)),
   });
+  const hover = live ? live.hover?.({ roots, blockContainerOf, isSkippedElement, maskText }) : undefined;
   const generated = readGenerated?.({
+    track: hover?.track, visit: hover?.visit,
     roots, inlineDisplays: INLINE_DISPLAYS, isSkippedElement, blockContainerOf, judges: () => !isLive && notes !== undefined && !notes.hides(),
     onMask: (drawnWith) => { for (const text of drawnWith) maskText(text); if (!isLive) { notes?.setHides(); if (captureFrozen !== null) domMutatedSinceFreeze = true; } },
   });
@@ -735,14 +680,10 @@ export function captureRedactionPage(
       } else animDriftedSinceFreeze = true;
     }
   };
-  const onTopLayerEvent = () => { if (isLive) syncOverlay(); };
+  const onTopLayerEvent = (event: Event) => { if (event.target !== overlayHost) syncOverlay("frame"); };
   if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
     window.addEventListener("scroll", onViewportEvent, true);
     window.addEventListener("resize", onViewportEvent, true);
-  }
-  if (isLive && typeof document.addEventListener === "function") {
-    document.addEventListener("beforetoggle", onTopLayerEvent, true);
-    document.addEventListener("toggle", onTopLayerEvent, true);
   }
 
   const trackOwner = (element: unknown, frameId?: string): element is Element => {
@@ -750,28 +691,25 @@ export function captureRedactionPage(
     if (typeof frameId === "string" && frameId.length > 0) ownerByFrameId.set(frameId, element);
     return true;
   };
-  const hold = () => {
-    if (!isLive || holdFrame !== 0) return;
+  addRoot(document); notes?.begin();
+  if (overlay) {
     const tick = () => {
       holdFrame = requestAnimationFrame(tick);
-      revalidateShownFields();
-      syncOverlay();
+      if (phase === "decided") syncOverlay("frame");
     };
+    if (document.documentElement) syncOverlay();
     holdFrame = requestAnimationFrame(tick);
-  };
-
-  addRoot(document); notes?.begin();
-  if (isLive) { ensureOverlay(); syncOverlay(); hold(); }
+  }
   scope[key] = {
     addRoot,
     adopt: (root: unknown): AdoptResult => {
       if (!(root instanceof Document) && !(root instanceof ShadowRoot)) return "failed";
-      if (roots.has(root)) return "kept";
+      if (root === overlay?.shadow || roots.has(root)) return "kept";
       const hooked = Array.isArray(root.adoptedStyleSheets) && root.adoptedStyleSheets.some(isOurs);
       addRoot(root);
       eachText(root, (text) => maskText(text));
       dropPendingSheet(root);
-      if (isLive) syncOverlay();
+      if (isLive) syncOverlay("frame");
       return hooked ? "added" : "bare";
     },
     sheets: (): { readonly mask: string; readonly pending: string } => ({ mask: maskCss, pending: pendingCss }),
@@ -902,7 +840,7 @@ export function captureRedactionPage(
       }
       notes?.checkSeenFields((el) => shownElements.has(el) && valueOf(el) !== "");
       if (notes) maskChanges(notes.settleEarly());
-      if (isLive) { ensureOverlayTopmost(true); syncOverlay(); } else thaw();
+      if (isLive) syncOverlay("force"); else thaw();
       return true;
     },
     trackOwner,
@@ -910,63 +848,48 @@ export function captureRedactionPage(
       if (!trackOwner(element, frameId)) return false;
       thaw();
       shownOwners.add(element);
-      if (isLive) { ensureOverlayTopmost(true); syncOverlay(); }
+      if (isLive) syncOverlay("force");
       return true;
     },
     verify: (): FrameVerification => {
       const pending = observer.takeRecords?.() ?? [];
       if (pending.length > 0) onMutations(pending);
       pruneDisconnectedRoots();
+      const verified = syncOverlay("verify");
+      if (verified) return verified;
       revalidateShownFields();
-      if (!isLive && phase === "decided" && !notes?.hides()) notes?.readAgain();
+      if (phase === "decided" && !notes?.hides()) notes?.readAgain();
       generated?.look();
-      if (!isLive && captureFrozen === null) freezeAnimations();
+      if (captureFrozen === null) freezeAnimations();
       const geom = collectMaskGeometry();
       let failures = geom.failures, drifted = false;
-      if (!isLive) {
-        if (captureFrozen === null) {
-          domMutatedSinceFreeze = false; animDriftedSinceFreeze = false;
-          captureFrozen = geom; maskedAtFreeze = masksAnything();
-          watch = { swept: [...geom.rects], owners: {}, last: geom };
-          addToSweep(geom);
-          if (typeof requestAnimationFrame === "function" && captureWatchFrame === 0) {
-            const watchTick = () => {
-              if (captureFrozen === null) { captureWatchFrame = 0; return; }
-              lookAtFrozen(typeof ResizeObserver !== "function");
-              watchPaint();
-              captureWatchFrame = requestAnimationFrame(watchTick);
-            };
+      if (captureFrozen === null) {
+        domMutatedSinceFreeze = false; animDriftedSinceFreeze = false;
+        captureFrozen = geom; maskedAtFreeze = masksAnything();
+        watch = { swept: [...geom.rects], owners: {}, last: geom };
+        addToSweep(geom);
+        if (typeof requestAnimationFrame === "function" && captureWatchFrame === 0) {
+          const watchTick = () => {
+            if (captureFrozen === null) { captureWatchFrame = 0; return; }
+            lookAtFrozen(typeof ResizeObserver !== "function");
+            watchPaint();
             captureWatchFrame = requestAnimationFrame(watchTick);
-          }
-        } else {
-          drifted = animDriftedSinceFreeze || (failures === 0 && !sampleMotion(geom, false));
-          if (domMutatedSinceFreeze || (drifted && (maskedAtFreeze || masksAnything()))) failures += 1;
+          };
+          captureWatchFrame = requestAnimationFrame(watchTick);
         }
       } else {
-        if (!syncOverlay() || !overlayHost || !overlayHost.isConnected) failures += 1;
-        else {
-          const others = otherTopLayerElements();
-          if (
-            geom.rects.length > 0 && others.length > 0 &&
-            (!isOverlayInTopLayer() || topLayerPromotionFailed || others.some((el) => !knownTopLayer.has(el)))
-          ) failures += 1;
-          try {
-            const cs = getComputedStyle(overlayHost);
-            if (cs.display === "none" || cs.visibility === "hidden" || cs.opacity === "0") failures += 1;
-          } catch { failures += 1; }
-        }
+        drifted = animDriftedSinceFreeze || (failures === 0 && !sampleMotion(geom, false));
+        if (domMutatedSinceFreeze || (drifted && (maskedAtFreeze || masksAnything()))) failures += 1;
       }
       return {
         ok: failures === 0, forced: 0, failures, rects: geom.rects, childFrameRects: geom.childFrameRects,
         dpr: geom.dpr, viewportWidth: geom.viewportWidth, viewportHeight: geom.viewportHeight,
         hiddenOwners: geom.hiddenOwners,
-        ...(isLive ? {} : {
-          sweptRects: watch.swept, childFrameDrift: ownerReach(geom.childFrameRects), drifted, masked: maskedAtFreeze || masksAnything(), hides: notes?.hides() ?? true, couldTakeSecret: notes?.couldTakeSecret() ?? true,
-          ...(notes && (notes.changed.texts.length || notes.changed.fields.length || generated?.changed().length)
-            ? { changed: { fields: notes.changed.fields, texts: [...notes.changed.texts, ...(generated?.changed() ?? [])].map((text, index) => ({ ...text, index })) } } : {}),
-          ...(notes?.takenOut.size ? { takenOut: notes.takenOut.size } : {}), ...(notes?.earlyOut() ? { early: notes.earlyOut()?.size ?? 0 } : {}),
-          childFrameScale: geom.childFrameScale, ...(geom.pinch ? { pinch: geom.pinch } : {}),
-        }),
+        sweptRects: watch.swept, childFrameDrift: ownerReach(geom.childFrameRects), drifted, masked: maskedAtFreeze || masksAnything(), hides: notes?.hides() ?? true, couldTakeSecret: notes?.couldTakeSecret() ?? true,
+        ...(notes && (notes.changed.texts.length || notes.changed.fields.length || generated?.changed().length)
+          ? { changed: { fields: notes.changed.fields, texts: [...notes.changed.texts, ...(generated?.changed() ?? [])].map((text, index) => ({ ...text, index })) } } : {}),
+        ...(notes?.takenOut.size ? { takenOut: notes.takenOut.size } : {}), ...(notes?.earlyOut() ? { early: notes.earlyOut()?.size ?? 0 } : {}),
+        childFrameScale: geom.childFrameScale, ...(geom.pinch ? { pinch: geom.pinch } : {}),
       };
     },
     painted,
@@ -976,17 +899,12 @@ export function captureRedactionPage(
     cleanup: (): boolean => {
       if (holdFrame !== 0) cancelAnimationFrame(holdFrame);
       holdFrame = 0; thaw();
-      knownTopLayer.clear(); topLayerPromotionFailed = false;
       if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
         window.removeEventListener("scroll", onViewportEvent, true); window.removeEventListener("resize", onViewportEvent, true);
       }
-      if (isLive && typeof document.removeEventListener === "function") {
-        document.removeEventListener("beforetoggle", onTopLayerEvent, true); document.removeEventListener("toggle", onTopLayerEvent, true);
-      }
       observer.disconnect();
+      overlay?.cleanup();
       for (const root of [...roots]) leaveRoot(root);
-      if (overlayHost && overlayHost.parentNode) overlayHost.parentNode.removeChild(overlayHost);
-      overlayHost = null; overlayShadow = null; overlayLayer = null; overlayBoxes.length = 0;
       ownerByFrameId.clear(); maskedTextNodes.clear(); maskedElements.clear(); shownValues.clear();
       delete scope[key];
       return true;

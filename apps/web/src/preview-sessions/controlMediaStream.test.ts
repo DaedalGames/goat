@@ -80,16 +80,9 @@ describe("createControlMediaStreamClient", () => {
     let mintCalls = 0;
     const fetchFn = vi.fn(async () => {
       mintCalls += 1;
-      return new Response(
-        JSON.stringify({
-          ticket: `ticket-${mintCalls}`,
-          sessionId: `cms_${mintCalls}`,
-          expiresInSecs: 30,
-          expiresAtMs: 999999,
-          wsPath: "/ws/control/media",
-        }),
-        { status: 200, headers: { "content-type": "application/json" } },
-      );
+      if (mintCalls === 1) return new Response("truncated");
+      if (mintCalls === 2) return Response.json({});
+      return Response.json({ ticket: `ticket-${mintCalls - 2}`, sessionId: `cms_${mintCalls - 2}` });
     }) as unknown as typeof fetch;
 
     const scheduled: Array<() => void> = [];
@@ -117,6 +110,10 @@ describe("createControlMediaStreamClient", () => {
       },
     );
 
+    for (const failure of ["invalid JSON", "missing ticket"]) {
+      await vi.waitFor(() => expect(scheduled, failure).toHaveLength(1));
+      scheduled.shift()?.();
+    }
     await vi.waitFor(() => expect(FakeWebSocket.instances.length).toBe(1));
     const ws1 = FakeWebSocket.instances[0];
     expect(ws1?.url).toContain("ws://127.0.0.1:4123/ws/control/media");
@@ -147,6 +144,7 @@ describe("createControlMediaStreamClient", () => {
       cadenceStage: 0,
       payload: new Uint8Array([0xff, 0xd8, 0xff, 0xd9]),
     });
+    ws1?.emit("message", { data: frameBuf.buffer });
     ws2?.emit("message", { data: frameBuf.buffer });
     expect(onFrame).toHaveBeenCalledTimes(1);
     expect(onFrame.mock.calls[0]?.[0]?.seq).toBe(7);

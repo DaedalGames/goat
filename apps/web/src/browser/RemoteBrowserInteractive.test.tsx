@@ -12,6 +12,7 @@ import type { MachineRef, LiveViewControlState, LiveViewInputEvent, PreviewFrame
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 delete (window as { goat2Desktop?: unknown }).goat2Desktop;
+HTMLImageElement.prototype.decode = async () => {};
 
 if (typeof globalThis.ResizeObserver === "undefined") {
   globalThis.ResizeObserver = class {
@@ -257,7 +258,13 @@ describe("interactive RemoteBrowserLiveView (remote + hosted)", () => {
     expect(fake.navigateCalls[0]).not.toHaveProperty("machine");
 
     // Re-render mounted on the newly opened tabId and emit a live frame (960x540 = 16:9, viewport 1440x810).
+    const oldTab = Promise.withResolvers<void>();
+    HTMLImageElement.prototype.decode = () => oldTab.promise;
+    await emitFrame(fake.previewSubs[0], 1);
     await renderTab("tab-opened-1");
+    await act(async () => oldTab.resolve());
+    expect(container.querySelector("[data-remote-browser-stage]")).toBeNull();
+    HTMLImageElement.prototype.decode = async () => {};
     const liveSub = fake.previewSubs[fake.previewSubs.length - 1];
     await emitFrame(liveSub, 1);
 
