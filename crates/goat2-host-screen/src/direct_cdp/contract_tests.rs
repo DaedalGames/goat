@@ -6,14 +6,14 @@ use super::ops;
 use super::outcome::is_unknown;
 use super::security_fetch_webauthn_tests::{insert_tab, make_test_browser};
 use super::tab::{Context, TabHandle};
-use super::transport::{CdpError, CdpTarget, CdpTransport, TransportEvent};
+use super::transport::{CdpError, CdpTarget, CdpTransport, QUEUED, TransportEvent};
 use async_trait::async_trait;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Map, Value, json};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 use tokio::time::Instant;
 
 type Answer = Box<dyn Fn(&str, &Value) -> Option<Result<Value, CdpError>> + Send + Sync>;
@@ -23,6 +23,8 @@ type Answer = Box<dyn Fn(&str, &Value) -> Option<Result<Value, CdpError>> + Send
 struct Scripted {
     answer: Answer,
     calls: Mutex<Vec<(String, Value)>>,
+    /// Set while the browser takes no input: a call waits, and whoever waits is told.
+    full: Option<(Notify, Notify)>,
 }
 
 impl Scripted {
@@ -55,10 +57,21 @@ impl CdpTransport for Scripted {
         params: Value,
         _deadline: Instant,
     ) -> Result<Value, CdpError> {
+        if let Some((waits, room)) = &self.full {
+            if method.starts_with("Input.") {
+                waits.notify_one();
+                room.notified().await;
+            }
+            let _ = QUEUED.try_with(|queued| queued.set(true));
+        }
         self.calls
             .lock()
             .unwrap()
             .push((method.to_owned(), params.clone()));
+        // A page answers after its call was queued, and only an input is queued while an op still holds the state.
+        if !method.starts_with("Input.") {
+            tokio::task::yield_now().await;
+        }
         match (self.answer)(method, &params) {
             // A page that stands still.
             Some(Err(CdpError::Connect)) => std::future::pending().await,
@@ -83,6 +96,10 @@ impl CdpTransport for Scripted {
     }
 
     async fn close(&self) {}
+
+    fn says_when_queued(&self) -> bool {
+        self.full.is_some()
+    }
 }
 
 struct Fixture {
@@ -97,9 +114,18 @@ impl Fixture {
         blocked_hosts: &[&str],
         answer: impl Fn(&str, &Value) -> Option<Result<Value, CdpError>> + Send + Sync + 'static,
     ) -> Self {
+        Self::with(blocked_hosts, answer, None).await
+    }
+
+    async fn with(
+        blocked_hosts: &[&str],
+        answer: impl Fn(&str, &Value) -> Option<Result<Value, CdpError>> + Send + Sync + 'static,
+        full: Option<(Notify, Notify)>,
+    ) -> Self {
         let transport = Arc::new(Scripted {
             answer: Box::new(answer),
             calls: Mutex::default(),
+            full,
         });
         let blocked = blocked_hosts.iter().map(|h| (*h).to_owned()).collect();
         let (browser, context, events) = make_test_browser(transport.clone(), blocked).await;
@@ -236,25 +262,104 @@ async fn a_page_that_cannot_be_looked_at_gets_no_input() {
     }
 }
 
-/// The look for a CAPTCHA waits for the page, and another document that takes over meanwhile gets no input.
+/// An op waits for the page more than once before it acts. Another document that takes over meanwhile gets nothing at all.
 #[tokio::test]
-async fn a_document_that_takes_over_during_the_captcha_look_gets_no_input() {
-    let browser = Arc::new(OnceLock::<Arc<Browser>>::new());
-    let page = browser.clone();
-    let fixture = Fixture::new(&[], move |_, params| {
-        if params.to_string().contains("px-captcha") {
-            page.get()?.with_tab("tab-1", |t| {
-                t.invalidate_document();
-                t.paint_state.mark_painted();
-            });
-        }
-        None
-    })
-    .await;
-    assert!(browser.set(fixture.handle.browser.clone()).is_ok());
-    let pressed = fixture.op("press_key", json!({"key": "Enter"})).await;
-    assert_eq!(pressed["reason"], super::paint_guard::UNPAINTED_TAB_CODE);
-    assert_eq!(fixture.transport.inputs(), 0);
+async fn a_document_that_takes_over_before_an_op_acts_gets_nothing() {
+    use super::scripts::{CHALLENGE_PROBE_FN, PAGE_WITNESS_FN};
+    let key = json!({"key": "Enter", "modifiers": ["shift"]});
+    let point = json!({"target": {"kind": "point", "point": {"x": 5, "y": 5}}});
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path().canonicalize().unwrap();
+    std::fs::write(root.join("a"), "a").unwrap();
+    let element = json!({"target": {"kind": "ref", "elementRef": {"backendNodeId": 7}}, "text": "a", "label": "a", "files": [root.join("a")]});
+    for (read, op, args, reason) in [
+        (CHALLENGE_PROBE_FN, "press_key", &key, "unpainted_tab"),
+        (CHALLENGE_PROBE_FN, "upload", &element, "unpainted_tab"),
+        (PAGE_WITNESS_FN, "press_key", &key, "unpainted_tab"),
+        (PAGE_WITNESS_FN, "click", &point, "unpainted_tab"),
+        (PAGE_WITNESS_FN, "select", &element, ""),
+        (PAGE_WITNESS_FN, "select_text", &element, ""),
+        (PAGE_WITNESS_FN, "set_value", &element, ""),
+        (PAGE_WITNESS_FN, "paste", &element, ""),
+        (PAGE_WITNESS_FN, "upload", &element, ""),
+    ] {
+        let browser = Arc::new(OnceLock::<Arc<Browser>>::new());
+        let page = browser.clone();
+        let fixture = Fixture::new(&[], move |_, params| {
+            if params["functionDeclaration"] == read {
+                page.get()?.with_tab("tab-1", |t| {
+                    t.invalidate_document();
+                    t.paint_state.mark_painted();
+                });
+            }
+            None
+        })
+        .await;
+        assert!(browser.set(fixture.handle.browser.clone()).is_ok());
+        let outcome = fixture.op_with(op, args.clone(), &[root.clone()]).await;
+        assert!(outcome == refusal(reason) || reason.is_empty(), "{outcome}");
+        assert_ne!(outcome["kind"], "ok", "{op}");
+        assert_eq!(fixture.transport.inputs(), 0, "{op}");
+        let calls = fixture.transport.calls.lock().unwrap();
+        let mut later = calls
+            .iter()
+            .skip_while(|(_, p)| p["functionDeclaration"] != read);
+        assert!(later.next().is_some(), "{op}");
+        assert_eq!(later.next(), None, "{op}");
+    }
+}
+
+/// Another session may show another page. An input whose session is gone is not sent again, and one that follows a read
+/// that lost its session is not sent at all. The page is compared and the input queued without a gap for an event.
+#[tokio::test]
+async fn an_input_does_not_follow_the_tab_to_a_new_session() {
+    for (op, lost, sent, reason) in [
+        ("press_key", "Input.dispatchKeyEvent", 1, "lost_channel"),
+        ("scroll", "Page.getLayoutMetrics", 0, "unpainted_tab"),
+    ] {
+        let browser = Arc::new(OnceLock::<Arc<Browser>>::new());
+        let page = browser.clone();
+        let fixture = Fixture::new(&[], move |method, _| match method {
+            "Target.attachToTarget" => Some(Ok(json!({"sessionId": "sess-2"}))),
+            _ if method == lost => {
+                let locked = page.get()?.state.try_lock().is_err();
+                assert_eq!(locked, method.starts_with("Input."));
+                Some(Err(extension_refusal("Session with given id not found.")))
+            }
+            _ => None,
+        })
+        .await;
+        assert!(browser.set(fixture.handle.browser.clone()).is_ok());
+        let args = json!({"key": "Enter", "deltaY": 9});
+        assert_eq!(fixture.op(op, args).await["reason"], reason, "{op}");
+        assert_eq!(fixture.transport.inputs(), sent, "{op}");
+    }
+}
+
+/// An input may wait until Chrome has room for it. The page is compared again before it goes out.
+#[tokio::test]
+async fn an_input_that_waited_for_room_does_not_reach_another_page() {
+    for takes_over in [false, true] {
+        let fixture = Fixture::with(&[], |_, _| None, Some(Default::default())).await;
+        let (waits, room) = fixture.transport.full.as_ref().unwrap();
+        let page = async {
+            waits.notified().await;
+            if takes_over {
+                fixture.handle.with_tab(|t| t.invalidate_document());
+            }
+            room.notify_one();
+            waits.notified().await;
+            room.notify_one();
+        };
+        let press = fixture.op("press_key", json!({"key": "Enter"}));
+        let pressed = tokio::select! {
+            pressed = press => pressed,
+            () = async { page.await; std::future::pending().await } => unreachable!(),
+        };
+        let expected = if takes_over { "unpainted_tab" } else { "ok" };
+        assert_eq!(pressed.get("reason").unwrap_or(&pressed["kind"]), expected);
+        assert_eq!(fixture.transport.inputs(), if takes_over { 0 } else { 2 });
+    }
 }
 
 /// A screenshot pixel without a screenshot of the current page is refused before any input is sent.
@@ -354,7 +459,7 @@ async fn uploads_without_file_access_go_in_parts() {
         ("lost", 5, 1, "lost_channel", "lost_channel"),
         ("lost", PART + 1, 1, "unavailable", "lost_channel"),
         ("changed", PART + 1, 1, "field_mismatch", "lost_channel"),
-        ("navigated", 5, 0, "field_mismatch", "lost_channel"),
+        ("navigated", 5, 0, "field_mismatch", "field_mismatch"),
         ("taken before", 5, 0, "user_in_control", "lost_channel"),
         ("taken", PART + 1, 1, "user_in_control", "lost_channel"),
         ("dialog", PART + 1, 1, "unavailable", "lost_channel"),

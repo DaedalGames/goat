@@ -18,6 +18,8 @@ use tokio::sync::{Mutex as AsyncMutex, broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
+use crate::direct_cdp::transport::QUEUED;
+
 use super::auth::{
     AuthError, AuthResponseFrame, BridgeSecret, HelloFrame, PairKeyStore, ShimAuthPreamble,
     VerifiedSession, begin_handshake, complete_handshake, generate_epoch, parse_pre_auth_frame,
@@ -315,22 +317,15 @@ impl ChromeBridgeBrokerHandle {
             }
         }
 
-        for chunk in wire_frames {
-            match tokio::time::timeout_at(deadline, out_tx.send(chunk)).await {
-                Ok(Ok(())) => {}
-                Ok(Err(_)) => {
-                    if let Ok(mut guard) = pending_map.lock() {
-                        guard.remove(&req_id);
-                    }
-                    return Err(ChromeBridgeError::Disconnected);
-                }
-                Err(_) => {
-                    if let Ok(mut guard) = pending_map.lock() {
-                        guard.remove(&req_id);
-                    }
-                    return Err(ChromeBridgeError::Timeout);
-                }
+        let queued = tokio::time::timeout_at(deadline, queue(&out_tx, wire_frames)).await;
+        if !matches!(queued, Ok(true)) {
+            if let Ok(mut guard) = pending_map.lock() {
+                guard.remove(&req_id);
             }
+            return Err(match queued {
+                Ok(_) => ChromeBridgeError::Disconnected,
+                Err(_) => ChromeBridgeError::Timeout,
+            });
         }
 
         match tokio::time::timeout_at(deadline, rx).await {
@@ -344,6 +339,37 @@ impl ChromeBridgeBrokerHandle {
             }
         }
     }
+}
+
+/// Hands the whole command over in one poll, once there is room for all of it. False when the session ended.
+async fn queue(out_tx: &mpsc::Sender<Vec<u8>>, chunks: Vec<Vec<u8>>) -> bool {
+    let Ok(room) = out_tx.reserve_many(chunks.len()).await else {
+        return false;
+    };
+    room.zip(chunks)
+        .for_each(|(place, chunk)| place.send(chunk));
+    let _ = QUEUED.try_with(|queued| queued.set(true));
+    true
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn a_command_waits_for_room_and_goes_out_whole() {
+    use std::cell::Cell;
+    let (out_tx, mut out_rx) = mpsc::channel(2);
+    out_tx.try_send(vec![0]).unwrap();
+    let sent = QUEUED.scope(Cell::new(false), async {
+        let mut call = std::pin::pin!(queue(&out_tx, vec![vec![1], vec![2]]));
+        assert!(futures_util::poll!(&mut call).is_pending() && !QUEUED.with(Cell::get));
+        assert_eq!(out_rx.recv().await, Some(vec![0]));
+        assert!(out_rx.try_recv().is_err(), "a part went out alone");
+        call.await && QUEUED.with(Cell::get)
+    });
+    assert!(sent.await);
+    assert_eq!(
+        [out_rx.recv().await, out_rx.recv().await],
+        [Some(vec![1]), Some(vec![2])]
+    );
 }
 
 /// Owned broker instance running the IPC accept loop in a background task.
