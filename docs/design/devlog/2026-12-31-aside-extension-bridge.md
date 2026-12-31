@@ -47,13 +47,16 @@ Baseline `c848569e7c` (2026-12-31).
   was sent, a timeout included, now answers "unknown" and is never tried in another engine.
 - When the browser refuses to create the tab, for example with every window closed, the extension says
   that nothing was opened and automatic routing goes on to the next engine.
-- Consent is checked again after the readiness check, right before the open is sent.
+- Consent is checked again after the readiness check, right before the open is sent, for a named engine
+  too.
+- A CLI engine's open that was killed for its deadline or its output answers "unknown". Before, it
+  answered "unavailable", and automatic routing could open the page again in GOAT browser.
 - Starting the person's own Chrome is not part of this work (coordinator).
 
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `feat/browser-w5a-1-aside-mv3-installer` | W5-A | Registration, detection, `engine: "aside"` | #8058, `12e6b4918b` (2026-12-31) |
+| `feat/browser-w5a-1-aside-mv3-installer` | W5-A | Registration, detection, `engine: "aside"` | #8058, `3cc5356338` (2026-12-31) |
 | `feat/browser-w5a-2-bridge-selfheal` | W5-A | Token repair, Windows replacement, routing | stacked on #8058 |
 
 ## Verification Proofs
@@ -71,20 +74,23 @@ First pull request (2026-12-31):
 
 Second pull request (2026-12-31):
 
-- `cargo test --locked -p goat2-host-screen --lib -- chrome_bridge engines tabs`: 356 passed, and the
+- `cargo test --locked -p goat2-host-screen --lib -- chrome_bridge engines tabs`: 357 passed, and the
   same 2 `shot_browser_tests` failed.
 - Without the tab limit check the new routing test fails: a ninth tab is opened.
 - Two independent reviews of `03db824efe`: GO-WITH-FIXES. The one P1 (the tab limit) and all P2
   findings are fixed.
 - A review of `3cfdbe18be`: no P0 or P1. Its findings on timeouts, refused tabs, late consent and a
   leftover temporary token file are fixed.
-- Extension: typecheck, 151 tests and `lint:bundle` passed. The new test fails without the change.
+- Extension: typecheck, 154 tests and `lint:bundle` passed. The new test fails without the change.
 - `goat2-host-ws` chrome_bridge: 4 passed.
+- A review of `9b1c6f6bf1`: one P1 (the killed CLI open), found by reading and not reproduced with a real
+  CLI. It and both P2 findings are fixed. Without the second consent check the new test fails.
 - NOT RUN: a real browser with every window closed.
 - NOT RUN: replacing a wrapper that is running on a real Windows machine.
 
 ## Open Gaps
 - A profile that disconnects after it was chosen and before the open is sent answers "unknown", so the
   open stops there instead of moving to the next engine. Nothing is opened twice.
+- A crash during a Windows install can leave a `.new-<number>` copy that only uninstall removes.
 - The built-in extension ID, once the store assigns it.
 - The `claimTab` type in `packages/contracts/src/screenTargetApi.ts` does not list "aside" yet.

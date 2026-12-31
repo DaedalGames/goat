@@ -62,10 +62,9 @@ pub(crate) async fn send_json(stream: &mut super::ipc::IpcStream, frame: &impl s
 pub(crate) async fn read_json<T: serde::de::DeserializeOwned>(
     stream: &mut (impl tokio::io::AsyncRead + Unpin),
 ) -> T {
-    let bytes = read_frame_async(stream, MAX_HOST_FRAME_BYTES)
-        .await
-        .expect("read frame");
-    serde_json::from_slice(&bytes).expect("parse frame")
+    let read = read_frame_async(stream, MAX_HOST_FRAME_BYTES);
+    let bytes = tokio::time::timeout(Duration::from_secs(10), read).await;
+    serde_json::from_slice(&bytes.expect("no frame in time").expect("read frame")).expect("json")
 }
 
 #[test]
@@ -459,12 +458,6 @@ async fn send_hello(
     stream
 }
 
-async fn next_request(stream: &mut super::ipc::IpcStream) -> Value {
-    let read = read_frame_async(stream, MAX_HOST_FRAME_BYTES);
-    let raw = tokio::time::timeout(Duration::from_secs(2), read).await;
-    serde_json::from_slice(&raw.expect("request timeout").expect("request")).expect("request json")
-}
-
 async fn answer(stream: &mut super::ipc::IpcStream, request: &Value, mut body: Value) {
     body["v"] = json!(PROTOCOL_VERSION);
     body["t"] = json!("cdp.res");
@@ -575,7 +568,7 @@ async fn broker_handles_multiprofile_superseding_and_2mib_chunked_rpc() {
     assert_eq!(key_a2, key_a);
 
     // Old connection receives replaced_by_newer_connection frame.
-    let superseded_val = next_request(&mut ext_a).await;
+    let superseded_val = read_json::<Value>(&mut ext_a).await;
     assert_eq!(superseded_val["code"], "replaced_by_newer_connection");
 
     // Send a CDP call and answer with a > 2 MiB chunked response.
@@ -595,7 +588,7 @@ async fn broker_handles_multiprofile_superseding_and_2mib_chunked_rpc() {
             .await
     });
 
-    let req_val = next_request(&mut ext_a2).await;
+    let req_val = read_json::<Value>(&mut ext_a2).await;
     assert_eq!(req_val["t"], "cdp.call");
     assert_eq!(req_val["tabId"], 42);
     assert_eq!(req_val["sessionId"], "oopif_1");
@@ -1131,7 +1124,7 @@ async fn chrome_bridge_live_origin_revoke_aborts_in_flight_read_without_restart_
     });
 
     // Wait for the outbound cdp.call frame to arrive at the extension so the RPC is guaranteed in-flight.
-    let parsed_call = next_request(&mut ext_stream).await;
+    let parsed_call = read_json::<Value>(&mut ext_stream).await;
     assert_eq!(parsed_call["t"], "cdp.call");
     assert_eq!(parsed_call["tabId"], 101);
 
@@ -1169,7 +1162,7 @@ async fn chrome_bridge_live_origin_revoke_aborts_in_flight_read_without_restart_
             .await
     });
     // A page script goes by name, and in full once the extension says its copy is another one.
-    let named = next_request(&mut ext_stream).await;
+    let named = read_json::<Value>(&mut ext_stream).await;
     assert_eq!(named["scriptId"], "observe");
     assert_eq!(named["params"], json!({"returnByValue": true}));
     let no_script = json!({"code": "NO_SCRIPT", "message": "", "nothingSent": true});
@@ -1179,7 +1172,7 @@ async fn chrome_bridge_live_origin_revoke_aborts_in_flight_read_without_restart_
         json!({"ok": false, "error": no_script}),
     )
     .await;
-    let full = next_request(&mut ext_stream).await;
+    let full = read_json::<Value>(&mut ext_stream).await;
     assert_eq!(full["params"]["functionDeclaration"], observe);
     assert!(full["scriptId"].is_null() && full["effect"] == named["effect"]);
     answer(

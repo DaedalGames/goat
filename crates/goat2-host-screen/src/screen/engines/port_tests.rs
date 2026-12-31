@@ -2,7 +2,10 @@
 //! rule, lazy readiness checks, recorded fallbacks and per-tab affinity.
 
 use super::*;
-use crate::screen::engines::chrome_authorizer::{NoConsent, TestChromeAuthorizer};
+use crate::screen::engines::chrome_authorizer::{
+    ChromeAction, ChromeAuthContext, ChromeBotState, ChromeExecutionAuthorizer,
+    ChromeInputProvenance, NoConsent, TestChromeAuthorizer,
+};
 use goat2_contracts::screen_relay::{
     ScreenRelayTabId, ScreenRelayUrl, ScreenRelayValue, ScreenTabRef,
 };
@@ -212,6 +215,47 @@ async fn the_persons_browsers_are_skipped_without_consent() {
 }
 
 #[tokio::test]
+async fn consent_that_ends_during_the_readiness_check_opens_nothing_there() {
+    struct UntilChecked(Arc<FakeExternal>);
+    impl ChromeExecutionAuthorizer for UntilChecked {
+        fn context(
+            &self,
+            thread: &ThreadId,
+            profile: Option<&str>,
+            action: ChromeAction,
+        ) -> Option<ChromeAuthContext> {
+            let checked = self.0.diagnoses.load(Ordering::SeqCst) > 0;
+            (!checked).then(|| TestChromeAuthorizer.context(thread, profile, action))?
+        }
+    }
+    let named = ScreenTabRequest::OpenInEngine {
+        url: ScreenRelayUrl::new("https://example.com/").unwrap(),
+        engine: BrowserEngine::Aside,
+        profile: None,
+    };
+    let plain = open("https://example.com/");
+    let only_chrome = EngineSelection::Explicit(BrowserEngine::Chrome);
+    for (selection, engine, request, elsewhere) in [
+        (
+            EngineSelection::Auto,
+            BrowserEngine::Aside,
+            plain.clone(),
+            1,
+        ),
+        (EngineSelection::Auto, BrowserEngine::Aside, named, 0),
+        (only_chrome, BrowserEngine::Chrome, plain, 0),
+    ] {
+        let external = FakeExternal::serving(engine, EngineDiagnosisState::Ready);
+        let (port, builtin) = routing_port(selection, vec![external.clone()]);
+        port.set_chrome_authorizer(Arc::new(UntilChecked(external.clone())));
+        let sent = port.send(&thread(), request, soon()).await;
+        assert_eq!(external.diagnoses.load(Ordering::SeqCst), 1);
+        assert!(external.ops().is_empty(), "{sent:?}");
+        assert_eq!(builtin.ops().len(), elsewhere, "{sent:?}");
+    }
+}
+
+#[tokio::test]
 async fn explicit_chrome_operations_are_refused_without_an_authorizer() {
     let chrome = FakeExternal::serving(BrowserEngine::Chrome, EngineDiagnosisState::Ready);
     let builtin = Arc::new(FakeBuiltin::default());
@@ -241,10 +285,6 @@ async fn explicit_chrome_operations_are_refused_without_an_authorizer() {
 
 #[tokio::test]
 async fn chrome_handle_is_reauthorized_after_run_changes() {
-    use crate::screen::engines::chrome_authorizer::{
-        ChromeAction, ChromeAuthContext, ChromeBotState, ChromeExecutionAuthorizer,
-        ChromeInputProvenance,
-    };
     struct Changing(AtomicUsize);
     impl ChromeExecutionAuthorizer for Changing {
         fn context(

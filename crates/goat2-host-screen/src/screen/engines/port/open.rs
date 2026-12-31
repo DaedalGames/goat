@@ -192,6 +192,9 @@ impl RoutingTabPort {
             // The readiness check may have taken seconds, and consent can end meanwhile.
             consent = consent_now(engine);
             if personal(engine) && consent.is_none() {
+                if self.selection == EngineSelection::Explicit(BrowserEngine::Chrome) {
+                    return chrome_refused();
+                }
                 attempts.push(skip(engine, "chrome_access_refused".to_owned()));
                 continue;
             }
@@ -224,18 +227,15 @@ impl RoutingTabPort {
         else {
             return TabSend::Unavailable;
         };
-        let chrome_auth = if matches!(engine, BrowserEngine::Chrome | BrowserEngine::Aside) {
-            match self.chrome_context(
-                thread,
-                profile.as_ref().map(|p| p.as_str()),
-                ChromeAction::OpenTab,
-            ) {
-                Some(ctx) => Some(ctx),
-                None => return chrome_refused(),
-            }
-        } else {
-            None
+        let personal = matches!(engine, BrowserEngine::Chrome | BrowserEngine::Aside);
+        let named = profile.clone();
+        let consent_now = || {
+            let profile = named.as_ref().map(|p| p.as_str());
+            self.chrome_context(thread, profile, ChromeAction::OpenTab)
         };
+        if personal && consent_now().is_none() {
+            return chrome_refused();
+        }
         let previous = self.previous_engine(thread_key);
         let shown = self.shown_engine(&engine, profile.as_ref().map(|p| p.as_str()));
         let plan = requested_plan(&shown, routing::is_local_dev_url(url.as_str()));
@@ -272,6 +272,11 @@ impl RoutingTabPort {
             }];
             let sent = refused(diagnosis_to_refusal(&diagnosis.state));
             return self.settle(thread, &plan, (&shown, &engine), previous, attempts, sent);
+        }
+        // As above: the readiness check takes time, and the tab belongs to the consent it was opened with.
+        let chrome_auth = personal.then(consent_now).flatten();
+        if personal && chrome_auth.is_none() {
+            return chrome_refused();
         }
         let request = if engine == BrowserEngine::Aside {
             ScreenTabRequest::Open { url }
