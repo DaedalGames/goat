@@ -197,7 +197,12 @@ pub(super) async fn focus_by_click(
         if handle.with_tab(|t| t.dialog.is_some()) == Some(true) {
             return Err(lost_channel());
         }
-        if let Some(translation) = active_text_translation(&landing.on, landing.element).await {
+        // Coordinates name no node. A key or a clear at a point needs no text classification.
+        let translation = match landing.element {
+            Some(element) => active_text_translation(&landing.on, Some(element)).await,
+            None => None,
+        };
+        if landing.element.is_none() || translation.is_some() {
             return Ok(Keyboard {
                 on: landing.on,
                 element: landing.element,
@@ -244,7 +249,7 @@ pub(super) async fn run_type_text(
             Some(translation) => Keyboard {
                 on: handle.clone(),
                 element: None,
-                translation,
+                translation: Some(translation),
             },
             None => return refused("unavailable"),
         },
@@ -343,9 +348,7 @@ async fn replace_text(
         Ok(focused) => focused,
         Err(o) => return o,
     };
-    if let Some(translation) = translation {
-        keyboard.translation = translation;
-    }
+    keyboard.translation = translation.or(keyboard.translation);
     match keyboard.clear_and_insert(text).await {
         Ok(()) => dispatched_ok(&handle.request_id, None),
         Err(_) => lost_channel(),

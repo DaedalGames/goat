@@ -203,7 +203,7 @@ async fn check_focus(on: &TabHandle, element: Option<Element>) -> Result<(), OpE
 pub(super) struct Keyboard {
     pub(super) on: TabHandle,
     pub(super) element: Option<Element>,
-    pub(super) translation: (bool, bool),
+    pub(super) translation: Option<(bool, bool)>,
 }
 
 impl Keyboard {
@@ -214,7 +214,15 @@ impl Keyboard {
             .replace('\r', "\n")
             .nfc()
             .collect();
-        let (enter, tab) = self.translation;
+        if normalized.is_empty() {
+            return Ok(());
+        }
+        let (enter, tab) = match self.translation {
+            Some(kind) => kind,
+            None => active_text_translation(&self.on, None)
+                .await
+                .ok_or(OpError::Failed)?,
+        };
         let mut start = 0;
         for (at, ch) in normalized.char_indices() {
             let key = match ch {

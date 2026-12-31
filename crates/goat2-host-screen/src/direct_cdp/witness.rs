@@ -37,15 +37,20 @@ async fn read(handle: &TabHandle, args: PageWitnessArgs) -> Option<PageActionWit
 }
 
 /// Runs `op` between two witness reads and attaches what they prove (other ops run unchanged).
-pub(crate) async fn with_action_witness<F>(handle: &TabHandle, op: &str, run: F) -> Value
-where
-    F: Future<Output = Value>,
-{
-    // A click starts its own witness once the target is uncovered.
-    if !INPUT_OPS.contains(&op) && !NAV_OPS.contains(&op) {
-        return run.await;
+pub(crate) fn with_action_witness<'a>(
+    handle: &'a TabHandle,
+    op: &'a str,
+    run: impl Future<Output = Value> + 'a,
+) -> impl Future<Output = Value> + 'a {
+    // The dispatch future spans all operations. Keep it off the stack of the two witness reads.
+    let run = Box::pin(run);
+    async move {
+        // A click starts its own witness once the target is uncovered.
+        if !INPUT_OPS.contains(&op) && !NAV_OPS.contains(&op) {
+            return run.await;
+        }
+        measure(handle, op, run).await
     }
-    measure(handle, op, run).await
 }
 
 pub(super) async fn measure(
