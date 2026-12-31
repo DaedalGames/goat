@@ -83,9 +83,13 @@ class Wave20RDirectAndStubUniFfiTest {
         val wave21 = gradleExports("wave21")
         assertEquals(63, wave20.size)
         assertEquals(56, wave21.size)
+        val usageSeries = listOf("func_usage_project_series_json", "func_usage_range_days")
+        val usageGate = usageSeries.joinToString { "\"$it\"" }
+        assertTrue(buildGradle.contains("val usageSeriesRequiredUniFfiExports = listOf($usageGate)"))
+        assertTrue(buildGradle.contains("+\n    usageSeriesRequiredUniFfiExports\n"))
         val rust = modules.keys.flatMap(::rustExports).map { it.marker }
         assertEquals("Every Wave 20-R export is still in Rust", emptySet<String>(), wave20.toSet() - rust.toSet())
-        assertEquals("Every newer export of these modules is in the gate", emptySet<String>(), rust.toSet() - (wave20 + wave21).toSet())
+        assertEquals("Every newer export of these modules is in the gate", emptySet<String>(), rust.toSet() - (wave20 + wave21 + usageSeries).toSet())
     }
 
     private val buildGradle by lazy { File(repoRoot, "apps/mobile-android/app/build.gradle.kts").readText() }
