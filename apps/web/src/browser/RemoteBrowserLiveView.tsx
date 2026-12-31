@@ -224,8 +224,8 @@ export function RemoteBrowserLiveView({ threadRef, tabId, visible, thread, frame
     dispatchRawLiveInput(inputEvent);
   });
 
-  const sendImmediateLiveInput = (inputEvent: LiveViewInputEvent, ready = frame?.ready()) => {
-    if (!ready) return;
+  const sendImmediateLiveInput = (inputEvent: LiveViewInputEvent, streamReady?: boolean) => {
+    if (!(streamReady ?? frame?.ready())) return;
     inputCoalescer.flush(dispatchCoalescedLiveInput);
     dispatchRawLiveInput(inputEvent);
   };
