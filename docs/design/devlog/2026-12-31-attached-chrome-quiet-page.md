@@ -23,6 +23,8 @@ to use GOAT's names against it. Builds on [noticing a takeover](./2026-12-31-att
 - "Off" always comes after every "on" that somebody already decided to send, and "on" after "off" was answered. Otherwise
   the page of another site kept a console nobody knew of, and the next read there missed what the page had logged. On
   Desktop a reader who gave up after two seconds no longer turns it on for the page the tab shows by then.
+- A frame of the page before may never answer, so nobody waits for one: only the tab's own console has to be off first.
+- On Desktop the console also goes off when a person's tab is given back. It used to stay on for every site they visited.
 - While the console is off, GOAT does not hear which frame a script belongs to. What it knew is forgotten, and script events
   that still arrive are ignored. Otherwise a request of a sign-in frame could be shown as the page's own.
 

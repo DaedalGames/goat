@@ -557,16 +557,24 @@ async fn a_reader_who_meets_the_console_going_off_misses_nothing_and_sees_nothin
     }
     // Someone else is about to turn it on when the tab leaves. Going off has to wait, or that would be the last word.
     super::enable_console(&handle).await;
-    let asking = browser.with_tab(id, |t| t.logs.console.claim("another session"));
+    let (asking, frame) = browser
+        .with_tab(id, |t| {
+            let console = &mut t.logs.console;
+            (console.asking(&handle.session_id), console.claim("frame"))
+        })
+        .unwrap();
     leave();
     for _ in 0..3 {
         let run = json!({"expression": "console.log('off')"});
         handle.cdp("Runtime.evaluate", run).await.unwrap();
     }
     handle.cdp("Runtime.enable", json!({})).await.unwrap();
-    assert!(asking.flatten().is_some());
+    assert!(asking.is_some());
+    drop(asking);
+    // A frame of the page before, which never answers, holds nobody up.
     let shown = texts(&logs(&port, &tab).await);
     assert_eq!(shown.iter().filter(|t| *t == "off").count(), 3, "{shown:?}");
+    assert!(frame.is_some());
     port.shutdown().await;
 }
 

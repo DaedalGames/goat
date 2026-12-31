@@ -90,6 +90,20 @@ test("I3b: oversized page log strings/URLs are bounded at insertion and reattach
   for (const off of offs) off({});
   await flush();
   assert.equal(switches().length, asked);
+  // Nor when it was only coming back after DevTools, for no reader.
+  h.setOnSend(() => undefined);
+  await port.logs(ref, 0);
+  h.detach();
+  h.setSendResult({ frameTree: { frame: { id: "main", url: "https://e.test/" } } });
+  let isOn = (_answer: object): void => {};
+  h.setOnSend((method) => (method === "Runtime.enable" ? new Promise((resolve) => { isOn = resolve; }) : undefined));
+  const back = switches().length;
+  h.set(runtime, { ...(h.tabs.get(runtime) as DesktopPreviewTabState) });
+  await flush();
+  shows("https://f.test/");
+  isOn({});
+  await flush();
+  assert.deepEqual(switches().slice(back), ["Runtime.enable", "Runtime.disable"]);
   h.setSendResult({});
   h.detach();
   assert.equal(h.listenerCount(), 0);

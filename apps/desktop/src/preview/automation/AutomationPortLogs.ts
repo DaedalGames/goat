@@ -72,7 +72,7 @@ function createConsoleSwitch(session: { send(method: string, params: object): Pr
   };
   const read = async (isAwaited: () => boolean) => {
     // Twice, because the tab may go to another site meanwhile, and the reader wants what that page logged.
-    for (let tries = 0; tries < 2 && isAwaited(); tries += 1) {
+    for (let tries = 0; tries === 0 || (tries < 2 && isAwaited()); tries += 1) {
       collector.consoleWanted = true;
       const asked = (enabling ??= turnOn());
       // A failed enable is asked again by the next reader.
@@ -86,23 +86,26 @@ function createConsoleSwitch(session: { send(method: string, params: object): Pr
     const late = new Promise<void>((resolve) => { timer = setTimeout(resolve, CONSOLE_ENABLE_TIMEOUT_MS); });
     return Promise.race([read(() => isAwaited), late]).finally(() => { isAwaited = false; clearTimeout(timer); });
   };
+  const turnOff = () => {
+    collector.consoleWanted = false;
+    if (enabling) leaving = session.send("Runtime.disable", {}).catch(() => undefined);
+    enabling = undefined;
+  };
   const originOf = (url: string) => (URL.canParse(url) ? new URL(url).origin : "null");
   const showsPage = (url: string) => {
     const origin = originOf(url);
     const isSameSite = origin !== "null" && origin === collector.origin;
     collector.origin = origin;
     if (!collector.consoleWanted) return;
-    if (isSameSite) return void enable();
-    collector.consoleWanted = false;
-    if (enabling) leaving = session.send("Runtime.disable", {}).catch(() => undefined);
-    enabling = undefined;
+    if (isSameSite) void read(() => false);
+    else turnOff();
   };
   /** The page a session begins with. A reader who was faster asked about this one. */
   const startsAt = (url: string) => {
     if (enabling) collector.origin = originOf(url);
     else showsPage(url);
   };
-  return { enable, showsPage, startsAt, isReplay: (loggedAt: number) => loggedAt <= replayedUntil };
+  return { enable, turnOff, showsPage, startsAt, isReplay: (loggedAt: number) => loggedAt <= replayedUntil };
 }
 
 export const LOG_TIMESTAMP_THRESHOLD_MS = 1_000_000_000_000;
@@ -203,6 +206,8 @@ export function createLogCollectors(deps: {
     collector.stop = () => {
       offEvent();
       offDetach();
+      // A tab given back to the person keeps its session.
+      page.turnOff();
     };
     tab.logs = collector;
     void session.send("Page.enable", {}).catch(() => undefined);

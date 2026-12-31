@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
-use tokio::sync::{OwnedRwLockReadGuard, RwLock, watch};
+use tokio::sync::{Mutex, OwnedMutexGuard, watch};
 use tokio::time::Instant;
 
 /// Longest a read waits for the console of the tab and all its child frames.
@@ -51,19 +51,26 @@ pub(crate) struct Unjudged {
     loader: Option<String>,
 }
 
+/// A session whose console was asked for.
+struct Asked {
+    at: f64,
+    /// What the ring already held then.
+    held: HashMap<Option<String>, f64>,
+    /// Locked until it answered. Turning it off waits for that, or the command to turn it on could come last.
+    asking: Arc<Mutex<()>>,
+}
+
 /// What is known about the console of one tab's sessions.
 #[derive(Default)]
 pub(crate) struct Console {
     /// A reader asked for it: new child frames and a reattached session turn it on by themselves.
     wanted: bool,
-    /// Sessions it is on for: when it was asked for, and what the ring already held then.
-    on: HashMap<String, (f64, HashMap<Option<String>, f64>)>,
+    /// Sessions it is on for.
+    on: HashMap<String, Asked>,
     /// The page's time of the newest message kept per frame (None: the tab's own documents).
     newest: HashMap<Option<String>, f64>,
     /// Closes once the console is off after the tab went to another site.
     leaving: Option<watch::Receiver<()>>,
-    /// Read by everyone who turns it on. Turning it off waits for them, or their command could come last.
-    enabling: Arc<RwLock<()>>,
     secrets: Vec<String>,
     secrets_overflow: bool,
 }
@@ -76,14 +83,21 @@ fn now_ms() -> f64 {
 
 impl Console {
     /// Whether `session` must be asked for its console now; only once per session. The guard is kept until it answered.
-    pub(super) fn claim(&mut self, session: &str) -> Option<OwnedRwLockReadGuard<()>> {
+    pub(super) fn claim(&mut self, session: &str) -> Option<OwnedMutexGuard<()>> {
         if !self.wanted || self.on.contains_key(session) {
             return None;
         }
-        let asking = self.enabling.clone().try_read_owned().ok()?;
-        self.on
-            .insert(session.to_owned(), (now_ms(), self.newest.clone()));
-        Some(asking)
+        let asked = Asked {
+            at: now_ms(),
+            held: self.newest.clone(),
+            asking: Arc::default(),
+        };
+        self.on.insert(session.to_owned(), asked);
+        self.asking(session)
+    }
+
+    pub(super) fn asking(&self, session: &str) -> Option<OwnedMutexGuard<()>> {
+        self.on.get(session)?.asking.clone().try_lock_owned().ok()
     }
 
     /// The end to wait for while the console is on its way off.
@@ -101,11 +115,15 @@ impl Console {
     ) -> Option<bool> {
         let child = child.map(str::to_owned);
         let mut replayed = false;
-        if let Some((asked_at, held)) = self.on.get(session) {
-            if held.get(&child).is_some_and(|newest| logged_at <= *newest) {
+        if let Some(asked) = self.on.get(session) {
+            if asked
+                .held
+                .get(&child)
+                .is_some_and(|newest| logged_at <= *newest)
+            {
                 return None;
             }
-            replayed = logged_at < *asked_at;
+            replayed = logged_at < asked.at;
         }
         let newest = self.newest.entry(child).or_insert(logged_at);
         *newest = newest.max(logged_at);
@@ -123,7 +141,7 @@ impl Console {
             "Runtime.exceptionThrown" => &params["exceptionDetails"]["executionContextId"],
             _ => return None,
         };
-        let (_, held) = self.on.get(session)?;
+        let held = &self.on.get(session)?.held;
         let at = params["timestamp"].as_f64().unwrap_or(0.0);
         if context.as_i64().is_some_and(|id| id != 0) {
             return None;
@@ -197,31 +215,43 @@ pub(crate) fn leave_site(browser: &Arc<Browser>, state: &mut State, tab_id: &str
     };
     let console = &mut tab.logs.console;
     console.wanted = false;
-    let sessions: Vec<String> = console.on.drain().map(|(session, _)| session).collect();
+    let own_session = tab.session_id.clone();
+    let sessions: Vec<(String, Asked)> = console.on.drain().collect();
     if sessions.is_empty() {
         return;
     }
-    for session in &sessions {
+    for (session, _) in &sessions {
         state.child_contexts.forget(session);
     }
+    let (own, frames): (Vec<_>, Vec<_>) = sessions
+        .into_iter()
+        .partition(|(session, _)| *session == own_session);
     let (done, leaving) = watch::channel(());
     console.leaving = Some(leaving);
-    let enabling = console.enabling.clone();
     let browser = browser.clone();
     tokio::spawn(async move {
         let deadline = Instant::now() + LEAVE_BUDGET;
-        let _asked = tokio::time::timeout_at(deadline, enabling.write()).await;
-        for session in sessions {
-            let target = CdpTarget::session(session);
-            let _ = browser
-                .call_target(&target, "Runtime.disable", json!({}), deadline)
-                .await;
-        }
-        // The last events from before the answers are ignored first.
-        if let Some(handled) = browser.transport.mark_events() {
-            let _ = tokio::time::timeout_at(deadline, handled).await;
-        }
-        drop(done);
+        let turn_off = |(session, asked): (String, Asked)| {
+            let browser = &browser;
+            async move {
+                let _asked = tokio::time::timeout_at(deadline, asked.asking.lock()).await;
+                let target = CdpTarget::session(session);
+                let _ = browser
+                    .call_target(&target, "Runtime.disable", json!({}), deadline)
+                    .await;
+            }
+        };
+        let page = async {
+            futures_util::future::join_all(own.into_iter().map(turn_off)).await;
+            // The last events from before the answers are ignored first.
+            if let Some(handled) = browser.transport.mark_events() {
+                let _ = tokio::time::timeout_at(deadline, handled).await;
+            }
+            drop(done);
+        };
+        // Nobody waits for the frames of the page before: they are gone, and may never answer.
+        let frames = futures_util::future::join_all(frames.into_iter().map(turn_off));
+        tokio::join!(page, frames);
     });
 }
 

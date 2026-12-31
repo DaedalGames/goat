@@ -125,6 +125,7 @@ test("S9-S12: agent never closes person tab, secret fence survives release, pre-
   const lease = await port.cdp(ref);
   assert.ok("send" in lease);
   await lease.send("Input.dispatchMouseEvent", { type: "mousePressed", x: 5, y: 5, button: "left", clickCount: 1 }, id(5));
+  await port.logs(ref, 0);
   const beforeRelease = h.sent.length;
   await release(port, id(5));
   await flush();
@@ -133,6 +134,7 @@ test("S9-S12: agent never closes person tab, secret fence survives release, pre-
   assert.equal(h.ports.isAgentTab(runtime), false);
   assert.equal(h.ports.posterSecretGuard(runtime).fenced, true);
   assert.ok(h.sent.slice(beforeRelease).some(([, , params]) => params["type"] === "mouseReleased"));
+  assert.ok(h.sent.slice(beforeRelease).some(([, method]) => method === "Runtime.disable"));
   assert.deepEqual(popups.map((e) => e.closed), [false, true, false]);
   assert.equal(await closeDisallowedAgentTabs([port], { generation: 2, agentAccess: true, blockedBrowserHosts: ["shop.example"] } as never), 0);
 });
