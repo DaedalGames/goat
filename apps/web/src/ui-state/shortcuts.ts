@@ -869,15 +869,13 @@ export function deriveSidebarThreadIds(input: DeriveSidebarThreadIdsInput): stri
     const isFenced = card.fenced != null || card.workspace?.preparation === "failed";
     const hasAttention = (!isFenced && card.needsYou !== null) || childAttentionRoots.has(threadKey(card.id, card.machine));
     const isWorking = !isFenced && (card.status === "running" || card.status === "queued" || card.status === "needs_you");
-    if (scopedProjectIds !== null && !hasAttention && !isWorking &&
-        (card.projectId === null || !scopedProjectIds.has(card.projectId))) continue;
     const unread = hasLocalReadTracking && input.readMarks
       ? isThreadUnread(card, input.activeThreadId, input.readMarks)
       : card.unread === true;
     ranked.set(card, hasAttention ? 0 : isWorking ? 1 : unread ? 2 : null);
   }
 
-  const groups = groupSidebarCards(ranked, input.cards, activeId, nowMs, input.localNodeId ?? null, childAttentionRoots);
+  const groups = groupSidebarCards(ranked, input.cards, activeId, nowMs, input.localNodeId ?? null, childAttentionRoots, scopedProjectIds);
   const activeRootId = groups?.activeRoot ?? activeId;
   const priority: (ReturnType<typeof sidebarSortFields> & { rank: number })[] = [];
   const pinned: ThreadCard[] = [];
@@ -886,7 +884,7 @@ export function deriveSidebarThreadIds(input: DeriveSidebarThreadIdsInput): stri
   const settled: ThreadCard[] = [];
 
   for (const [card, rank] of ranked) {
-    if (groups?.grouped.has(card)) continue;
+    if (groups && !groups.isRoot(card)) continue;
     const ownRank = groups ? groups.rank(card, rank) : rank;
     const isSnoozed = cardSnoozed(card, nowMs);
     if (isSnoozed) {

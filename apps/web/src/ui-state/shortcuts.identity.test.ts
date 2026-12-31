@@ -18,7 +18,10 @@ it("keeps remote ancestor attention and shortcut identity separate from a local 
   expect(deriveSidebarThreadIds({ ...input, cards })).toEqual([owner]);
   expect(deriveSidebarThreadIds({ ...input, cards: { ...cards, launched, missing } })).toEqual([owner, "missing"]);
   const task = { ...make("task"), machine, status: "running" as const, launchedBy: { ...launch("parent", "here"), via: "delegate_task" as const } };
-  expect(deriveSidebarThreadIds({ ...input, cards: { parent: local, [threadKey(task.id, machine)]: task } })).toEqual(["parent"]);
+  const project = { id: "p", title: "Project", workspaceRoot: "/work/p", defaultModelSelection: null, scripts: [], createdAt: local.updatedAt, updatedAt: local.updatedAt, deletedAt: null };
+  const delegated = { ...input, projects: [project], cards: { parent: local, [threadKey(task.id, machine)]: task, other: { ...make("other"), settledOverride: "active" as const } } };
+  expect(deriveSidebarThreadIds(delegated)).toEqual(["parent", "other"]);
+  expect(deriveSidebarThreadIds({ ...delegated, scopeKeys: ["goat2-local:/work/p"] })).toEqual(["parent"]);
   const folded = { ...remote, launchedBy: launch("parent", "here") };
   expect(deriveSidebarThreadIds({ ...input, cards: { ...cards, [owner]: folded } })).toEqual(["parent"]);
 });

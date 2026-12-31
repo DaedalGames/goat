@@ -28,6 +28,9 @@ shared fold and passes the local node ID that the visible list uses.
 On `74ba2b4041c`, two assertions found an empty list while a delegated task was running or a
 folded descendant needed approval. The shortcut now includes background work in the parent's
 priority and passes child requests into the same fold as the visible sidebar.
+With a project filter on `0c84b580a68`, the waiting parent still disappeared before ranking.
+The scope check now runs after resolving active background work and before grouping. The test
+also checks that an unrelated idle thread stays outside the selected project.
 
 ## Verification
 

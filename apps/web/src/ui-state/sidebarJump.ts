@@ -3,6 +3,7 @@ import { splitScopedKey, scopeThreadRef, scopedThreadKey } from "@goat2/client/s
 import { cardSnoozed, cloudThreadKeyParts } from "@goat2/client";
 import { launchAncestorKeys, liftedPriorityRank, shownLaunchChildren } from "@goat2/client/runtime/state/launchFold";
 import { resolveThreadPriorityRank, type ThreadPriorityRank } from "@goat2/client/runtime/state/threadListPriority";
+import { isActiveThreadWork } from "@goat2/client/runtime/state/threadInbox";
 import { cardShell } from "../sidebar/cardShell.ts";
 import { foldLaunchedThreadsByFamily } from "../sidebar/launchFoldFamilies.ts";
 import { launchPages } from "../sidebar/launchGroupShowMore.ts";
@@ -99,6 +100,7 @@ export function groupSidebarCards(
   ranked: ReadonlyMap<ThreadCard, ThreadPriorityRank | null>, cards: Readonly<Record<string, ThreadCard>>,
   active: string | null, nowMs: number, localNodeId: string | null,
   childAttention: ReadonlyMap<string, "approval" | "input">,
+  scopedProjectIds: ReadonlySet<string> | null,
 ) {
   const related = new Set<ThreadCard>();
   for (const card of ranked.keys()) {
@@ -116,20 +118,28 @@ export function groupSidebarCards(
       parent = cards[threadKey(parent.parent.threadId, parent.machine)];
     }
   }
-  if (!related.size) return null;
+  if (!related.size && !scopedProjectIds) return null;
   const ownRanks = new Map<ThreadCard, ThreadPriorityRank | null>();
+  const working = new Set<ThreadCard>();
   const delegatedAttentionByKey = new Map<string, "approval" | "input">();
   const family = [...related].flatMap(card => {
     const unread = ranked.get(card) === 2;
     const shell = cardShell(unread === Boolean(card.unread) ? card : { ...card, unread }, cards, localNodeId);
     if (!shell) return [];
+    if (isActiveThreadWork(shell)) working.add(card);
     const attention = childAttention.get(threadKey(card.id, card.machine));
     if (attention) delegatedAttentionByKey.set(cardKey(card), attention);
     ownRanks.set(card, resolveThreadPriorityRank({ thread: shell, wokeAt: null, hasChildAttention: attention !== undefined }));
     return [{ ...shell, card }];
   });
+  const visible = (card: ThreadCard) => {
+    const rank = ranked.get(card);
+    return rank !== undefined && (scopedProjectIds === null || rank === 0 || rank === 1 || working.has(card) ||
+      (card.projectId !== null && scopedProjectIds.has(card.projectId)));
+  };
   const fold = foldLaunchedThreadsByFamily({
-    visible: family.filter(row => ranked.has(row.card)), all: family, now: new Date(nowMs).toISOString(),
+    visible: family.filter(row => visible(row.card)),
+    all: family, now: new Date(nowMs).toISOString(),
     delegatedAttentionByKey,
     snoozed: row => cardSnoozed(row.card, nowMs), unseen: row => ownRanks.get(row.card) === 2,
   });
@@ -160,7 +170,8 @@ export function groupSidebarCards(
   };
   const root = ancestors.at(-1);
   return {
-    grouped, order, activeRoot: root ? threadKeyFromSidebarRow(root) : active,
+    isRoot: (card: ThreadCard) => visible(card) && !grouped.has(card),
+    order, activeRoot: root ? threadKeyFromSidebarRow(root) : active,
     rank: (card: ThreadCard, own: ThreadPriorityRank | null) =>
       liftedPriorityRank(ownRanks.has(card) ? ownRanks.get(card) ?? null : own, fold.liftByKey.get(cardKey(card))),
   };

@@ -814,18 +814,15 @@ describe("W8-4 GOAT 1 daily shortcut parity & custom keybindings dispatch", () =
     expect(jump(4) && patches.at(-1)?.threadId).toBe("grouped");
     localStorage.removeItem("goat:sidebar:launch-groups-expanded");
     ui.threadsFoldOpen = true;
-    expect(jump(5)).toBe(true);
-    expect(patches.at(-1)).toEqual({ mode: "threads", threadId: "t4", nativeAgent: null });
+    expect(jump(5) && patches.at(-1)).toEqual({ mode: "threads", threadId: "t4", nativeAgent: null });
 
-    const unpinEvt = dispatchableEvent("P", { metaKey: true, shiftKey: true, code: "KeyP" });
-    expect(dispatchDailyShortcut(unpinEvt, deps)).toBe(true);
+    expect(dispatchDailyShortcut(dispatchableEvent("P", { metaKey: true, shiftKey: true, code: "KeyP" }), deps)).toBe(true);
     await Promise.resolve();
     expect(confirmFn).toHaveBeenCalledTimes(1);
     expect(deps.client.command).not.toHaveBeenCalled();
 
     const usageEvt = dispatchableEvent("u", { metaKey: true, code: "KeyU" });
-    expect(dispatchDailyShortcut(usageEvt, deps)).toBe(true);
-    expect(patches.at(-1)).toEqual({ mode: "usage" });
+    expect(dispatchDailyShortcut(usageEvt, deps) && patches.at(-1)).toEqual({ mode: "usage" });
     expect(dispatchDailyShortcut(usageEvt, { ...deps, state: { ...deps.state, ui: { ...deps.state.ui, mode: "usage" } } })).toBe(true);
     expect(patches.at(-1)).toEqual({ mode: "threads" });
     expect(resolveDailyShortcut(keyEvent("u", { metaKey: true, code: "KeyU" }), macCtx({ inContentEditable: true }))).toEqual({ type: "open_usage" });
