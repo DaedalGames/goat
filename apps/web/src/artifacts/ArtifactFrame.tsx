@@ -191,15 +191,6 @@ export function attachHostedDocument(iframe: HTMLIFrameElement, document: Promis
   };
 }
 
-/**
- * Wires one iframe to the shell for its lifetime. The frame's bootstrap (P1-C storage_bootstrap) runs before any of the
- * artifact's own script and sends a MessageChannel port it made with its hello, so the port belongs to that document:
- * a document the frame navigates to later cannot reach it. Messages from one frame arrive in order, so the first hello
- * from this iframe's window (sandboxed origin "null") is always its first document's; the shell takes only that one
- * and ignores every later hello. The iframe's second load closes the port. Storage calls on the port go to the host
- * with the handle and frame generation, and model calls to `ai` (ai/aiSession.ts), which a person allows and stops; the
- * handle never reaches the frame. Returns the cleanup.
- */
 export interface ArtifactBridgeOptions {
   /** Subscribes to host/Pen KV changes and pushes `kv_changed` events down the MessageChannel port. */
   readonly subscribeKvChanged?: ((listener: (ev: KvChangedEvent) => void) => () => void) | undefined;
@@ -219,6 +210,84 @@ export interface ArtifactBridgeOptions {
   readonly onToolResult?: ((result: ToolResultMessage) => void) | undefined;
 }
 
+type PortReply = (message: Record<string, unknown>) => void;
+
+/** What a frame's first hello is granted; null when the render carries no capability to serve. */
+function bridgeGrants(render: ArtifactRender, ai: ArtifactAiSession | null, options: ArtifactBridgeOptions | undefined) {
+  const storage = render.capabilities.storage === true;
+  const composerChip = options?.composerChipAllowed ?? options?.onComposerChip !== undefined;
+  const tools = options?.registerToolPort !== undefined || options?.onToolResult !== undefined;
+  if (!render.bridgeHandle && !composerChip && !tools) return null;
+  if (!storage && ai === null && !composerChip && !tools) return null;
+  return { storage, composerChip };
+}
+
+function takeToolResult(data: unknown, options: ArtifactBridgeOptions | undefined): boolean {
+  if (!options?.onToolResult) return false;
+  const result = readToolResultMessage(data);
+  if (!result) return false;
+  options.onToolResult(result);
+  return true;
+}
+
+function takeAiCall(data: unknown, ai: ArtifactAiSession | null, reply: PortReply): boolean {
+  const call = ai?.read(data);
+  if (!ai || !call) return false;
+  void ai.call(call).then((answer) => reply({ id: call.id, ...answer }));
+  return true;
+}
+
+function takeComposerCall(data: unknown, options: ArtifactBridgeOptions | undefined, reply: PortReply): boolean {
+  const call = readComposerBridgeMessage(data);
+  if (!call) return false;
+  const handler = options?.onComposerChip ?? ((chip: ComposerAppChip) => { attachAppComposerChip(chip); });
+  void Promise.resolve(handler(call.chip)).then(
+    () => reply({ id: call.id, ok: true, value: null }),
+    () => reply({ id: call.id, ok: false, code: "composer_chip_failed" }),
+  );
+  return true;
+}
+
+function storageWrite(message: BridgeMessage): { readonly op: "set" | "delete"; readonly key: string } | null {
+  const { op, args } = message;
+  return (op === "set" || op === "delete") && typeof args.key === "string" ? { op, key: args.key } : null;
+}
+
+/** Buffers a write while the app is offline (INV-07); false when the call has to go to the host. */
+function queueOfflineWrite(message: BridgeMessage, render: ArtifactRender, options: ArtifactBridgeOptions | undefined, reply: PortReply): boolean {
+  if (!options?.offlineOutbox?.isOffline()) return false;
+  const write = storageWrite(message);
+  if (!write) return false;
+  const { value, expectedRev: rev, keepConflict } = message.args;
+  const expectedRev = typeof rev === "number" && Number.isSafeInteger(rev) ? rev : undefined;
+  const isSet = write.op === "set";
+  options.offlineOutbox.enqueue({
+    appId: options.appId ?? render.artifactId,
+    ...write,
+    ...(isSet && typeof value === "string" ? { value } : {}),
+    ...(expectedRev !== undefined ? { expectedRev } : {}),
+    ...(isSet && typeof keepConflict === "boolean" ? { keepConflict } : {}),
+  });
+  reply({ id: message.id, ok: true, value: isSet ? { rev: (expectedRev ?? 0) + 1, queued: true } : true });
+  return true;
+}
+
+async function answerStorageCall(message: BridgeMessage, render: ArtifactRender, options: ArtifactBridgeOptions | undefined, pending: Promise<StorageReply>, reply: PortReply): Promise<void> {
+  const answer = await pending;
+  const write = answer.ok ? storageWrite(message) : null;
+  if (write) options?.onStorageWrite?.({ ...write, rev: answer.rev ?? 1, source: options.appId ?? render.artifactId });
+  reply({ id: message.id, ...answer });
+}
+
+/**
+ * Wires one iframe to the shell for its lifetime. The frame's bootstrap (P1-C storage_bootstrap) runs before any of the
+ * artifact's own script and sends a MessageChannel port it made with its hello, so the port belongs to that document:
+ * a document the frame navigates to later cannot reach it. Messages from one frame arrive in order, so the first hello
+ * from this iframe's window (sandboxed origin "null") is always its first document's; the shell takes only that one
+ * and ignores every later hello. The iframe's second load closes the port. Storage calls on the port go to the host
+ * with the handle and frame generation, and model calls to `ai` (ai/aiSession.ts), which a person allows and stops; the
+ * handle never reaches the frame. Returns the cleanup.
+ */
 export function attachArtifactBridge(
   iframe: HTMLIFrameElement,
   render: ArtifactRender,
@@ -256,101 +325,28 @@ export function attachArtifactBridge(
     decided = true;
     const own = event.ports[0];
     // The first hello decides: one without a port, or for a render without the capability, gets nothing.
-    const storage = render.capabilities.storage === true;
-    const composerChip = options?.composerChipAllowed ?? options?.onComposerChip !== undefined;
-    const toolsEnabled = options?.registerToolPort !== undefined || options?.onToolResult !== undefined;
-    if (!own || (!render.bridgeHandle && !composerChip && !toolsEnabled) || (!storage && ai === null && !composerChip && !toolsEnabled)) {
+    const grants = bridgeGrants(render, ai, options);
+    if (!own || !grants) {
       own?.close();
       return;
     }
     const handle = render.bridgeHandle ?? "";
     port = own;
+    const reply: PortReply = (message) => { if (port === own) own.postMessage(message); };
     if (options?.registerToolPort) {
       unregisterToolPort = options.registerToolPort(own);
     }
-    if (storage && options?.subscribeKvChanged) {
-      unsubscribeKv = options.subscribeKvChanged((ev) => {
-        if (port === own) {
-          own.postMessage({
-            type: "goat.storage.event",
-            event: "kv_changed",
-            key: ev.key,
-            rev: ev.rev,
-            op: ev.op,
-            source: ev.source,
-          });
-        }
+    if (grants.storage && options?.subscribeKvChanged) {
+      unsubscribeKv = options.subscribeKvChanged(({ key, rev, op, source }) => {
+        reply({ type: "goat.storage.event", event: "kv_changed", key, rev, op, source });
       });
     }
-    own.onmessage = (portEvent) => {
-      const toolResult = options?.onToolResult ? readToolResultMessage(portEvent.data) : null;
-      if (toolResult && options?.onToolResult) {
-        options.onToolResult(toolResult);
-        return;
-      }
-      const call = ai?.read(portEvent.data);
-      if (ai && call) {
-        void ai.call(call).then((reply) => { if (port === own) own.postMessage({ id: call.id, ...reply }); });
-        return;
-      }
-      const composerCall = composerChip ? readComposerBridgeMessage(portEvent.data) : null;
-      if (composerCall) {
-        const handler = options?.onComposerChip ?? ((chip: ComposerAppChip) => { attachAppComposerChip(chip); });
-        void Promise.resolve(handler(composerCall.chip)).then(
-          () => { if (port === own) own.postMessage({ id: composerCall.id, ok: true, value: null }); },
-          () => { if (port === own) own.postMessage({ id: composerCall.id, ok: false, code: "composer_chip_failed" }); },
-        );
-        return;
-      }
-      const message = storage ? readBridgeMessage(portEvent.data) : null;
-      if (!message) return;
-      if (
-        options?.offlineOutbox &&
-        options.offlineOutbox.isOffline() &&
-        (message.op === "set" || message.op === "delete") &&
-        typeof message.args.key === "string"
-      ) {
-        const expectedRev =
-          typeof message.args.expectedRev === "number" && Number.isSafeInteger(message.args.expectedRev)
-            ? message.args.expectedRev
-            : undefined;
-        const keepConflict =
-          message.op === "set" && typeof message.args.keepConflict === "boolean"
-            ? message.args.keepConflict
-            : undefined;
-        options.offlineOutbox.enqueue({
-          appId: options.appId ?? render.artifactId,
-          key: message.args.key,
-          op: message.op,
-          ...(message.op === "set" && typeof message.args.value === "string" ? { value: message.args.value } : {}),
-          ...(expectedRev !== undefined ? { expectedRev } : {}),
-          ...(keepConflict !== undefined ? { keepConflict } : {}),
-        });
-        if (port === own) {
-          own.postMessage({
-            id: message.id,
-            ok: true,
-            value: message.op === "set" ? { rev: (expectedRev ?? 0) + 1, queued: true } : true,
-          });
-        }
-        return;
-      }
-      void forwardStorageCall(fetcher, base, handle, render.frameGeneration, message).then((reply) => {
-        if (
-          reply.ok &&
-          (message.op === "set" || message.op === "delete") &&
-          typeof message.args.key === "string" &&
-          options?.onStorageWrite
-        ) {
-          options.onStorageWrite({
-            key: message.args.key,
-            rev: reply.rev ?? 1,
-            op: message.op,
-            source: options.appId ?? render.artifactId,
-          });
-        }
-        if (port === own) own.postMessage({ id: message.id, ...reply });
-      });
+    own.onmessage = ({ data }) => {
+      if (takeToolResult(data, options) || takeAiCall(data, ai, reply)) return;
+      if (grants.composerChip && takeComposerCall(data, options, reply)) return;
+      const message = grants.storage ? readBridgeMessage(data) : null;
+      if (!message || queueOfflineWrite(message, render, options, reply)) return;
+      void answerStorageCall(message, render, options, forwardStorageCall(fetcher, base, handle, render.frameGeneration, message), reply);
     };
   };
   iframe.addEventListener("load", onLoad);

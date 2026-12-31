@@ -1,10 +1,5 @@
-// Shell Bridge v2 runtime helper for sandboxed GOAT App frames (M0 Contracts 2 & 2.3).
-// Implements:
-// - `buildGoatAppBootstrap`: injected `window.goat.{storage, composer, tools}` script
-// - `startAppStorageEventsLoop`: abortable long-poll on `POST /api/artifacts/storage/events`
-//   (required by Track A-Core for `kv_changed` -> `onChange` AND Level 1 MCP `app_tool_call` -> `goat.tool.call`)
-// - `createHostStorageExecutor`: real HTTP `/api/artifacts/storage/{op}` executor with HTTP 409 -> conflict
-// - `attachGoatAppBridge`: binds iframe MessageChannel port + storage events long-poll + tool relay
+// The shell's side of a sandboxed GOAT App frame (M0 Contracts 2 and 2.3): storage calls with their conflicts, the
+// storage events long-poll that marks a Level 1 frame as open on the host, and the relay of its tool calls.
 import type { ArtifactRender } from "@goat2/contracts-rs";
 import { attachArtifactBridge, forwardStorageCall, type ArtifactBridgeOptions } from "../artifacts/ArtifactFrame.tsx";
 import { submitAppToolResult, type AppsHttpTransport } from "./appsApi.ts";
