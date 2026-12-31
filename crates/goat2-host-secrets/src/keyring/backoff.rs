@@ -1,5 +1,5 @@
-//! Waits longer after each answer of a locked or busy system keychain and each prompt a person cancelled, so that a waiting agent does not ask it, and the
-//! person, again and again.
+//! Waits longer after each answer of a locked or busy system keychain and each prompt a person cancelled, so that a waiting
+//! agent does not ask it, and the person, again and again.
 
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
