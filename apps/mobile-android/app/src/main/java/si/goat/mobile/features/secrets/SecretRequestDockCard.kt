@@ -60,8 +60,8 @@ data class SecretCardConnections(
     val onTakeOver: (() -> Unit)? = null,
     val onHandBack: (() -> Unit)? = null,
     val remoteVault: RemoteVaultCalls? = null,
-    /** Asks for the fingerprint, face or screen lock, with a title and a subtitle. Without it no saved card is used. */
-    val confirmPerson: (suspend (String, String) -> BiometricAuthorizationResult)? = null,
+    /** Asks for the fingerprint, face or screen lock, with a title, a subtitle and a description. Without it no saved card is used. */
+    val confirmPerson: (suspend (String, String, String) -> BiometricAuthorizationResult)? = null,
 )
 
 data class SecretHub(val id: String, val name: String? = null)

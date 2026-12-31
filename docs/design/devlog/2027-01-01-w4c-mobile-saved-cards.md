@@ -28,6 +28,10 @@ Base `24641117d7`, read from the code.
   could otherwise make up a list and get the security code before the computer behind it refuses the answer. A picked card is dropped when a check
   finds a hub in between. The first version left this to the host, and the review found it.
 - The confirmation is a rule of this phone. The host does not learn of it and does not ask for one.
+- A name is kept, compared and shown whole. The Vault takes 128 characters, and the app cut a name after 80 before it stored it, so two cards could
+  look the same, and a rename at the end during the question went unnoticed. The design audit found it. The list now has one row per card, with as many
+  lines as the name needs. The system question has the name in its description, because Android can cut a title to one line.
+- Cards that look the same are not listed, for example when only the number of spaces differs. A note says that such a card has to be typed.
 - The texts are in Korean and English, like all texts of this sheet.
 
 ## Known limits
@@ -45,5 +49,7 @@ Linux x86_64.
 - The new test in `SecretAnswerFlowTest` fails when any one of these is taken out: the question, the second check of the way, the comparison of the card
   after the question, the comparison of its site, the rule for a direct connection, the clearing behind a hub. An earlier run showed the same for the
   clearing of the code when another card is picked. It also covers a cancelled question and a phone without a lock.
+- For the names, the test also fails when names are cut at 80 characters again, when only their first 80 characters are compared after the question, and
+  when cards that look the same are listed.
 - `check-discipline`, `check-ratchets`, `check-native-mobile-ratchets` and `check-surface-parity` passed.
 - NOT RUN: the system prompt itself, a real phone and a live host.

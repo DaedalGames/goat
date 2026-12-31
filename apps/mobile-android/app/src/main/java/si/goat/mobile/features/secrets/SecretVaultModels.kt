@@ -3,6 +3,7 @@ package si.goat.mobile.features.secrets
 import si.goat.mobile.core.ffi.DirectSecretScanUniFfi
 import java.net.IDN
 import java.net.URI
+import java.text.Normalizer
 import java.util.Locale
 import org.json.JSONArray
 import org.json.JSONObject
@@ -112,6 +113,10 @@ data class SecretVaultContext(
 private const val MAX_CHOICES = 20
 private const val MAX_LABEL_CHARS = 80
 private const val MAX_ID_CHARS = 1024
+private const val MAX_CHOICE_NAME_CHARS = 1024
+
+/** The longest name the vault of a computer takes. */
+private const val MAX_VAULT_NAME_CHARS = 128
 
 /** Reads the optional vault fields stored with a secret request. A missing field never fails the request. */
 fun parseSecretVaultContext(secret: JSONObject): SecretVaultContext {
@@ -278,7 +283,8 @@ private fun parseVaultChoices(raw: JSONArray?): List<VaultChoiceItem> {
         .mapNotNull { raw.optJSONObject(it) }
         .mapNotNull { json ->
             val id = (json.opt("id") as? String)?.takeIf { it.isNotBlank() && it.length <= MAX_ID_CHARS } ?: return@mapNotNull null
-            val name = displayLabel(json.opt("name") as? String) ?: return@mapNotNull null
+            // Two names can differ in their last characters only.
+            val name = displayLabel(json.opt("name") as? String, MAX_CHOICE_NAME_CHARS) ?: return@mapNotNull null
             val provider = when (val value = json.opt("provider")) {
                 null, JSONObject.NULL -> LOCAL_VAULT_PROVIDER
                 is String -> value.trim().ifEmpty { return@mapNotNull null }
@@ -296,6 +302,14 @@ private fun parseVaultChoices(raw: JSONArray?): List<VaultChoiceItem> {
         .take(MAX_CHOICES)
         .toList()
 }
+
+/** The cards of this list whose names a person can tell apart on screen. */
+internal fun List<VaultChoiceItem>.distinctOnScreen(): List<VaultChoiceItem> {
+    val looks = groupingBy { it.nameOnScreen }.eachCount()
+    return filter { it.name.length <= MAX_VAULT_NAME_CHARS && looks[it.nameOnScreen] == 1 }
+}
+
+private val VaultChoiceItem.nameOnScreen get() = Normalizer.normalize(name, Normalizer.Form.NFKC).replace(Regex("\\s+"), " ")
 
 /**
  * The scheme, host and port of [raw], or null when it is not a plain web origin. User info is refused because

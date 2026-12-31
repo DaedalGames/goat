@@ -141,7 +141,7 @@ internal fun rememberSecretCardConnections(request: ThreadPendingSecretRequest, 
                 origin = facts.canonicalOrigin,
             ),
             remoteVault = liveRemoteVaultCalls(runtime, ref?.threadId ?: ids.threadId, coreClient as? LiveViewHostRpc),
-            confirmPerson = personCheck?.let { it::authorize },
+            confirmPerson = personCheck?.let { check -> { title, site, card -> check.authorize(title, site, card) } },
             path = {
                 val (transport, machine) = runtime.answerRoute(ref, ids.environmentId)
                 secretAnswerPath(transport ?: ids.environmentId, machine, runtime.allHostsProvider())

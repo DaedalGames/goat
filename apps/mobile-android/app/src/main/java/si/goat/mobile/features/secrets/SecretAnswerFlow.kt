@@ -74,6 +74,10 @@ internal class SecretAnswerFlow(
     var savedCards by mutableStateOf(emptyList<VaultChoiceItem>())
         private set
 
+    /** Some offered cards look the same by name, so they are not in [savedCards] and have to be typed. */
+    var cardsLookAlike by mutableStateOf(false)
+        private set
+
     /** The picked card as it was offered last. */
     private val offeredCard: VaultChoiceItem? get() = savedCards.firstOrNull { it.id == draft.savedCard?.id }
 
@@ -138,9 +142,11 @@ internal class SecretAnswerFlow(
         // The source switch is hidden on a sealed way, so a reference could not be taken back there.
         if (hidesReferences) draft.selectProvider("")
         val isDirect = path.hub == null && path.machine == null && (result as? SecretIntakeResult.Reported)?.choices != null
-        savedCards = if (draft.kind != InboxSecretKind.CARD || !isDirect || context.inputLocked) emptyList() else {
+        val offered = if (draft.kind != InboxSecretKind.CARD || !isDirect || context.inputLocked) emptyList() else {
             context.choices.filter { it.provider == LOCAL_VAULT_PROVIDER && it.origin != null && it.origin == context.canonicalOrigin }
         }
+        savedCards = offered.distinctOnScreen()
+        cardsLookAlike = savedCards.size < offered.size
         // A locked direct connection can come back with the same card. Behind a hub it has to be typed.
         if (offeredCard == null && (path.hub != null || !context.inputLocked)) dropCard()
     }
@@ -254,7 +260,7 @@ internal class SecretAnswerFlow(
 
     private suspend fun confirmCard(card: VaultChoiceItem): Boolean {
         val site = listOfNotNull(context.canonicalOrigin, context.route.targetMachine).joinToString(" · ")
-        notice = when (connections.confirmPerson?.invoke(SecretVaultStrings.of().useCard(card.name), site)) {
+        notice = when (connections.confirmPerson?.invoke(SecretVaultStrings.of().useSavedCard, site, card.name)) {
             BiometricAuthorizationResult.Authorized -> return true
             is BiometricAuthorizationResult.Cancelled -> SecretFlowNotice.SEAL_CANCELLED
             is BiometricAuthorizationResult.Unavailable, null -> SecretFlowNotice.CARD_NOT_CONFIRMED

@@ -130,7 +130,11 @@ class SecretVaultText internal constructor(private val ko: Boolean) {
         "보안 코드는 금고에 저장되지 않아요. 카드에 적힌 코드를 입력해 주세요.",
         "The vault does not keep security codes. Type the one on this card.",
     )
-    fun useCard(name: String) = t("$name 카드 사용", "Use $name")
+    val cardsLookAlike = t(
+        "이름으로 구분할 수 없는 저장된 카드는 표시하지 않아요. 그 카드를 쓰려면 직접 입력해 주세요.",
+        "Saved cards that look the same by name are not listed. To use one of them, type it here.",
+    )
+    val useSavedCard = t("저장된 카드 사용", "Use a saved card")
     val cardNotConfirmed = t(
         "지문, 얼굴 또는 화면 잠금으로 확인하지 못해 보내지 않았어요. 폰 설정에서 확인하거나 다른 카드를 입력해 주세요.",
         "This phone could not confirm it is you with a fingerprint, face or screen lock, so nothing was sent. Check its settings, or enter another card.",
