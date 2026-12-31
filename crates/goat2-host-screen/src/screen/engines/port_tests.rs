@@ -178,10 +178,9 @@ fn routing_port(
         .into_iter()
         .map(|e| e as Arc<dyn ExternalTabEngine>)
         .collect();
-    (
-        RoutingTabPort::new(builtin.clone(), externals, selection, "mac"),
-        builtin,
-    )
+    let port = RoutingTabPort::new(builtin.clone(), externals, selection, "mac");
+    port.set_chrome_authorizer(Arc::new(TestChromeAuthorizer));
+    (port, builtin)
 }
 
 fn thread() -> ThreadId {
@@ -189,16 +188,19 @@ fn thread() -> ThreadId {
 }
 
 #[tokio::test]
-async fn chrome_is_skipped_without_an_authorizer() {
+async fn the_persons_browsers_are_skipped_without_consent() {
     let chrome = FakeExternal::serving(BrowserEngine::Chrome, EngineDiagnosisState::Ready);
-    let (port, builtin) = routing_port(EngineSelection::Auto, vec![chrome.clone()]);
+    let aside = FakeExternal::serving(BrowserEngine::Aside, EngineDiagnosisState::Ready);
+    let externals = vec![aside.clone(), chrome.clone()];
+    let (port, builtin) = routing_port(EngineSelection::Auto, externals);
+    port.set_chrome_authorizer(Arc::new(NoConsent));
     let mark = port.choice_mark();
     assert!(is_ok(
         &port
             .send(&thread(), open("https://example.com/"), soon())
             .await
     ));
-    assert!(chrome.ops().is_empty());
+    assert!(chrome.ops().is_empty() && aside.ops().is_empty());
     assert_eq!(builtin.ops(), ["open"]);
     let choice = port.choice_since(&thread(), mark).unwrap();
     assert!(
@@ -213,6 +215,7 @@ async fn chrome_is_skipped_without_an_authorizer() {
 async fn explicit_chrome_operations_are_refused_without_an_authorizer() {
     let chrome = FakeExternal::serving(BrowserEngine::Chrome, EngineDiagnosisState::Ready);
     let (port, builtin) = routing_port(EngineSelection::Default, vec![chrome.clone()]);
+    port.set_chrome_authorizer(Arc::new(NoConsent));
     let requests = [
         ScreenTabRequest::OpenInEngine {
             url: ScreenRelayUrl::new("https://example.com/").unwrap(),
@@ -857,6 +860,7 @@ async fn a_builtin_claim_goes_to_goat_browser_and_reports_its_backend() {
         choice.backend,
         Some(goat2_contracts::EngineBackend::Desktop)
     );
+    port.set_chrome_authorizer(Arc::new(NoConsent));
     for engine in [BrowserEngine::Chrome, BrowserEngine::Aside] {
         let sent = port.send(&thread(), claim(engine, "mine"), soon()).await;
         assert!(
@@ -876,6 +880,7 @@ async fn a_named_aside_open_falls_back_to_its_cli() {
         engine: BrowserEngine::Aside,
         profile: profile.and_then(ScreenRelayShortText::new),
     };
+    port.set_chrome_authorizer(Arc::new(NoConsent));
     assert!(!is_ok(&port.send(&thread(), named(None), soon()).await));
     port.set_chrome_authorizer(Arc::new(TestChromeAuthorizer));
     assert!(!is_ok(

@@ -31,14 +31,23 @@ Baseline `c848569e7c` (2026-12-31).
   person with one Chrome profile.
 - No store or development extension ID is built in. The store has not assigned one
   (`docs/chrome-extension/CWS_REVIEW_PACKET.md`). `--extension-id` stays the input (coordinator).
-- `GOAT2_BROWSER_ENGINE=auto` stays the only opt-in for automatic routing (coordinator).
+- `GOAT2_BROWSER_ENGINE=auto` stays the only opt-in for automatic routing (coordinator). It needs the
+  Chrome consent for Aside too, its CLI included. Without consent, or when no single connected
+  profile fits, the tab opens in the next engine and at last in GOAT browser.
+- Automatic order: Aside, Chrome, Ego, GOAT browser. A connected Chrome comes before Aside while only
+  Aside's CLI could serve it.
+- The token file is checked every 15 seconds and restored when it is missing, a symlink or unreadable.
+  A valid token of another host is left alone. A deleted `run` folder also loses the socket and still
+  needs a restart.
+- On Windows the new wrapper is copied beside the old one before the old one is renamed to
+  `.old-<ms>`. A failed swap moves it back. Uninstall removes what is left.
 - Starting the person's own Chrome is not part of this work (coordinator).
 
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `feat/browser-w5a-1-aside-mv3-installer` | W5-A | Registration, detection, `engine: "aside"` | in progress |
-| `feat/browser-w5a-2-bridge-selfheal` | W5-A | Token repair, Windows replacement, routing | not started |
+| `feat/browser-w5a-1-aside-mv3-installer` | W5-A | Registration, detection, `engine: "aside"` | #8058, `12e6b4918b` (2026-12-31) |
+| `feat/browser-w5a-2-bridge-selfheal` | W5-A | Token repair, Windows replacement, routing | stacked on #8058 |
 
 ## Verification Proofs
 First pull request (2026-12-31):
@@ -53,8 +62,12 @@ First pull request (2026-12-31):
 - Extension: typecheck, 150 tests and `lint:bundle` passed.
 - NOT RUN: a real Windows or Linux browser.
 
+Second pull request (2026-12-31):
+
+- `cargo test --locked -p goat2-host-screen --lib -- chrome_bridge engines tabs`: 356 passed, and the
+  same 2 `shot_browser_tests` failed.
+- NOT RUN: replacing a wrapper that is running on a real Windows machine.
+
 ## Open Gaps
 - The built-in extension ID, once the store assigns it.
-- With `GOAT2_BROWSER_ENGINE=auto` or `aside`, an open that names no engine still reaches the Aside CLI
-  without a consent check, as at the baseline. The second pull request closes this.
 - The `claimTab` type in `packages/contracts/src/screenTargetApi.ts` does not list "aside" yet.

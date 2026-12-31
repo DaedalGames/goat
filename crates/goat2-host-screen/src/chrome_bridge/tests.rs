@@ -14,6 +14,7 @@ use super::auth::{
     parse_extension_origin, parse_pre_auth_frame, read_bridge_secret, validate_extension_id,
     verify_server_auth_ok, write_fresh_bridge_secret,
 };
+use super::broker::selfheal::repair;
 use super::broker::{ChromeBridgeBroker, ChromeBridgeError, ChromeBridgeEvent, HeartbeatTracker};
 use super::framing::{
     ChunkFrame, ChunkReassembler, FramingError, encode_host_outbound_frames,
@@ -879,6 +880,41 @@ async fn review_r1_regressions_unverified_bootstrap_not_persisted_and_token_remo
     assert!(token_file.exists());
     broker.shutdown().await;
     assert!(!token_file.exists());
+}
+
+/// A lost token comes back while the host runs, a link is replaced and never followed, and a second host keeps its own.
+#[tokio::test(start_paused = true)]
+async fn a_running_host_restores_its_token_and_only_its_token() {
+    let tmp = short_temp_dir();
+    let broker = ChromeBridgeBroker::start(tmp.path(), "0.1.0").expect("start broker");
+    let token = super::auth::bridge_token_path(tmp.path());
+    let secret = read_bridge_secret(tmp.path()).expect("token");
+    std::fs::remove_file(&token).expect("lose the token");
+    for _ in 0..200 {
+        if token.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        // The repair writes on a blocking thread, which paused time does not wait for.
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(read_bridge_secret(tmp.path()).expect("restored"), secret);
+
+    #[cfg(unix)]
+    {
+        let outside = tmp.path().join("outside");
+        std::fs::write(&outside, "keep").expect("outside");
+        std::fs::remove_file(&token).expect("remove");
+        std::os::unix::fs::symlink(&outside, &token).expect("link");
+        assert!(repair(tmp.path(), &secret).expect("repair"));
+        assert_eq!(std::fs::read_to_string(&outside).expect("read"), "keep");
+        assert_eq!(read_bridge_secret(tmp.path()).expect("replaced"), secret);
+    }
+
+    let other = write_fresh_bridge_secret(tmp.path()).expect("another host");
+    assert!(!repair(tmp.path(), &secret).expect("left alone"));
+    broker.shutdown().await;
+    assert_eq!(read_bridge_secret(tmp.path()).expect("kept"), other);
 }
 
 #[tokio::test]

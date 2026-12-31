@@ -112,6 +112,8 @@ pub enum PlanWhy {
     /// [EngineSelection::Explicit]; `local_dev_page` notes that the named engine has no console or
     /// network logs for a local page.
     Requested { local_dev_page: bool },
+    /// The call itself named the engine.
+    Named { local_dev_page: bool },
 }
 
 /// The engines one `openTab` tries, in order. Always ends with GOAT browser, so a tab can open
@@ -120,6 +122,16 @@ pub enum PlanWhy {
 pub struct EnginePlan {
     pub order: Vec<BrowserEngine>,
     pub why: PlanWhy,
+}
+
+impl EnginePlan {
+    /// In the automatic order a connected Chrome comes before Aside while only Aside's own CLI could serve it.
+    pub fn prefer_connected(&mut self, aside: bool, chrome: bool) {
+        if self.why == PlanWhy::Automatic && chrome && !aside {
+            self.order
+                .sort_by_key(|engine| *engine != BrowserEngine::Chrome);
+        }
+    }
 }
 
 /// The order for one `openTab(url)` under `selection`.
@@ -198,7 +210,7 @@ pub fn choice_reason(
     previous: Option<&BrowserEngine>,
 ) -> String {
     let first = plan.order.first().unwrap_or(&BrowserEngine::Builtin);
-    let mut reason = if chosen == first {
+    let mut reason = if chosen == first || matches!(plan.why, PlanWhy::Named { .. }) {
         match plan.why {
             PlanWhy::Default => format!(
                 "GOAT browser serves agent tabs on this host ({ENGINE_ENV} is not set to auto)"
@@ -207,13 +219,18 @@ pub fn choice_reason(
                 "Local development page: GOAT browser keeps its console and network logs".to_owned()
             }
             PlanWhy::Automatic => {
+                let order: Vec<&str> = plan.order.iter().map(engine_name).collect();
                 format!(
-                    "{} is the first ready engine in the order Aside, Chrome, Ego, GOAT browser",
-                    engine_name(chosen)
+                    "{} is the first ready engine in the order {}",
+                    engine_name(chosen),
+                    order.join(", ")
                 )
             }
-            PlanWhy::Requested { local_dev_page } => {
-                let mut text = format!("{} was requested with {ENGINE_ENV}", engine_name(chosen));
+            PlanWhy::Requested { local_dev_page } | PlanWhy::Named { local_dev_page } => {
+                let mut text = format!("{} was requested", engine_name(chosen));
+                if matches!(plan.why, PlanWhy::Requested { .. }) {
+                    text.push_str(&format!(" with {ENGINE_ENV}"));
+                }
                 if local_dev_page && *chosen != BrowserEngine::Builtin {
                     text.push_str("; console and network logs are only in GOAT browser");
                 }
