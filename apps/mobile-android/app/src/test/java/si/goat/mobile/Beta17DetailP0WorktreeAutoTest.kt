@@ -919,10 +919,7 @@ class Beta17DetailP0WorktreeAutoTest {
                 runStartMsById = emptyMap(),
             )!!
             val cpUnnumbered = LiveGoatCoreClientItemParser.parseCompletedTurnItem(
-                item = JSONObject()
-                    .put("id", "cp-old")
-                    .put("type", "checkpoint")
-                    .put("additions", 1),
+                item = JSONObject().put("id", "cp-old").put("type", "checkpoint").put("additions", 1),
                 seq = 9L,
                 index = 2,
                 timestampLabel = "now",
@@ -970,10 +967,7 @@ class Beta17DetailP0WorktreeAutoTest {
             assertTrue(mixClient.rpcCalls.any { it.method == "snooze_thread" && it.params.optString("snoozedUntil") == "2099-01-01T00:00:00Z" })
 
             // Finding #9: deriveWorktreeSetupFromItems parses canonical JSON in outputPreview.
-            val prepJson = JSONObject()
-                .put("threadId", "thr-wt-json")
-                .put("phase", "running")
-                .put("sequence", 5)
+            val prepJson = JSONObject().put("threadId", "thr-wt-json").put("phase", "running").put("sequence", 5)
                 .put("stages", JSONArray().put(JSONObject().put("id", "fetch").put("status", "done")))
             val derived = deriveWorktreeSetupFromItems(
                 threadId = "thr-wt-json",
@@ -994,11 +988,7 @@ class Beta17DetailP0WorktreeAutoTest {
 
             // Finding #10: non-human input.accepted preserves agentSenderLabel ("Agent").
             val agentAccepted = LiveGoatCoreClientItemParser.parseFlatFeedItem(
-                obj = JSONObject()
-                    .put("type", "input.accepted")
-                    .put("id", "inp-agent-1")
-                    .put("createdBy", "agent")
-                    .put("text", "Automated handoff note"),
+                obj = JSONObject().put("type", "input.accepted").put("id", "inp-agent-1").put("createdBy", "agent").put("text", "Automated handoff note"),
                 index = 0,
                 timestampLabel = "now",
                 runId = "run-a",

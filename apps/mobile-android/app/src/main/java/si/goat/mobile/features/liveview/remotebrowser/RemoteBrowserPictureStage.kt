@@ -242,7 +242,8 @@ private fun RemoteBrowserPictureCard(
             if (currentBitmap != null) {
                 Image(currentBitmap, null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
                 val onPictureShown = LocalPictureShown.current
-                LaunchedEffect(currentBitmap) { onPictureShown() }
+                val hasRoom = layout.width > 0 && layout.height > 0
+                LaunchedEffect(currentBitmap, hasRoom) { if (hasRoom) onPictureShown() }
             }
             val cursor = frame.cursor
             if (showsCursor && cursor != null && layout.width > 0 && layout.height > 0) {

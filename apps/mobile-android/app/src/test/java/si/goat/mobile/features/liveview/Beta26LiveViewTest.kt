@@ -56,6 +56,7 @@ import si.goat.mobile.features.liveview.overlay.wave11fServicesFor
 import si.goat.mobile.features.liveview.remotebrowser.REMOTE_BROWSER_FINISHED_REASON
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserClient
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserControlState
+import si.goat.mobile.features.liveview.remotebrowser.REMOTE_BROWSER_DOCK_TAG
 import si.goat.mobile.features.liveview.remotebrowser.REMOTE_BROWSER_STAGE_TAG
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserController
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserFrame
@@ -409,12 +410,13 @@ class Beta26LiveViewTest {
         }
     }
 
-    private fun stepView(control: RemoteBrowserController = RemoteBrowserController.NONE, body: (RemoteBrowserViewModel, Beta22TestScreen) -> Unit) {
+    private fun stepView(control: RemoteBrowserController = RemoteBrowserController.NONE, error: String? = null, body: (RemoteBrowserViewModel, Beta22TestScreen) -> Unit) {
         val vm = RemoteBrowserViewModel(Page(), RemoteBrowserControlState("t", RemoteBrowserSurface.BROWSER, "one", control, canOperate = true))
         vm.setCapabilities(phoneMayOperate = true, hostAdvertisesControl = true, hostAdvertisesStop = true)
         vm.setLiveAccess(RemoteBrowserLiveAccess.CONTROL)
         vm.onTabs(tabs("one", "two"), ownersReady = true)
         val step = RemoteBrowserHandoff(GoatThreadRef("a", "t"), "one", MutableStateFlow(RemoteBrowserStep(isOpen = true, canFinish = true)), takeOver = {}) { true }
+        step.error = error?.let(Wave11FText::Raw)
         val screen = Beta22TestScreen { GoatNativeTheme { RemoteBrowserScreen(vm, handoff = step) } }
         try { body(vm, screen) } finally { screen.close() }
     }
@@ -436,24 +438,32 @@ class Beta26LiveViewTest {
         }
         assertTrue("A picture that cannot be read", isOffAfter("one", byteArrayOf(1)))
         assertTrue("Another tab", isOffAfter("two", png))
+        val window = screen.windowHeight.toInt()
+        screen.showStatusBar(0, keyboard = window - 60)
+        assertTrue("No room for it", isOffAfter("one", png))
+        vm.selectTab("two")
+        screen.showStatusBar(0)
         assertFalse(isOffAfter("one", png))
         vm.onTabs(tabs("two"), ownersReady = true)
         screen.settle()
         assertFalse("The tab closed by itself, as after a sign-in", screen.isOff(done))
     }
 
-    /** 360 dp are left in a split screen, and 540 dp on a phone with its keyboard open. */
+    /** 360 dp are left in a split screen, and 540 dp on a phone with its keyboard open. An answer can also have failed. */
     @Test
     @Config(qualifiers = "w411dp-h891dp-mdpi")
     fun thePictureStopAndDoneStayOnAShortScreen() {
-        for (left in listOf(360, 540)) for (control in listOf(RemoteBrowserController.NONE, RemoteBrowserController.YOU)) stepView(control) { vm, screen ->
+        val problem = "The computer did not take the answer. ".repeat(6)
+        for (left in listOf(295, 360, 540)) for (control in listOf(RemoteBrowserController.NONE, RemoteBrowserController.YOU)) for (error in listOf(null, problem)) stepView(control, error) { vm, screen ->
+            if (left == 295 && error != null) return@stepView
             vm.onFrame(picture())
             vm.setAgentStepRunning(true)
             screen.showStatusBar(0, keyboard = 891 - left)
             val stop = screen.touchAreaOf(context.getString(R.string.w11f_remote_stop_browser_control))
             val done = screen.touchAreaOf(context.getString(R.string.w4c_handoff_done))
             val heights = listOf(screen.boundsOfTag(REMOTE_BROWSER_STAGE_TAG).height, stop.height, done.height)
-            assertTrue("$left $control $heights", heights[0] >= 96f && heights[1] >= 48f && heights[2] >= 48f && stop.bottom <= done.top && done.bottom <= left)
+            assertTrue("$left $control $error has a row of controls", screen.boundsOfTag(REMOTE_BROWSER_DOCK_TAG).bottom - stop.bottom >= 48f)
+            assertTrue("$left $control $error $heights", heights[0] >= 96f && heights[1] >= 48f && heights[2] >= 48f && stop.bottom <= done.top && done.bottom <= left)
         }
     }
 

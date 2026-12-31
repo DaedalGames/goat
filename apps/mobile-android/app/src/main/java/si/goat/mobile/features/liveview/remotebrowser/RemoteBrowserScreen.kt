@@ -66,7 +66,10 @@ internal const val REMOTE_BROWSER_DOCK_TAG = "remote-browser-dock"
 internal const val REMOTE_BROWSER_STAGE_TAG = "remote-browser-stage"
 private val MIN_PICTURE = 96.dp
 private val SHORT_SCREEN = 620.dp
-private val TINY_SCREEN = 240.dp
+private val HEADER_ROOM = 340.dp
+private val STOP_ROOM = 290.dp
+/** Three lines of what went wrong with a step. */
+private val STEP_ERROR = 62.dp
 
 @Composable
 fun RemoteBrowserScreen(
@@ -106,9 +109,9 @@ fun RemoteBrowserScreen(
     BoxWithConstraints(
         modifier = modifier.ownsKeyboard().fillMaxSize().background(colors.screen).windowInsetsPadding(WindowInsets.safeDrawing),
     ) {
-        // A split screen that also has the keyboard keeps only the picture, the field that is typed in and the step's button.
         val isShort = maxHeight < SHORT_SCREEN
-        val isTiny = maxHeight < TINY_SCREEN
+        // On less room first the header goes, then Stop scrolls too, so a whole row of the controls can always be used.
+        val room = maxHeight - (if (handoff?.error != null) STEP_ERROR else 0.dp)
         confirmingCloseTabId?.let { tabId ->
             GoatConfirmDialog(
                 title = stringResource(R.string.hb_browser_close_tab_title),
@@ -137,7 +140,7 @@ fun RemoteBrowserScreen(
         if (state.askingForNewTab) RemoteBrowserNewTabDialog(state, viewModel)
 
         Column(Modifier.fillMaxSize()) {
-            if (!isTiny) RemoteBrowserHeader(
+            if (room >= HEADER_ROOM) RemoteBrowserHeader(
                 title = headerTitle,
                 collapseLabel = stringResource(R.string.secondary_ux_collapse_view),
                 state = state,
@@ -147,7 +150,9 @@ fun RemoteBrowserScreen(
             )
             RemoteBrowserBody(
                 stage = {
-                    val onPictureShown = remember(handoff, state.selectedTabId) { { handoff?.shows(state.selectedTabId) ?: Unit } }
+                    // The tab that this picture was drawn for. Another one can be picked before the picture is reported.
+                    val shownTabId = state.selectedTabId
+                    val onPictureShown = remember(handoff, shownTabId) { { handoff?.shows(shownTabId) ?: Unit } }
                     CompositionLocalProvider(LocalPictureShown provides onPictureShown) {
                         RemoteBrowserStage(
                             state = state,
@@ -166,7 +171,7 @@ fun RemoteBrowserScreen(
                             viewModel = viewModel,
                             onOpenTabsSheet = { showsTabsSheet = true },
                             onRequestCloseTab = { confirmingCloseTabId = state.selectedTabId },
-                            pinsStop = isShort && !isTiny,
+                            pinsStop = isShort && room >= STOP_ROOM,
                         )
                     }
                 },
