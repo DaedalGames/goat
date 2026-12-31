@@ -375,6 +375,8 @@ data class PendingComposerSecretChip(
 ) {
     /** What the message carries for this chip. The computer reads a reference by itself, so the message has to name it in full. */
     val messageToken: String get() = if (providerId.isEmpty()) "[secret:$name]" else masked
+
+    override fun toString(): String = "PendingComposerSecretChip([REDACTED])"
 }
 
 /** Keeps secret references out of editable text. A message carries `[secret:NAME]` only from the moment it is sent. */

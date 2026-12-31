@@ -91,11 +91,11 @@ fn parse_vault_choice(raw: &Value) -> Option<ProjectedVaultChoice> {
     })
 }
 
-/// Without names and user names, which are personal.
+/// Without names, which are personal, and the id, which can be a whole 1Password reference.
 impl fmt::Debug for ProjectedVaultChoice {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ProjectedVaultChoice")
-            .field("id", &self.id)
+            .field("provider", &self.provider)
             .finish_non_exhaustive()
     }
 }
@@ -103,7 +103,6 @@ impl fmt::Debug for ProjectedVaultChoice {
 impl fmt::Debug for ProjectedRequestSecret {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ProjectedRequestSecret")
-            .field("label", &self.label)
             .field("item_kind", &self.item_kind)
             .field("vault_choices", &self.vault_choices)
             .finish_non_exhaustive()

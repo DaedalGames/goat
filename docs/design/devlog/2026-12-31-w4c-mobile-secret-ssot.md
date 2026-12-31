@@ -53,12 +53,36 @@ Then 250,000 random texts went through the deleted Kotlin scanner and the new on
 does not are public variables in the middle of a line, which iOS already left alone, characters after a complete Slack or AWS key, and a cut
 off private key glued to another key. The comparison is not committed.
 
+Round 2 at `58e3ac8961`: NO-GO for one finding. `API_KEY=<key>,NEXT_TOKEN=<key>` gave one value with both keys, and
+`API_KEY=<key>를` took the particle along, because an unquoted value ran on to the next space. Now a key that a rule knows keeps its own
+end, also after `Bearer` and when a closing quote is missing, and the search goes on behind it.
+
+The reviewer ported the deleted Swift scanner to Python and compared it with the new one on 274,057 made-up texts. Repeated after the fix,
+for text that is not a draft:
+
+| | Before the fix | After |
+|---|---|---|
+| Findings of the old scanner | 264,339 | 264,339 |
+| Same range | 217,178 | 259,317 |
+| Inside a wider range | 42,267 | 8, all cut off private keys |
+| Not or partly found | 4,894 | 5,014 |
+
+Of the 5,014, 1,449 are the seven public prefixes iOS did not know, 3,384 the word `Bearer` in front of a value and 181 the full stop behind one.
+
+Fixed in the same round:
+
+- Two keys could get one name: `API_KEY_2`, `API_KEY`, `API_KEY` ended in `API_KEY_2` again. iOS could make a name longer than 64.
+- On Android a text whose scan failed could fill an open request.
+- `Debug` of a saved item and `toString` of an Android chip printed a 1Password reference.
+
 ## Verification Proofs
 
 Linux x86_64.
 
 - `cargo test --locked -p goat2-secret-redaction -p goat2-client-core -p goat2-client-ffi`: 1,866 passed. Clippy with
   `-D warnings` on all targets of the three crates: passed. Eight tests in `cloud_auth_ffi` need umask 022 and fail with 0002.
+  `hundred_agent_2000_eps_zero_ping_pong_stress_proof` failed in one full run and in one of six runs alone, with 36 of 100 threads in the
+  list, and passed in the last full run. It does not use this code.
 - Android, preview debug:
 
 | Task | Library | Run | Skipped | Failed |
@@ -71,7 +95,8 @@ Linux x86_64.
 - The run with the library found that a key file in a folder of its thread was no longer read as a reference. It is fixed, with a case in Rust.
 - The timing test found that many open `goat-context` links were read again and again. The lookup now ends after 200 characters, as on Android.
 - Time of one scan, release build: 7 ms for the first one, which compiles the rules, then 5 µs for 200 bytes and 16 ms for 1 MB of code.
-- `check-discipline`, `check-ratchets`, `check-surface-parity` and `check-layers`: passed.
+- `check-discipline`, `check-ratchets`, `check-native-mobile-ratchets`, `check-surface-parity`, `check-frontend-layers` and
+  `check-layers`: passed.
 
 The cases of the two deleted scanner tests are in `composer_subagent/secret_scan.rs` and `secret_refs.rs`. The apps keep a few cases for what they add: offsets,
 masks and unique names.
@@ -82,4 +107,11 @@ NOT RUN: the dev, dev cutover and production flavors, an emulator or a phone.
 ## Open Gaps
 
 - The web keeps its own scanner in `packages/goat2-client/src/secrets/secretPaste.ts`. It names a plain `sk-` key `OPENAI_API_KEY`.
+- iOS chips change four names: a GitHub PAT is `GITHUB_TOKEN` (was `GITHUB_PAT`), AWS `AWS_ACCESS_KEY_ID` (`AWS_ACCESS_KEY`), Stripe
+  `STRIPE_SECRET_KEY` (`STRIPE_KEY`) and a Bearer value `API_TOKEN` (`BEARER_TOKEN`).
+- A quoted value with an escaped quote inside ends at that quote, as before.
+- A file reference inside fenced code still counts as one.
+- `ProjectedVaultChoice` accepts some items that the native check refuses. The screens still use the native check. The pull request that
+  moves them to this data has to bring its rules along.
+- `unsentNames` in the Android store is used by tests only.
 - Android checks a typed `op://` path with its own pattern in `InboxCardRules.kt`, which another lane owns.

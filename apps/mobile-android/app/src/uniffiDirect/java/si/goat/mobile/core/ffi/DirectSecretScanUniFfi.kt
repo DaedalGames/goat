@@ -4,6 +4,7 @@ import expo.modules.goatpenrs.core.FfiSecretReferenceKind
 import expo.modules.goatpenrs.core.isValidComposerSecretName
 import expo.modules.goatpenrs.core.readSecretReferences
 import expo.modules.goatpenrs.core.scanComposerSecrets
+import si.goat.mobile.features.secrets.ComposerSecretScanner
 import si.goat.mobile.features.secrets.DetectedSecret
 
 /** domains_parity_ffi/secret_scan.rs through the generated bindings. Without the library a text counts as a key, so none gets out. */
@@ -15,7 +16,7 @@ internal object DirectSecretScanUniFfi {
             DetectedSecret(start, end, text.substring(start, end), it.suggestedName, it.ruleId)
         }
     } catch (_: LinkageError) {
-        listOf(DetectedSecret(0, text.length, text, "SECRET_TOKEN", "scan-failed"))
+        listOf(DetectedSecret(0, text.length, text, "SECRET_TOKEN", ComposerSecretScanner.SCAN_FAILED))
     }
 
     fun isValidName(name: String, value: String?): Boolean = try {

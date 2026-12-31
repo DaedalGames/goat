@@ -3,7 +3,7 @@
 //! still being typed.
 
 use std::cmp::Reverse;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use goat2_secret_redaction::find_secret_matches;
@@ -94,22 +94,27 @@ pub fn scan_composer_secrets(text: &str, unfinished: bool) -> Vec<ComposerSecret
         .into_iter()
         .filter_map(|hit| read_match(bytes, hit.rule_id, hit.start, hit.end))
         .chain(google_aq_keys(bytes))
-        .chain(named_values(bytes))
         .collect();
     if unfinished {
         found.extend(unfinished_tokens(text));
         found.extend(unfinished_password(text));
     }
+    // Of two keys with one start, the exact one and then the longer one stays in the map.
+    found.sort_by_key(|hit| (!hit.is_loose, hit.end));
+    let ends = found.iter().map(|hit| (hit.start, hit.end)).collect();
+    found.extend(named_values(bytes, &ends));
     found.sort_by_key(|hit| (hit.start, hit.is_loose, Reverse(hit.end)));
 
     let mut names: HashMap<String, Option<String>> = HashMap::new();
-    let mut used: HashMap<String, usize> = HashMap::new();
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    let mut used: HashSet<String> = HashSet::new();
     let mut secrets: Vec<ComposerSecret> = Vec::new();
     let (mut covered, mut utf8_at, mut utf16_at) = (0, 0, 0);
     for hit in found {
         if hit.start < covered {
-            // Two findings overlap: hide both.
-            if let Some(last) = secrets.last_mut().filter(|_| hit.end > covered) {
+            // Two findings overlap: hide both. A guessed end does not move a known one.
+            let is_longer = hit.end > covered && !hit.is_loose;
+            if let Some(last) = secrets.last_mut().filter(|_| is_longer) {
                 utf16_at += text[covered..hit.end].encode_utf16().count();
                 (last.utf8.end, last.utf16.end) = (hit.end, utf16_at);
                 (covered, utf8_at) = (hit.end, hit.end);
@@ -134,7 +139,7 @@ pub fn scan_composer_secrets(text: &str, unfinished: bool) -> Vec<ComposerSecret
         let utf16_end = utf16_at + text[hit.start..hit.end].encode_utf16().count();
         secrets.push(ComposerSecret {
             rule_id: hit.rule_id,
-            suggested_name: numbered(name, &mut used),
+            suggested_name: numbered(name, &mut counts, &mut used),
             utf8: hit.start..hit.end,
             utf16: utf16_at..utf16_end,
         });
@@ -200,7 +205,8 @@ fn read_match(bytes: &[u8], rule_id: &'static str, start: usize, end: usize) -> 
 }
 
 /// The values of `API_KEY=value` and `"apiKey": "value"`, also when the closing quote is missing. Each value is read once.
-fn named_values(bytes: &[u8]) -> Vec<Found> {
+/// `ends` has the end of each key that a rule knows, by its start. Without a closing quote the value ends there.
+fn named_values(bytes: &[u8], ends: &HashMap<usize, usize>) -> Vec<Found> {
     let mut found = Vec::new();
     let mut at = 0;
     while at < bytes.len() {
@@ -229,6 +235,10 @@ fn named_values(bytes: &[u8]) -> Vec<Found> {
         if !CREDENTIAL_ENDINGS.iter().any(|end| folded.ends_with(end)) {
             continue;
         }
+        if let (None, Some(end)) = (quote, ends.get(&start)) {
+            at = *end;
+            continue;
+        }
         let in_value = |byte| {
             !is_line_end(byte)
                 && match quote {
@@ -243,12 +253,17 @@ fn named_values(bytes: &[u8]) -> Vec<Found> {
             continue;
         }
         at = run(bytes, judged, in_value);
+        let is_closed = quote.is_some() && bytes.get(at).copied() == quote;
+        if let (false, Some(end)) = (is_closed, ends.get(&start)) {
+            at = *end;
+            continue;
+        }
         let end = at - usize::from(is_escaped && bytes[at - 1] == b'\\');
         found.push(Found {
             rule_id: "secret-assignment",
             start,
             end,
-            is_loose: quote.is_none(),
+            is_loose: !is_closed,
         });
     }
     found
@@ -452,16 +467,25 @@ fn fallback_name(rule_id: &str, value: &str) -> &'static str {
     }
 }
 
-/// The second key of one name gets `_2`.
-fn numbered(name: String, used: &mut HashMap<String, usize>) -> String {
-    let count = used.entry(name.clone()).or_default();
-    *count += 1;
-    if *count == 1 {
+/// The second key of one name gets `_2`, or the next number that is free.
+fn numbered(
+    name: String,
+    counts: &mut HashMap<String, usize>,
+    used: &mut HashSet<String>,
+) -> String {
+    if used.insert(name.clone()) {
         return name;
     }
-    let tail = format!("_{count}");
-    let room = name.len().min(MAX_SECRET_NAME_LEN - tail.len());
-    format!("{}{tail}", &name[..room])
+    let count = counts.entry(name.clone()).or_insert(1);
+    loop {
+        *count += 1;
+        let tail = format!("_{count}");
+        let room = name.len().min(MAX_SECRET_NAME_LEN - tail.len());
+        let next = format!("{}{tail}", &name[..room]);
+        if used.insert(next.clone()) {
+            return next;
+        }
+    }
 }
 
 fn run(bytes: &[u8], start: usize, accepts: impl Fn(u8) -> bool) -> usize {
@@ -587,6 +611,26 @@ mod tests {
             replaced(&format!("{sk} and {sk}1"), false),
             "API_KEY and API_KEY_2"
         );
+        for (text, shown) in [
+            (
+                "API_KEY=~,NEXT_TOKEN=correct-horse1",
+                "API_KEY=API_KEY,NEXT_TOKEN=NEXT_TOKEN",
+            ),
+            (
+                "🐐 A_TOKEN=~를 써줘. B_KEY=~.",
+                "🐐 A_TOKEN=A_TOKEN를 써줘. B_KEY=B_KEY.",
+            ),
+            ("A_TOKEN=\"~ and more", "A_TOKEN=\"A_TOKEN and more"),
+            ("A_2=~ A=~ A=~", "A_2=A_2 A=A A=A_3"),
+            (
+                "A_TOKEN=Bearer Ab3De5Gh7Jk9Mn2Pq를",
+                "A_TOKEN=Bearer A_TOKEN를",
+            ),
+        ] {
+            for unfinished in [false, true] {
+                assert_eq!(replaced(&text.replace('~', &sk), unfinished), shown);
+            }
+        }
     }
 
     #[test]

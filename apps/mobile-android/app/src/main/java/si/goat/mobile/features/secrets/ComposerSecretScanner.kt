@@ -16,6 +16,8 @@ class DetectedSecret(
 
 /** Keys in composer text. The rules are in the shared core (composer_subagent/secret_scan.rs). */
 object ComposerSecretScanner {
+    /** The rule of a finding that is the whole text, because the scan did not work. */
+    const val SCAN_FAILED = "scan-failed"
     private const val MASK = "••••"
     private const val MAX_NAME_LENGTH = 64
     private const val MAX_SHOWN_PREFIX = 12
