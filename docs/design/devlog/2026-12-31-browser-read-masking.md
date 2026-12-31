@@ -19,11 +19,12 @@ A page can split a secret with a link, a line break or a box. Read as separate r
 
 ## Lessons
 
-- Four of five independent reviews of the first version failed it, each on a real leak or an unbounded cost.
+- Most independent reviews failed the version they read, each on a real leak or an unbounded cost.
 - Hand-written cases missed leaks that a random test found within minutes. It splits known kinds of secrets at random places with random tags on real pages. Run it after every change to the joined search, and extend it with each shape a review reports.
-- A fix for one spacing broke its mirror image (space before or after a line break). Each line break is now tried as the one place that needs a space.
+- A fix for one spacing broke its mirror image (space before or after a line break). Each line break is now tried as the one place that needs a space. A limit of eight such breaks was itself a leak, so each break now has its own short search, which goes further while a secret reaches its end.
 - The browser sends a character outside ASCII as six. A limit counted in characters let a page of Korean labels end the connection.
 - A page can name a form field like a DOM property. A field named parentNode made every read of the page hang until its deadline.
+- Searching to the end of the text from every line made the cost grow with the square of the lines. A list of 2,500 single words used up the budget and was hidden. Rules show within a few hundred bytes, except for web tokens and addresses with a password, so only those are searched at full length.
 - A shortcut in the search (skipping repeated texts, cleaning addresses first, a fixed window) was the cause of a leak three times.
 
 ## Known limits

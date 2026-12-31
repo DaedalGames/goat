@@ -115,7 +115,7 @@
     gap = 0;
     broke = false;
     // The host gives it to the other texts of the link.
-    if (flow.href && frame.id + flow.link !== sentLink) piece.href = flow.href;
+    if (flow.href && frame.id + flow.link !== sentLink) piece.href = flow.href.slice(0, MAX_ADDRESS);
     sentLink = frame.id + flow.link;
     if (flow.level) piece.level = flow.level;
     if (raw.trim()) said += 1;

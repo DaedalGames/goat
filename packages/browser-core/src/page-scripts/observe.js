@@ -56,7 +56,7 @@
   // Hit tests one walk may spend on finding covered elements. Past it, elements are left unmarked.
   var hitTestsLeft = 2048;
   function flatParent(node) {
-    return node.assignedSlot || parentNodeOf(node) || node.host || null;
+    return (node.nodeType === 1 && assignedSlotOf(node)) || parentNodeOf(node) || node.host || null;
   }
   function hasBackground(style) {
     if (style.backgroundImage && style.backgroundImage !== "none") return true;
@@ -75,8 +75,8 @@
   // Whether what is on top at a point of the frame's viewport hides the target there.
   function isCoveredIn(at, target, x, y) {
     var hit = at.doc.elementFromPoint(x, y);
-    for (var depth = 0; hit && hit.shadowRoot && depth < 32; depth += 1) {
-      var inside = hit.shadowRoot.elementFromPoint(x, y);
+    for (var depth = 0; hit && shadowRootOf(hit) && depth < 32; depth += 1) {
+      var inside = shadowRootOf(hit).elementFromPoint(x, y);
       if (!inside || inside === hit) break;
       hit = inside;
     }
@@ -386,7 +386,7 @@
             var name = nameOf(current, tag, role);
             if (name) entry.name = name;
             if (ownText && ownText !== name) entry.text = ownText;
-            if (tag === "A" && current.href) entry.href = current.href;
+            if (tag === "A" && current.href) entry.href = String(current.href).slice(0, MAX_ADDRESS);
           }
 
           if (reading) readField(entry);
@@ -430,7 +430,7 @@
     frames: frames,
     elements: elements,
     omittedCap: omittedCap,
-    textCut: textCut,
+    textCut: textCut || charsLeft < 0,
     spent: charsLeft < 0
   };
 })
