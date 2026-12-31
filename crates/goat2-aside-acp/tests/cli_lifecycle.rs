@@ -8,11 +8,17 @@ use goat2_aside_acp::state::{ActiveSessionJournalEntry, StateStore};
 use serde_json::{Value, json};
 use support::{TestClient, cli_config, write_cli};
 
+fn say(session: &str, text: &str) -> Value {
+    json!({ "sessionId": session, "prompt": [{ "type": "text", "text": text }] })
+}
+
 #[tokio::test]
 async fn fake_cli_full_lifecycle_streaming_handoff_cancel_delete_and_orphan_sweep() {
     let dir = tempfile::tempdir().expect("tempdir");
     let log_path = dir.path().join("cli.log");
     let started_flag = dir.path().join("hang-started");
+    let context = dir.path().join("context");
+    std::fs::write(&context, r#"{"usedTokens":0,"totalTokens":0}"#).expect("context");
     let fake_cli = write_cli(
         dir.path(),
         &format!(
@@ -48,6 +54,7 @@ case "$1" in
         printf "Resumed reply!"
         exit 0
         ;;
+      inspect) echo "{{\"session\":{{\"contextWindow\":$(cat "{context}")}}}}" ;;
       stop|delete)
         echo '{{"outcome":"ok"}}'
         exit 0
@@ -57,6 +64,7 @@ case "$1" in
 esac
 exit 0
 "#,
+            context = context.display(),
             log = log_path.display(),
             started = started_flag.display()
         ),
@@ -140,8 +148,6 @@ speeds = ["standard", "fast", "ultrafast"]
     assert_eq!(sources[1]["label"], "Aside Free");
     assert_eq!(sources[1]["remainingPercent"], 92);
 
-    let say = |session: &str, text: &str| json!({ "sessionId": session, "prompt": [{ "type": "text", "text": text }] });
-
     // Update options before turn 1.
     for (id, value) in [("thought_level", "ultrabrowse"), ("serviceTier", "fast")] {
         let option = json!({ "sessionId": sid, "configId": id, "value": value });
@@ -154,42 +160,39 @@ speeds = ["standard", "fast", "ultrafast"]
         .call("session/prompt", say(&sid, "Check status"))
         .await;
     assert_eq!(prompt_resp["result"]["stopReason"], "end_turn");
-    for (field, value, kind) in [
-        ("/content/type", "text", "agent_thought_chunk"),
-        ("/toolCallId", "tc_9", "tool_call"),
-        ("/status", "completed", "tool_call_update"),
-        (
-            "/content/text",
-            "Hello from fake aside!",
-            "agent_message_chunk",
-        ),
-    ] {
-        let is_it =
-            |u: &Value| u["sessionUpdate"] == kind && u.pointer(field) == Some(&json!(value));
-        assert!(
-            updates.iter().any(|u| is_it(&u["params"]["update"])),
-            "{kind}"
-        );
-    }
+    let of_kind = |updates: &[Value], kind: &str| -> Vec<Value> {
+        let updates = updates.iter().map(|u| u["params"]["update"].clone());
+        updates.filter(|u| u["sessionUpdate"] == kind).collect()
+    };
+    assert!(!of_kind(&updates, "agent_thought_chunk").is_empty());
+    assert_eq!(of_kind(&updates, "tool_call")[0]["toolCallId"], "tc_9");
+    let results = of_kind(&updates, "tool_call_update");
+    assert_eq!(results[0]["status"], "completed");
+    let said = &of_kind(&updates, "agent_message_chunk")[0]["content"]["text"];
+    assert_eq!(said, "Hello from fake aside!");
+    assert!(of_kind(&updates, "usage_update").is_empty(), "{updates:?}");
     assert!(store.load_active_journal().is_empty());
 
-    // Turn 2 (same selection): resumes existing session.
+    // Turn 2 (same selection): resumes existing session, whose context has a size now.
+    let sized = r#"{"usedTokens":205283,"totalTokens":1000000}"#;
+    std::fs::write(&context, sized).expect("context");
     let (resume_resp, resume_updates) = client.call("session/prompt", say(&sid, "Follow up")).await;
     assert_eq!(resume_resp["result"]["stopReason"], "end_turn");
-    assert!(
-        resume_updates
-            .iter()
-            .any(|u| { u["params"]["update"]["content"]["text"] == "Resumed reply!" })
-    );
+    let said = &of_kind(&resume_updates, "agent_message_chunk")[0]["content"]["text"];
+    assert_eq!(said, "Resumed reply!");
+    let gauge = json!({ "sessionUpdate": "usage_update", "used": 205_283, "size": 1_000_000 });
+    assert_eq!(of_kind(&resume_updates, "usage_update"), [gauge]);
+    std::fs::write(&context, "null").expect("context");
 
     // Turn 3 (mid-thread model switch): transparently starts fresh exec with handoff summary.
     let normal = json!({ "sessionId": sid, "configId": "model", "value": "aside/normal" });
     let (switch_resp, _) = client.call("session/set_config_option", normal).await;
     assert!(switch_resp.get("error").is_none());
-    let (post_switch, _) = client
+    let (post_switch, switch_updates) = client
         .call("session/prompt", say(&sid, "Continue on Aside Normal"))
         .await;
     assert_eq!(post_switch["result"]["stopReason"], "end_turn");
+    assert!(of_kind(&switch_updates, "usage_update").is_empty());
 
     // Turn 4: cancellation (wait for started marker file, then send session/cancel).
     let (new_cancel_resp, _) = client
@@ -203,14 +206,12 @@ speeds = ["standard", "fast", "ultrafast"]
         .send_request("session/prompt", say(&cancel_sid, "HANG_PLEASE"))
         .await;
     // Wait until fake child proves startup via marker file (bounded polling, no fixed sleep).
-    let mut waited = 0u32;
-    while !started_flag.exists() && waited < 400 {
-        tokio::task::yield_now().await;
-        waited += 1;
-        if !started_flag.exists() {
-            // discipline-allow: test-fixed-sleep bounded readiness poll waiting on fake child start marker
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    for _ in 0..400 {
+        if started_flag.exists() {
+            break;
         }
+        // discipline-allow: test-fixed-sleep bounded readiness poll waiting on fake child start marker
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
     assert!(started_flag.exists(), "fake child never wrote start marker");
 
