@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { act, createElement, useRef, useState } from "react";
+import { act, createElement, createRef, useRef, useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { createTestDom } from "../test/virtualListLayout.ts";
 import { DEFAULT_VOICE_PREFERENCES, writeVoicePreferences } from "../voice/voicePreferences.ts";
+import { ComposerPromptEditor, type ComposerEditorHandle } from "./ComposerPromptEditor.tsx";
 import { useDictationShortcut } from "./useDictationShortcut.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -76,4 +77,14 @@ it("hold mode ends when any key of the shortcut goes up and starts no second rec
   // macOS sends no key-up for a letter while Command is held, so a modifier alone has to end it.
   press(first!, "keyup", { key: "Control", code: "ControlLeft", ctrlKey: false });
   expect(log.mock.calls.flat()).toEqual(["start first", "stop first"]);
+});
+
+it("a transcript that arrives late leaves the focus in the composer the person moved to", () => {
+  const editors = [createRef<ComposerEditorHandle>(), createRef<ComposerEditorHandle>()];
+  const host = render(createElement("div", null, ...editors.map((ref) => createElement("form", { "data-chat-composer-form": "" },
+    createElement(ComposerPromptEditor, { ref, value: "", placeholder: "Message", onChange: () => {}, onSubmit: () => {} })))));
+  const boxes = host.querySelectorAll<HTMLElement>('[role="textbox"]');
+  act(() => { boxes[1]!.focus(); editors[0]!.current!.insertTextAtCursor("late"); });
+  expect(boxes[0]!.textContent).toBe("late");
+  expect(document.activeElement).toBe(boxes[1]);
 });

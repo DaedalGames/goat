@@ -651,12 +651,12 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
 
     const insertTextAtCursor = useStableCallback((text: string) => {
       if (!editor || editor.isDestroyed || !text) return;
-      const { state } = editor;
-      const { from, to } = state.selection;
+      const { state } = editor, { from, to } = state.selection;
       const tr = state.tr.insertText(text, from, to);
       tr.setSelection(TextSelection.create(tr.doc, from + text.length));
       editor.view.dispatch(tr);
-      editor.view.focus();
+      const focused = document.activeElement?.closest("[data-chat-composer-form]");
+      if (!focused || focused.contains(editor.view.dom)) editor.view.focus();
     });
 
     // Stable, so that a save that ends later still reaches the editor of that moment.

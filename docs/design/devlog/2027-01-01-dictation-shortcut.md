@@ -23,8 +23,8 @@ Baseline `c51068e496c`, 2027-01-01.
   platform and a held key needs its key-up, which the shared keybinding rules do not carry.
 - Settings refuses keys that would type, system and editing keys, bare F5 to F12 (browsers and Japanese input) and keys
   another GOAT command uses in the composer. Alt+Space off macOS is one of them, so the Electron main process is unchanged.
-- One composer records at a time. Starting in another one, also with its microphone button, ends the first recording and
-  transcribes it. When no key is held, the next press stops it from anywhere in the window, because starting from the
+- One composer records at a time. Starting in another one, also with its microphone button, ends the first recording. It is
+  transcribed right away, or kept until asked for when automatic transcription is off. When no key is held, the next press stops it from anywhere in the window, because starting from the
   microphone button or moving to another composer takes the focus away. Escape drops one recording at a time.
 - AltGr writes text on Windows and Linux, and so does Option with a letter on macOS. Neither starts dictation nor can be
   recorded. Option+Space stays the macOS default.
@@ -38,7 +38,8 @@ typed characters and several fixed app keys were accepted, and that the layout w
 test that failed first, then the fix. A second round on `1ab0c1e6fda` found two recordings after a click on the
 microphone button of another composer, and that Cmd or Ctrl with period, the emergency stop, was accepted. A third
 round on `0f29c9f9c93` found that a press could be lost during that handover, that Escape dropped a recording waiting in
-another composer, and that a mode change could leave a recording the keys did not stop. All were fixed the same way.
+another composer, and that a mode change could leave a recording the keys did not stop. The last
+round on `809d9329b26` found no blocker and one transcript that took the focus back. All were fixed the same way.
 
 ## Verification Proofs
 Commands and results for the final head are in the pull request. Nine unit cases failed on the baseline. The Chromium
