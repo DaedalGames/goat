@@ -13,7 +13,9 @@
 //! the highest generation it has seen, so a keychain that locks later does not take the vault away.
 //!
 //! Not noticed:
-//! - one older record, or the state file from before the first item, put back while the rest of the folder stays
+//! - one older record of the same kind, or the state file from before the first item, put back while the rest of the folder
+//!   stays. The generation file repeats which records are typed items and the rule of each. So a raw record from before that
+//!   is refused, and of two rules that differ the stricter one counts, which also holds after a crash between the two files.
 //! - an older copy opened at another path: the counter belongs to the folder, so that a copied or moved data folder goes on
 //! - for a headless backend, an older copy of the whole data folder, because the counter lies there too
 //! - changes by an older GOAT, and a removal while the key store does not answer: neither advances the generation
@@ -23,16 +25,52 @@
 //! would otherwise leave it in the keyring for good. It leaves that list once a durable state names it and before anything
 //! is sealed under it, so a key still on the list protects nothing. Listed keys are deleted after the next committed change.
 
+use goat2_contracts::VaultAgentAccessPolicy;
 use sha2::{Digest as _, Sha256};
 
+use super::super::items::VaultItem;
 use super::*;
 use crate::keyring::{Note, NoteKeychain, StagedKey};
 
 pub(crate) const GENERATION_FILE: &str = "vault-generation.sealed";
 
+/// A typed item: 16 bytes that stand for its record's name, then how strict its rule is.
+pub(super) type ItemMark = [u8; 17];
+
+fn item_mark(name: &str, strictness: u8) -> ItemMark {
+    let digest = Sha256::digest(name.as_bytes());
+    std::array::from_fn(|at| if at < 16 { digest[at] } else { strictness })
+}
+
+/// Written to disk. A rule nobody could read asks.
+fn strictness(rule: Option<&VaultAgentAccessPolicy>) -> u8 {
+    match rule {
+        Some(VaultAgentAccessPolicy::AutoUse) => 0,
+        None => 1,
+        Some(VaultAgentAccessPolicy::AlwaysAskOnce) => 2,
+        Some(VaultAgentAccessPolicy::AskEveryTime | VaultAgentAccessPolicy::Unknown(_)) => 3,
+        Some(VaultAgentAccessPolicy::NeverShare) => 4,
+    }
+}
+
+fn rule_of(strictness: u8) -> Option<VaultAgentAccessPolicy> {
+    match strictness {
+        0 => Some(VaultAgentAccessPolicy::AutoUse),
+        1 => None,
+        2 => Some(VaultAgentAccessPolicy::AlwaysAskOnce),
+        4 => Some(VaultAgentAccessPolicy::NeverShare),
+        _ => Some(VaultAgentAccessPolicy::AskEveryTime),
+    }
+}
+
 fn refused(why: &'static str) -> VaultError {
     tracing::warn!(why, "the secret vault is refused");
     VaultError::Unavailable
+}
+
+fn marked(items: &[ItemMark], name: &str) -> Option<usize> {
+    let mark = item_mark(name, 0);
+    items.iter().position(|item| item[..16] == mark[..16])
 }
 
 impl VaultState {
@@ -119,32 +157,98 @@ impl Unlocked<'_> {
         }
     }
 
-    fn folder_generation(&self) -> Result<u64, VaultError> {
+    /// The number, then the items. Without items it is the number alone, which an older GOAT can read.
+    fn folder_generation(&self) -> Result<(u64, Vec<ItemMark>), VaultError> {
         let Some(sealed) = self.core.files.read(GENERATION_FILE)? else {
-            return Ok(0);
+            return Ok((0, Vec::new()));
         };
         let opened = envelope::epoch_of(&sealed)
             .ok()
             .and_then(|epoch| self.key(epoch).ok())
             .and_then(|key| envelope::open(key, &self.state.generation_binding(), &sealed).ok())
             .ok_or_else(|| refused("its generation file does not open"))?;
-        <[u8; 8]>::try_from(opened.expose().as_slice())
-            .map(u64::from_be_bytes)
-            .map_err(|_| refused("its generation file is damaged"))
+        let parts = opened.expose().split_first_chunk::<8>();
+        parts
+            .map(|(number, items)| (u64::from_be_bytes(*number), items.as_chunks::<17>()))
+            .filter(|(_, (_, rest))| rest.is_empty())
+            .map(|(number, (items, _))| (number, items.to_vec()))
+            .ok_or_else(|| refused("its generation file is damaged"))
+    }
+
+    pub(super) fn is_marked(&self, name: &str) -> bool {
+        let generation = self.folder_generation();
+        generation.is_ok_and(|(_, items)| marked(&items, name).is_some())
+    }
+
+    pub(super) fn rule_mark(&self, name: &str) -> Option<u8> {
+        marked(&self.items, name).map(|at| self.items[at][16])
+    }
+
+    /// The stricter one of the rule in a record and the rule the generation file repeats.
+    pub(crate) fn rule_that_counts(
+        &self,
+        record: &RecordRef,
+        rule: Option<VaultAgentAccessPolicy>,
+    ) -> Option<VaultAgentAccessPolicy> {
+        match self.rule_mark(&record.name) {
+            Some(mark) if mark > strictness(rule.as_ref()) => {
+                tracing::warn!(
+                    record = record.name,
+                    "a Vault item has an older rule; the stricter one counts"
+                );
+                rule_of(mark)
+            }
+            _ => rule,
+        }
+    }
+
+    /// The marks from before, which stay for good, with those of items that have none yet and of the one that changed.
+    fn marks_after(
+        &self,
+        mut items: Vec<ItemMark>,
+        changed: Option<&RecordRef>,
+    ) -> Result<Vec<ItemMark>, VaultError> {
+        let entries = crate::vault::read_index_entries(self.core.dir())?;
+        for name in self.core.files.records()? {
+            let before = marked(&items, &name);
+            let is_changed = changed.is_some_and(|record| record.name == name);
+            let sealed = self.sealed_bytes(&name)?;
+            if (before.is_some() && !is_changed)
+                || sealed.is_none_or(|sealed| Format::of(&sealed) != Ok(Format::Item))
+            {
+                continue;
+            }
+            let listed = migration::record_for_sealed(&name, &entries);
+            let rule = changed
+                .filter(|_| is_changed)
+                .or(listed.as_ref())
+                .and_then(|record| self.open_sealed_record(Format::Item, record).ok()?)
+                .and_then(|sealed| VaultItem::from_sealed(&sealed).ok())
+                .map_or(
+                    strictness(Some(&VaultAgentAccessPolicy::AskEveryTime)),
+                    |item| strictness(item.access.as_ref()),
+                );
+            match before {
+                Some(at) => items[at][16] = rule,
+                None => items.push(item_mark(&name, rule)),
+            }
+        }
+        Ok(items)
     }
 
     /// Refuses an older copy of the folder. Asks the key store only when this process has not seen this vault yet.
-    pub(super) fn check_generation(&self) -> Result<(), VaultError> {
+    pub(super) fn check_generation(&self) -> Result<Vec<ItemMark>, VaultError> {
         if self.core.is_ephemeral() {
-            return Ok(());
+            return Ok(Vec::new());
         }
         let name = self.counter_name();
-        let folder = self.folder_generation()?;
+        let (folder, items) = self.folder_generation()?;
         let expected = match self.core.keys.seen_generation(&name) {
             Some(seen) => seen,
             None => self.counted_generation(&name)?,
         };
-        self.accept(&name, folder, expected)
+        self.accept(&name, folder, expected)?;
+        Ok(items)
     }
 
     /// Call before a change. Always asks the key store, so a locked keychain refuses the change while nothing has changed
@@ -154,7 +258,7 @@ impl Unlocked<'_> {
             return Ok(());
         }
         let name = self.counter_name();
-        let folder = self.folder_generation()?;
+        let (folder, _) = self.folder_generation()?;
         let seen = self.core.keys.seen_generation(&name).unwrap_or(0);
         let expected = self.counted_generation(&name)?.max(seen);
         self.accept(&name, folder, expected)?;
@@ -191,21 +295,26 @@ impl Unlocked<'_> {
     /// Ends a change whose files are durable: the next generation in the folder, durable too, then in the counter. After an
     /// error the generation file stays as it is: a counter that was written late must not end up ahead of it.
     pub(crate) fn commit_generation(&self) -> Result<(), VaultError> {
+        self.commit_change(None)
+    }
+
+    /// [Self::commit_generation] after this record was written, whose rule may be another one now.
+    pub(super) fn commit_change(&self, changed: Option<&RecordRef>) -> Result<(), VaultError> {
         if self.core.is_ephemeral() {
             return Ok(());
         }
         let name = self.counter_name();
         let seen = self.core.keys.seen_generation(&name).unwrap_or(0);
-        let next = self
-            .folder_generation()?
-            .max(seen)
-            .checked_add(1)
-            .ok_or(VaultError::Storage)?;
+        let (folder, items) = self.folder_generation()?;
+        let next = folder.max(seen).checked_add(1);
+        let next = next.ok_or(VaultError::Storage)?;
+        let mut generation = next.to_be_bytes().to_vec();
+        generation.extend(self.marks_after(items, changed)?.as_flattened());
         let sealed = envelope::seal(
             &self.active,
             self.state.active.epoch,
             &self.state.generation_binding(),
-            &next.to_be_bytes(),
+            &generation,
         )
         .map_err(|_| VaultError::Storage)?;
         self.core.files.write(GENERATION_FILE, &sealed)?;

@@ -1,13 +1,15 @@
 use std::sync::atomic::Ordering;
 
-use goat2_contracts::{SecretPlaintext, SecretScope};
+use goat2_contracts::{
+    SecretMetadataPatch, SecretPlaintext, SecretScope, VaultAgentAccessPolicyKnown as Rule,
+};
 
 use super::*;
 use crate::keyring::tests::{FakeKeyring, FakeNote};
 use crate::keyring::{KeychainProbeFailure, VaultBackend};
 use crate::migration::stop_at;
 use crate::store::FileSecretStore;
-use crate::vault::{CreateManagedSecretInput, ManagedSecretsVault};
+use crate::vault::{CreateManagedSecretInput, ManagedSecretsVault, VALUE_KEY_PREFIX};
 
 struct Place {
     temp: tempfile::TempDir,
@@ -578,4 +580,49 @@ fn a_passphrase_is_checked_against_the_file_alone() {
     add(&other, "KEPT").unwrap();
     let not_a_passphrase = verify(&other, RIGHT);
     assert_eq!(not_a_passphrase, Err(VaultError::Unavailable));
+}
+
+#[test]
+fn an_older_record_put_back_never_loosens_the_rule_of_its_owner() {
+    let set = |vault: &ManagedSecretsVault, id: &str, rule: Rule| {
+        let patch = SecretMetadataPatch {
+            agent_access: Some(rule),
+            ..Default::default()
+        };
+        vault.update_metadata(id, patch)
+    };
+    // The raw value from before any rule, an item that was free to use, and a rule that was tightened.
+    for (before, after) in [
+        (None, Rule::NeverShare),
+        (None, Rule::AskEveryTime),
+        (Some(Rule::AutoUse), Rule::NeverShare),
+        (Some(Rule::AskEveryTime), Rule::NeverShare),
+    ] {
+        let place = Place::new();
+        let vault = place.open();
+        let id = add(&vault, "RULED").unwrap();
+        if let Some(rule) = before {
+            set(&vault, &id, rule).unwrap();
+        }
+        let record = place
+            .dir
+            .join(sealed_name(&format!("{VALUE_KEY_PREFIX}{id}")));
+        let older = fs::read(&record).unwrap();
+        set(&vault, &id, after).unwrap();
+        let current = fs::read(&record).unwrap();
+        fs::write(&record, &older).unwrap();
+        // Another change in between does not make the older rule the current one.
+        add(&vault, "OTHER").unwrap();
+        for vault in [&vault, &place.open()] {
+            let used = vault.record_use(&id, None, "https://a.example", true);
+            assert!(used.is_err(), "{before:?} {after:?}");
+            if after == Rule::NeverShare {
+                assert!(!matches!(value(vault, "RULED"), Ok(Some(_))), "{before:?}");
+            }
+        }
+        // The record itself opens again, and its owner can still loosen the rule.
+        fs::write(&record, &current).unwrap();
+        set(&vault, &id, Rule::AutoUse).unwrap();
+        has(&place.open(), "RULED");
+    }
 }
