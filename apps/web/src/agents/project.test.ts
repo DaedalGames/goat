@@ -88,6 +88,10 @@ describe('projectAgents', () => {
     first.threads.p.lines.push({ v: 1, seq: 1, at, type: 'request.opened', requestId: 'q', runId: 'r', itemId: 'first', kind: 'approval', summary: 'Review' })
     expect(project(first, records).counts.needsYou).toBe(1)
     expect(project(first, snapshot([record({ itemId: '' })])).counts.needsYou).toBe(0)
+    const other = record({ itemId: 'first', subagentId: 'other' })
+    const shared = record({ itemId: 'latest', firstItemId: 'first', itemAliases: [] })
+    for (const order of [[shared, other], [other, shared]])
+      expect(project(first, snapshot(order)).entries.filter(e => e.needsYou).map(e => e.subagentId)).toEqual(['other'])
   })
   it('takes the real run times from the loaded item over the snapshot log times (no "Completed 1ms")', () => {
     // The native summary's firstAt/lastAt are when the fold logged the agent (1 ms apart); the same item's
@@ -155,6 +159,10 @@ describe('projectAgents', () => {
     const old = snapshot([record({ itemId: 'old-item', firstItemId: 'first', runId: 'old-run', status: 'completed', lastAt: Date.parse(at) })])
     const live = { ...item('p', 'new-run', 'new-item', '2026-11-30T00:00:01Z', { type: 'subagent', origin: 'provider_native', driver: 'd', subagentId: 's', providerInstanceId: 'p', childThreadId: null, prompt: 'new', result: null }), status: 'running' as const }
     const next = { ...live, id: 'next-item', ordinal: 2, updatedAt: '2026-11-30T00:00:02Z' }
+    const open = line(1, at, { type: 'request.opened', requestId: 'q', runId: 'new-run', itemId: live.id, kind: 'approval', summary: 'Review' })
+    const pending = { ...current, threads: { p: { ...s.threads.p, lines: [open] } } }
+    expect(project(pending, snapshot([]), { epoch: 'e', items: { live, next } }).entries)
+      .toMatchObject([{ itemId: 'next-item', itemAliases: ['new-item'], needsYou: true }])
     const result = project(current, old, { epoch: 'e', items: { live, next } })
     expect(result.entries[0]).toMatchObject({ lifecycle: 'running', itemId: 'next-item', runId: 'new-run', needsYou: true })
     expect(result.counts).toMatchObject({ running: 1, done: 0 })

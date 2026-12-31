@@ -86,23 +86,37 @@ function registryCalls(previous: readonly AgentEntry[] = []) {
 
 function nativeRequests(derived: ReturnType<typeof deriveThreadCached> | null) {
   const requestKey = (runId: string | null | undefined, id: string) => JSON.stringify([runId, id])
-  const requestItems = new Set((derived?.openRequests ?? []).flatMap(request => {
+  const requests = (derived?.openRequests ?? []).map(request => {
     const item = request.item ?? derived?.requestItems[request.requestId]
     return [request.itemId, item?.parentItemId].flatMap(id => id ? [requestKey(request.runId ?? item?.runId, id)] : [])
-  }))
-  const requested = new Map<string, { runs: Set<string | null>; rows: AgentEntry[] }>()
+  })
+  const wanted = new Set(requests.flat())
+  const matches = new Map<string, NativeAgentRecord>(), firstItems = new Map<string, NativeAgentRecord>()
   const matchRequest = (record: NativeAgentRecord) => {
+    if (!wanted.size) return
     const runId = record.runId ?? record.workflowParent?.runId
-    if (requestItems.size && [record.itemId, record.firstItemId, ...(record.itemAliases ?? [])].some(id => !!id &&
-      (requestItems.has(requestKey(runId, id)) || requestItems.has(requestKey(null, id))))) {
-      const key = nativeRecordKey(record.driver, record.subagentId)
-      const group = requested.get(key) ?? { runs: new Set<string | null>(), rows: [] }
-      group.runs.add(runId ?? null)
-      requested.set(key, group)
+    const match = (id: string | undefined, index = matches) => {
+      if (!id) return
+      for (const key of [requestKey(runId, id), requestKey(null, id)]) {
+        if (wanted.has(key)) index.set(key, record)
+      }
     }
+    // The summary's first item may belong to a prior run. Prefer a call observed in the requested run.
+    match(record.firstItemId, firstItems)
+    match(record.itemId)
+    for (const id of record.itemAliases ?? []) match(id)
   }
   function markRequests(entries: AgentEntry[]) {
-    if (!requested.size) return
+    if (!matches.size && !firstItems.size) return
+    const requested = new Map<string, { runs: Set<string | null>; rows: AgentEntry[] }>()
+    for (const keys of requests) {
+      const record = keys.map(key => matches.get(key)).find(Boolean) ?? keys.map(key => firstItems.get(key)).find(Boolean)
+      if (!record) continue
+      const key = nativeRecordKey(record.driver, record.subagentId)
+      const group = requested.get(key) ?? { runs: new Set<string | null>(), rows: [] }
+      group.runs.add(record.runId ?? record.workflowParent?.runId ?? null)
+      requested.set(key, group)
+    }
     for (const entry of entries) {
       if (!entry.driver || !entry.subagentId) continue
       requested.get(nativeRecordKey(entry.driver, entry.subagentId))?.rows.push(entry)
@@ -244,6 +258,7 @@ export function projectAgents({ state, parentThreadId, recoveredNative, snapshot
     const source = fromItem(item, 0)
     if (!source) continue
     const record = resolveRegistry(source)
+    matchRequest(record)
     const old = candidates.get(record.nativeKey)
     const currentRun = !!record.runId && record.runId === state.cards[parentThreadId]?.activeRunId
     const newItem = !!old?.itemId && !!record.itemId && old.itemId !== record.itemId
