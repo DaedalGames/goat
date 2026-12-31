@@ -239,5 +239,7 @@ pause check of goat2 and the mark this change puts around a call.
   ignored. Screen passed 1,429 with one ignored and failed the two known selector and WebGL cases.
 - Desktop screen and preview automation tests: 344 passed and the two known failures. Type check, build and the boot bundle test
   passed. The browser-core package passed 149.
-- Net changes are +558 production lines, −60 test lines and −1 lines in host-core.
+- Net changes are +558 production lines, −59 test lines and −1 line in host-core.
+- After these suites one test moved to `direct_cdp/contract_tests.rs`, because its file had passed 1,000 lines. The 43 tests of both
+  files and of the handoff passed again.
 - NOT RUN: the workspace suite, the packaged app, a real paired phone and an attached Chrome session.
