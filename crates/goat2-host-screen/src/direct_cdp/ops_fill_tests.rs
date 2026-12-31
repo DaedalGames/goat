@@ -1,5 +1,7 @@
 use crate::direct_cdp::DirectCdpTabPort;
 use crate::direct_cdp::test_support::*;
+use crate::screen::auth_diagnostics::LocatorError;
+use crate::screen::relay::TabSend;
 use goat2_contracts::screen_relay::ScreenTabOutcome;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -376,82 +378,103 @@ async fn a_card_and_a_code_go_only_into_fields_made_for_them() {
     port.shutdown().await;
 }
 
-#[tokio::test]
-async fn a_frame_of_another_origin_takes_only_its_own_origins_login() {
-    for cross_host in [Some("localhost"), None] {
-        let Some(port) = port_or_skip() else { return };
-        let (page, other, outer) = site(cross_host).await;
-        let framed = format!(
-            "http://{}:{}",
-            cross_host.unwrap_or("127.0.0.1"),
-            other.port
-        );
-        let tab = open(&port, &outer).await;
-        let email = element(&port, &tab, |e| e["name"] == "Member email").await;
-        let fill = |origin: &str| {
-            let mut request = login(&tab, origin);
-            request["target"] = email.clone();
-            request
-        };
-        // Neither the page's origin nor the one the frame's scripts claim opens the field.
-        for wrong in [origin(&outer), "http://claimed.example".to_owned()] {
-            assert_eq!(refusal(send(&port, fill(&wrong)).await), "origin_mismatch");
-        }
+/// Opens hosts of one https site: each entry is a host and the page it answers with. The first is the tab's own.
+async fn secure_site(port: &DirectCdpTabPort, pages: &[(&str, &str)]) -> Value {
+    let tab = open(port, "about:blank").await;
+    for (host, body) in pages {
+        let answer = json!({"kind": "fulfill", "status": 200, "contentType": "text/html", "body": format!("{TRACK}{body}")});
         assert_eq!(
-            refusal(send(&port, login(&tab, &framed)).await),
-            "origin_mismatch"
+            route(port, &tab, &format!("https://{host}/*"), answer).await,
+            None
         );
-        ok_parts(send(&port, json!({"op": "screenshot", "tabRef": tab})).await);
-        let (_, value) = ok_parts(send(&port, fill(&framed)).await);
-        assert_eq!(
-            value.unwrap()["filledFields"],
-            json!(["username", "password"])
-        );
-        assert_eq!(
-            typed_until(&other, 2).await,
-            [
-                "user=jun%40example.test".to_owned(),
-                format!("pass={PASSWORD}")
-            ]
-        );
-        assert!(typed(&page).is_empty());
-        assert_eq!(
-            evaluate(&port, &tab, "1").await,
-            Err("redaction_refused".to_owned())
-        );
-        // Another tab on the frame's origin could read what the frame stored.
-        let sibling = open(&port, &format!("{framed}/home")).await;
-        assert_eq!(
-            evaluate(&port, &sibling, "1").await,
-            Err("redaction_refused".to_owned())
-        );
-        port.shutdown().await;
     }
+    go(port, &tab, &format!("https://{}/", pages[0].0)).await;
+    element(port, &tab, |e| e["name"] == "Member email").await;
+    ok_parts(send(port, json!({"op": "unroute", "tabRef": tab})).await);
+    let browser = port.running_browser().await.unwrap();
+    browser.fills.forget_served(thread().as_str());
+    tab
+}
+
+fn frame(host: &str) -> String {
+    format!(r##"<iframe src="https://{host}/" style="width:450px;height:250px"></iframe>"##)
+}
+
+const SHOP: &str = "www.shop.localhost";
+const MEMBERS: &str = "https://members.shop.localhost";
+
+#[tokio::test]
+async fn a_frame_takes_only_its_own_origins_login_and_only_inside_its_own_site() {
+    let Some(port) = port_or_skip() else { return };
+    // Another site around the frame, and a page of the same address without https.
+    for cross_host in [Some("localhost"), None] {
+        let (page, other, outer) = site(cross_host).await;
+        let tab = open(&port, &outer).await;
+        let host = cross_host.unwrap_or("127.0.0.1");
+        let mut request = login(&tab, &format!("http://{host}:{}", other.port));
+        request["target"] = element(&port, &tab, |e| e["name"] == "Member email").await;
+        assert_eq!(refusal(send(&port, request).await), "top_origin_mismatch");
+        assert!(typed(&page).is_empty() && typed(&other).is_empty());
+        assert_eq!(evaluate(&port, &tab, "1").await, Ok(json!(1)));
+    }
+
+    let pages = [(SHOP, &*frame(&MEMBERS[8..])), (&MEMBERS[8..], MEMBER)];
+    let tab = secure_site(&port, &pages).await;
+    let hidden = |e: &Value| in_child_frame(e) && e["omitted"] == "sensitive";
+    let field = element(&port, &tab, hidden).await;
+    let mut request = login(&tab, MEMBERS);
+    request["target"] = element(&port, &tab, |e| e["name"] == "Member email").await;
+    // Neither the origin the frame's scripts claim nor the page's opens the field.
+    for wrong in ["http://claimed.example", "https://www.shop.localhost"] {
+        let mut request = request.clone();
+        request["origin"] = json!(wrong);
+        assert!(refusal(send(&port, request).await).ends_with("origin_mismatch"));
+    }
+    let click = json!({"op": "click", "tabRef": tab, "target": field});
+    ok_parts(send(&port, click).await);
+    let typing = json!({"op": "type_text", "tabRef": tab, "target": field, "text": "x"});
+    assert_eq!(refusal(send(&port, typing).await), "field_mismatch");
+    let (_, value) = ok_parts(send(&port, request).await);
+    assert_eq!(
+        value.unwrap()["filledFields"],
+        json!(["username", "password"])
+    );
+    // Another tab on the frame's origin could read what the frame stored.
+    let sibling = secure_site(&port, &[(&MEMBERS[8..], MEMBER)]).await;
+    for tab in [&tab, &sibling] {
+        assert_eq!(
+            evaluate(&port, tab, "1").await.unwrap_err(),
+            "redaction_refused"
+        );
+    }
+    port.shutdown().await;
 }
 
 #[tokio::test]
-async fn a_password_field_in_a_frame_can_be_clicked_and_filled_but_not_typed_into() {
+async fn a_frame_that_goes_away_as_it_is_filled_leaves_the_page_fenced() {
     let Some(port) = port_or_skip() else { return };
-    let (_page, other, outer) = site(Some("localhost")).await;
-    let framed = format!("http://localhost:{}", other.port);
-    let tab = open(&port, &outer).await;
-    element(&port, &tab, |e| e["name"] == "Member email").await;
-    let field = element(&port, &tab, |e| {
-        in_child_frame(e) && e["omitted"] == "sensitive"
-    })
-    .await;
-    let typing = json!({"op": "type_text", "tabRef": tab, "target": field, "text": "plain"});
-    assert_eq!(refusal(send(&port, typing).await), "field_mismatch");
-    ok_parts(
-        send(
-            &port,
-            json!({"op": "click", "tabRef": tab, "target": field}),
-        )
-        .await,
+    // The innermost frame has the page's own origin, so it can take away the frames around itself.
+    let leaving = r##"<input type="password" id="pass"><input aria-label="Member email">
+<script>pass.addEventListener("input", () => top.document.body.replaceChildren());</script>"##;
+    let nested = format!(
+        "<script>if (self === top) document.write('{}'); else document.write(atob('{}'));</script>",
+        frame(&MEMBERS[8..]),
+        base64::Engine::encode(&base64::engine::general_purpose::STANDARD, leaving)
     );
-    let fill = json!({"op": "fill_secret", "tabRef": tab, "origin": framed, "kind": "secret", "value": PASSWORD, "target": field});
-    ok_parts(send(&port, fill).await);
-    assert_eq!(typed_until(&other, 1).await, [format!("pass={PASSWORD}")]);
+    let tab = secure_site(&port, &[(SHOP, &nested), (&MEMBERS[8..], &frame(SHOP))]).await;
+    let mut request = login(&tab, &format!("https://{SHOP}"));
+    request["target"] = element(&port, &tab, |e| e["name"] == "Member email").await;
+    let outcome = send(&port, request).await;
+    assert!(
+        matches!(outcome, ScreenTabOutcome::Unknown { .. }),
+        "{outcome:?}"
+    );
+    // Nothing runs before the agent has looked at the page again, and then the fence holds.
+    ok_parts(send(&port, json!({"op": "observe", "tabRef": tab})).await);
+    assert_eq!(
+        evaluate(&port, &tab, "1").await.unwrap_err(),
+        "redaction_refused"
+    );
     port.shutdown().await;
 }
 
@@ -580,56 +603,31 @@ async fn direct_cdp_revocation_blocks_screenshot_state_handoff_requires_trusted_
     let tab_ref: goat2_contracts::screen_relay::ScreenTabRef =
         serde_json::from_value(tab.clone()).unwrap();
 
-    // P1-6 proof: filling a text-mismatched field (#note) and a disabled field (#off) record
-    // granular locator_error values on DirectCdpTabPort before ScreenTabOutcome normalization.
-    let bad_fill = json!({
-        "op": "fill_secret",
-        "tabRef": tab,
-        "origin": page_origin,
-        "kind": "secret",
-        "value": PASSWORD,
-        "target": {"kind": "selector", "selector": "#note"}
-    });
-    assert_eq!(refusal(send(&port, bad_fill).await), "field_mismatch");
-    let (captured_le, captured_diag) = port
-        .take_last_fill_diagnostics(thread_str, tab_ref.tab_id.as_str())
-        .expect("DirectCdpTabPort must preserve fill diagnostics before outcome normalization");
-    assert_eq!(
-        captured_le,
-        Some(crate::screen::auth_diagnostics::LocatorError::FieldTypeMismatch)
-    );
-    assert_eq!(captured_diag.unwrap().schema_version, 1);
+    // Why a field took nothing is kept before the outcome is cut to a plain refusal.
+    for (selector, wanted) in [
+        ("#note", LocatorError::FieldTypeMismatch),
+        ("#off", LocatorError::FieldNotEditable),
+    ] {
+        let fill = json!({"op": "fill_secret", "tabRef": tab, "origin": page_origin, "kind": "secret", "value": PASSWORD,
+            "target": {"kind": "selector", "selector": selector}});
+        assert_eq!(refusal(send(&port, fill).await), "field_mismatch");
+        let (error, diagnostics) = port
+            .take_last_fill_diagnostics(thread_str, tab_ref.tab_id.as_str())
+            .unwrap();
+        assert_eq!(error, Some(wanted));
+        assert_eq!(diagnostics.unwrap().schema_version, 1);
+    }
 
-    let disabled_fill = json!({
-        "op": "fill_secret",
-        "tabRef": tab,
-        "origin": page_origin,
-        "kind": "secret",
-        "value": PASSWORD,
-        "target": {"kind": "selector", "selector": "#off"}
-    });
-    assert_eq!(refusal(send(&port, disabled_fill).await), "field_mismatch");
-    let (disabled_le, _) = port
-        .take_last_fill_diagnostics(thread_str, tab_ref.tab_id.as_str())
-        .expect("DirectCdpTabPort must preserve disabled field_not_editable locator_error");
-    assert_eq!(
-        disabled_le,
-        Some(crate::screen::auth_diagnostics::LocatorError::FieldNotEditable)
-    );
-
-    // P1-1 + P1-2 proof: forged/unregistered consent ID MUST fail closed; registered consent succeeds.
-    let crate::screen::relay::TabSend::Answered(forged_export) = port
-        .export_browser_state(
-            &thread_key,
-            tab_ref.clone(),
-            "forged-consent",
-            tokio::time::Instant::now() + std::time::Duration::from_secs(10),
-        )
+    // An export needs a consent the host registered.
+    let export = async |consent: &str| match port
+        .export_browser_state(&thread_key, tab_ref.clone(), consent, soon())
         .await
-    else {
-        panic!("expected answered outcome for forged export");
+    {
+        TabSend::Answered(outcome) => outcome,
+        other => panic!("not answered: {other:?}"),
     };
-    assert_eq!(refusal(forged_export), "state_handoff_consent_required");
+    let forged = export("forged-consent").await;
+    assert_eq!(refusal(forged), "state_handoff_consent_required");
 
     let now_ms = chrono::Utc::now().timestamp_millis();
     let consent = super::state_handoff::StateHandoffConsent {
@@ -642,23 +640,12 @@ async fn direct_cdp_revocation_blocks_screenshot_state_handoff_requires_trusted_
         expires_at_ms: now_ms + 60_000,
     };
     port.state_consents().register(consent, now_ms).unwrap();
-    let crate::screen::relay::TabSend::Answered(exported) = port
-        .export_browser_state(
-            &thread_key,
-            tab_ref.clone(),
-            "host-approved-exp-1",
-            tokio::time::Instant::now() + std::time::Duration::from_secs(10),
-        )
-        .await
-    else {
-        panic!("expected answered outcome for registered export");
-    };
-    let (_, exported_val) = ok_parts(exported);
+    let (_, exported_val) = ok_parts(export("host-approved-exp-1").await);
     let exported_val = exported_val.expect("export receipt value");
     assert_eq!(exported_val["ok"], true);
     assert!(exported_val["sealedState"]["ciphertextB64"].is_string());
 
-    // P1-4 proof: live origin revocation immediately blocks `screenshot` without restarting Chrome.
+    // Live origin revocation immediately blocks `screenshot` without restarting Chrome.
     assert_eq!(port.revoke_origin(thread_str, &page_origin), Ok(true));
     let shot_after_revoke = send(&port, json!({"op": "screenshot", "tabRef": tab})).await;
     assert_eq!(refusal(shot_after_revoke), "origin_grant_revoked");

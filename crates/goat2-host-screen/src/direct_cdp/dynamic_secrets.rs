@@ -1,5 +1,6 @@
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
+use zeroize::{Zeroize, ZeroizeOnDrop};
 
 /// Secret values one page holds now (no Debug: it would print them).
 #[derive(Clone, Default)]
@@ -7,6 +8,13 @@ pub(crate) struct DynamicSecrets {
     pub cookies: Vec<(String, String)>,
     pub sensitive_values: Vec<String>,
 }
+impl Drop for DynamicSecrets {
+    fn drop(&mut self) {
+        self.cookies.zeroize();
+        self.sensitive_values.zeroize();
+    }
+}
+impl ZeroizeOnDrop for DynamicSecrets {}
 impl DynamicSecrets {
     /// Every value that counts as a secret: the sensitive field values and the cookie values the
     /// cookie rule ([cookie_boundary]) does not spare.
@@ -336,6 +344,15 @@ pub(crate) struct DynamicSecretRedactor {
     /// The forms of values with 13 or more digits, which a card rule could cut before they match.
     digit_forms: Needles,
 }
+impl Drop for DynamicSecretRedactor {
+    fn drop(&mut self) {
+        self.raw_secrets.zeroize();
+        for needles in [&mut self.needles, &mut self.digit_forms] {
+            needles.values_mut().for_each(Zeroize::zeroize);
+        }
+    }
+}
+impl ZeroizeOnDrop for DynamicSecretRedactor {}
 impl DynamicSecretRedactor {
     pub(crate) fn new(snapshot: &DynamicSecrets) -> Option<Self> {
         Self::build(snapshot, false)

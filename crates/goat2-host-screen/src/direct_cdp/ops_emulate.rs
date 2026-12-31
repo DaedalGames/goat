@@ -271,7 +271,7 @@ impl PrintSecrets {
         known.sensitive_values.retain(|v| v.chars().count() >= 4);
         Self {
             redactor: DynamicSecretRedactor::strict(&known),
-            values: known.sensitive_values,
+            values: std::mem::take(&mut known.sensitive_values),
         }
     }
 }

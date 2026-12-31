@@ -491,6 +491,7 @@ const mayHoldPassword = (outcome: { readonly delivery: string; readonly filledFi
 const hashSecret = (parts: ReadonlyArray<string>): string =>
   createHash("sha256").update(parts.join("\u0000")).digest("hex");
 
+const TOP_ORIGIN_MSG = "The field is in a frame, and not every page around it uses https and belongs to the frame's site. Nothing was filled.";
 const TARGET_GONE_MSG = "The target is no longer on the page. Observe again and pick the field again.";
 
 function mapFillStatus(
@@ -500,6 +501,7 @@ function mapFillStatus(
   if (status === "ok") return null;
   if (status === "target_gone") return refusal("params_not_allowed", TARGET_GONE_MSG);
   if (status === "origin_mismatch") return refusal("origin_mismatch", "The target element's frame origin does not match the secret's bound origin.");
+  if (status === "top_origin_mismatch") return refusal(status, TOP_ORIGIN_MSG);
   if (status === "field_mismatch") return refusal("field_mismatch", "The target element does not match the requested secret control.");
   if (status === "devtools_open") return refusal("devtools_open", "DevTools holds this tab's debugger.");
   if (status === null) return refusal("tab_closed", `Tab ${tabId} has no live page.`);
@@ -673,6 +675,7 @@ export function createSecretFillActions(
           if (res === "origin_mismatch") {
             return { receipt: ctx.ledger().settle(requestId, refusal("origin_mismatch", "The target element's frame origin does not match the secret's bound origin.")) };
           }
+          if (res === "top_origin_mismatch") return { receipt: ctx.ledger().settle(requestId, refusal(res, TOP_ORIGIN_MSG)) };
           if (res === "field_mismatch") {
             return { receipt: ctx.ledger().settle(requestId, refusal("field_mismatch", "The target element does not match a login password field.")) };
           }
@@ -754,6 +757,7 @@ export function createSecretFillActions(
           if (res === "origin_mismatch") {
             return { receipt: ctx.ledger().settle(requestId, refusal("origin_mismatch", "The target element's frame origin does not match the secret's bound origin.")) };
           }
+          if (res === "top_origin_mismatch") return { receipt: ctx.ledger().settle(requestId, refusal(res, TOP_ORIGIN_MSG)) };
           if (res === "field_mismatch") {
             return { receipt: ctx.ledger().settle(requestId, refusal("field_mismatch", "The target element does not match a card input field.")) };
           }
