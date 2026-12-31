@@ -354,7 +354,10 @@ pub(super) fn annotate(method: TabMethod, value: &mut Value) {
     if method == TabMethod::Fetch {
         return;
     }
-    let shown = value.as_object_mut().and_then(|v| v.remove("challenge"));
+    let shown = value
+        .as_object_mut()
+        .and_then(|v| v.remove("challenge"))
+        .filter(|v| v["vendor"].is_string());
     let by_address = verified_url_of(value).and_then(classify);
     let Some(page) = by_address.or(shown.map(|_| HumanOnlyPage::BotChallenge)) else {
         return;

@@ -759,8 +759,8 @@ async fn observe(handle: &TabHandle, request: &Map<String, Value>) -> Value {
     };
     match observed {
         Ok((mut observation, truncated)) => {
-            if let Ok(Some(shown)) = challenge::visible(handle).await {
-                observation["challenge"] = shown;
+            if let Ok(shown) = challenge::visible(handle).await {
+                observation["challenge"] = shown.unwrap_or(Value::Bool(false));
             }
             if let Some(final_url) = observation.get("url").and_then(Value::as_str)
                 && let Err(err) = handle

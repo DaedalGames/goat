@@ -68,7 +68,7 @@ impl CdpTransport for Scripted {
             "Storage.getCookies" => json!({"cookies": []}),
             "Page.createIsolatedWorld" => json!({"executionContextId": 9}),
             "Runtime.callFunctionOn" if params.to_string().contains("px-captcha") => {
-                json!({"result": {"value": null}})
+                json!({"result": {"value": false}})
             }
             "Runtime.callFunctionOn" => {
                 json!({"result": {"value": {"values": [], "complete": true}}})
@@ -204,16 +204,14 @@ async fn evaluate_names_a_failed_expression_and_says_whether_it_ran() {
     })
     .await;
     extension.handle.external_tab_id = Some(42);
-    let outcome = extension
-        .op("evaluate", json!({"expression": "go()"}))
-        .await;
-    assert_eq!(outcome, threw);
+    let evaluate = async |f: &Fixture| f.op("evaluate", json!({"expression": "go()"})).await;
+    assert_eq!(evaluate(&extension).await, threw);
 
     let lost = Fixture::new(&[], |method, _| {
         (method == "Runtime.evaluate").then_some(Err(CdpError::Closed))
     })
     .await;
-    let outcome = lost.op("evaluate", json!({"expression": "go()"})).await;
+    let outcome = evaluate(&lost).await;
     assert_eq!(outcome["reason"], "lost_channel");
     assert!(is_unknown(&outcome));
 }
@@ -221,15 +219,21 @@ async fn evaluate_names_a_failed_expression_and_says_whether_it_ran() {
 /// Whether a CAPTCHA shows is not known then, so nothing that could act on the page goes out.
 #[tokio::test]
 async fn a_page_that_cannot_be_looked_at_gets_no_input() {
-    let fixture = Fixture::new(&[], |method, _| {
-        (method == "Runtime.callFunctionOn").then_some(Err(CdpError::Timeout))
-    })
-    .await;
-    for op in ["click", "press_key", "evaluate"] {
-        assert_eq!(fixture.op(op, json!({})).await, refusal("expired"), "{op}");
+    for (reply, reason) in [
+        (Err(CdpError::Timeout), "expired"),
+        (Ok(json!({"result": {}})), "unavailable"),
+    ] {
+        let fixture = Fixture::new(&[], move |method, _| {
+            (method == "Runtime.callFunctionOn").then(|| reply.clone())
+        })
+        .await;
+        for op in ["click", "press_key", "evaluate"] {
+            let args = json!({"emulation": {"reset": true}});
+            assert_eq!(fixture.op(op, args).await, refusal(reason), "{op}");
+        }
+        assert_eq!(fixture.transport.inputs(), 0);
+        assert!(fixture.transport.sent("Runtime.evaluate").is_empty());
     }
-    assert_eq!(fixture.transport.inputs(), 0);
-    assert!(fixture.transport.sent("Runtime.evaluate").is_empty());
 }
 
 /// A screenshot pixel without a screenshot of the current page is refused before any input is sent.
@@ -283,17 +287,13 @@ async fn screenshot_points_without_a_screenshot_are_stale() {
 #[tokio::test]
 async fn synthesized_keys_go_up_again_and_shortcuts_carry_commands() {
     let fixture = Fixture::new(&[], |_, _| None).await;
+    let target = json!({"kind": "point", "point": {"x": 5, "y": 5}});
     let cleared = fixture
-        .op(
-            "set_value",
-            json!({"target": {"kind": "point", "point": {"x": 5, "y": 5}}, "text": ""}),
-        )
+        .op("set_value", json!({"target": target, "text": ""}))
         .await;
     assert_eq!(cleared["kind"], "ok", "{cleared}");
-    let keys: Vec<Value> = fixture
-        .transport
-        .sent("Input.dispatchKeyEvent")
-        .into_iter()
+    let key_events = |f: &Fixture| f.transport.sent("Input.dispatchKeyEvent").into_iter();
+    let keys: Vec<Value> = key_events(&fixture)
         .map(|p| json!([p["type"], p["key"]]))
         .collect();
     assert_eq!(
@@ -319,10 +319,7 @@ async fn synthesized_keys_go_up_again_and_shortcuts_carry_commands() {
             .op("press_key", json!({"key": key, "modifiers": modifiers}))
             .await;
         assert_eq!(pressed["kind"], "ok", "{pressed}");
-        let commands: Vec<Value> = fixture
-            .transport
-            .sent("Input.dispatchKeyEvent")
-            .into_iter()
+        let commands: Vec<Value> = key_events(&fixture)
             .filter_map(|p| p.get("commands").cloned())
             .collect();
         assert_eq!(commands, expected, "{key} {modifiers}");
