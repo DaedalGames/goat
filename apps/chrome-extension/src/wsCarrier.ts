@@ -10,13 +10,18 @@ export const STORAGE_KEY_WS = "goatBridge.ws";
 const CODE = /^[A-HJ-NP-Z2-9]{6}$/;
 const FAILED = "That did not work. Get a new code in GOAT and pair again.";
 const FAILURES: Readonly<Record<number, string>> = {
-  1006: "GOAT did not answer on this computer. Turn on the browser connection in GOAT. If Chrome asks to let this device be reached, allow it.",
+  1006: "GOAT did not answer on this computer. Turn on the browser connection in GOAT.",
   4401: "GOAT does not accept this browser profile. Pair again with a new code.",
   4403: "This code is no longer valid. Get a new one in GOAT.",
   4410: "The browser connection was turned off, or this browser was removed, in GOAT.",
   4426: "Update GOAT and this extension to the same version.",
   4429: "GOAT is busy. Wait a minute and try again.",
   4503: "GOAT is still starting. The browser connects by itself.",
+};
+/** Where a pairing needs another answer than a connection. */
+const PAIRING_FAILURES: typeof FAILURES = {
+  4401: "GOAT could not add this browser. Remove one you do not use in GOAT, then pair again.",
+  4503: FAILED,
 };
 
 interface Saved {
@@ -94,11 +99,11 @@ export class WsCarrier {
         if (attempt === null || this.#running !== attempt) return;
         this.#running = null;
         void this.#save({ ...saved, hostKey: base64UrlEncode(hostKey) })
-          .catch(() => (this.failure = "The pairing lasts until the browser closes, because it could not be saved."))
+          .catch(() => (this.failure = "The pairing works for now but could not be saved. Pair again if it stops."))
           .finally(attempt.end);
       },
       onClosed: (code) => {
-        if (attempt !== null && this.#running === attempt) this.#stop(FAILURES[code] ?? FAILED);
+        if (attempt !== null && this.#running === attempt) this.#stop(PAIRING_FAILURES[code] ?? FAILURES[code] ?? FAILED);
         else this.failure = FAILURES[code] ?? null;
       },
       ...(createSocket === undefined ? {} : { createSocket }),

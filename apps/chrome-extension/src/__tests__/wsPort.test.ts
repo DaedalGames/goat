@@ -226,8 +226,9 @@ it("does not bring back a pairing that was forgotten while it finished", async (
   const { carrier, sockets, saved } = await recordedCarrier(host.pairing.slice(0, 2));
   const pairing = carrier.pair(host.code);
   await vi.waitFor(() => expect(sockets[0]?.sent).toBe(4));
-  await Promise.all([carrier.forget(), pairing]);
+  const forgotten = carrier.forget();
   sockets[0]!.dispatchEvent(new MessageEvent("message", { data: bytes(last!).buffer }));
+  await Promise.all([forgotten, pairing]);
   await new Promise(setImmediate);
   expect([carrier.isPaired(), carrier.failure]).toEqual([false, null]);
   expect(Object.keys((await saved()) as object)).toEqual(["browserKey"]);
