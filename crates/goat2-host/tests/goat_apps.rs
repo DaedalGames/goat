@@ -669,6 +669,17 @@ async fn an_answer_of_an_agent_closes_the_run_that_hears_it() {
     asks("of the person").await;
     person_answers(&thread, json!({"outcome": "answered", "text": "the first"})).await;
     assert!(list(&agent).await.is_ok());
+    // The engine takes a question back that nobody answered.
+    asks("of nobody").await;
+    open(&thread).await;
+    let key = "of nobody".into();
+    assert!(r.codex.emit(&thread, EngineEvent::RequestClosed { key }));
+    let is_closed = || {
+        let requests = r.host.store().fold(&thread)?.open_requests;
+        requests.is_empty().then_some(())
+    };
+    r.once(is_closed).await;
+    assert!(list(&agent).await.is_ok());
     let before = launch(&agent, "before").await;
     asks("of the agent").await;
     let id = format!("pending:{thread}:{}", open(&thread).await);

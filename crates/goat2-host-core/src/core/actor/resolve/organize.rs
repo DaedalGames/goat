@@ -351,14 +351,21 @@ impl Actor {
                         "an engine continuation cannot be edited",
                     );
                 }
-                // The message keeps the name of whoever sent it.
+                // The message keeps the name of whoever sent it. Its new words are the owner's once they are written.
                 let words = crate::cua::desk_log::edit_words(&input_id);
-                let screen = self.host.screen_state();
-                screen.note_owner_words(&self.id, words, !is_outside);
-                vec![LogEvent::InputChanged(InputChanged {
+                let (host, thread) = (self.host.clone(), self.id.clone());
+                let note = |are_theirs| {
+                    let screen = host.screen_state();
+                    screen.note_owner_words(&thread, words.clone(), are_theirs);
+                };
+                note(false);
+                let events = vec![LogEvent::InputChanged(InputChanged {
                     text: Some(text),
                     ..input_changed(input_id)
-                })]
+                })];
+                self.write_command_async(events).await?;
+                note(!is_outside);
+                return Ok(());
             }
             QueueEdit::Cancel { input_id, .. } => {
                 let q = find_queued(&pending, &input_id)?;

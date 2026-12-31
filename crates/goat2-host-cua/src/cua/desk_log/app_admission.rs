@@ -353,10 +353,10 @@ fn run_senders<'a>(
                 continue;
             }
             LogEvent::RequestResolved(answer) => {
-                // These two are the host's own, and bring no words.
+                // Nobody answered. No agent can cancel a question of another one.
                 let is_closed = matches!(
                     answer.outcome,
-                    RequestOutcome::Expired | RequestOutcome::Withdrawn
+                    RequestOutcome::Cancel | RequestOutcome::Expired | RequestOutcome::Withdrawn
                 );
                 if is_closed || !asked.contains(&answer.request_id) {
                     continue;

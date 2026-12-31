@@ -153,11 +153,42 @@ The plan was audited three times by a reviewer who did not write it (3 P1, then 
 
 | Branch | Owner | Scope | Tip |
 |---|---|---|---|
-| `feat/goat-apps-wave2-ctrl-bridge-core` | Wave 2-Core | this entry | in work |
+| `feat/goat-apps-wave2-ctrl-bridge-core` | Wave 2-Core | this entry | the last commit, in integration |
 
 ## Verification Proofs
 
-NOT RUN: everything, the work has just started.
+On macOS with `TMPDIR=/tmp/ga-w2`, at the commit that adds this section. The integration lane runs clippy and the full suites
+on Linux.
+
+| Command | Result |
+|---|---|
+| `cargo test --locked -p goat2-host --test goat_apps` | 7 passed |
+| `cargo test --locked --lib`, the tests of this change in each crate | NOT RUN yet at this commit |
+| `node scripts/check-ratchets.ts` | no ceiling exceeded |
+| `cargo metadata ... \| python3 scripts/check-layers.py`, `python3 scripts/check-frontend-layers.py` | 0 violations |
+| `node scripts/mcp-catalog-codegen.ts --check` | in sync |
+| `node scripts/check-secret-access.ts` | 60 rows match |
+| `node scripts/check-discipline.ts <common base with goat2> HEAD` | no finding of `test-bloat-ratio` |
+| `cargo fmt --check` | clean |
+| `.dSYM` folders in `target/debug/deps` | 0 |
+
+Red first: `an_answer_of_an_agent_closes_the_run_that_hears_it` failed before the host remembered who answered. After an
+agent's answer the run still got `goat_apps.list`.
+
+Reviews by somebody who did not write the code, reading only:
+
+- Behaviour, wire and concurrency at `2b2a22c7d1e`: PASS.
+- Security, six rounds from `082af068dd4` to `6bdfbc47210`: PASS in the last one. A second reviewer then found the answer in
+  the middle of a run.
+- Security of that fix at `73d2e661b1e`: PASS. Its one P2, a question that the engine takes back, is fixed in the commit
+  after it. Nobody but the author has read that fix.
+
+NOT RUN:
+
+- clippy and the full suites of the touched crates on the final commit.
+- Linux and Windows.
+- A real window, a real engine and a real server elsewhere. The tests use a fake engine and a server on this computer.
+- An older GOAT on the other machine, by a test.
 
 ## Before secrets and webhooks are turned on
 
