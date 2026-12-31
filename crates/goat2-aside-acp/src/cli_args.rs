@@ -158,6 +158,12 @@ fn code(chars: &mut std::str::Chars<'_>, digits: usize) -> Option<char> {
     Some(char::from_u32(code).unwrap_or(char::REPLACEMENT_CHARACTER))
 }
 
+/// Whether nothing is missing of printed arguments: the CLI shortens long ones, and [bounded] cuts them.
+pub(crate) fn is_whole(printed: &str) -> bool {
+    let notes = [" more character", " more item"];
+    printed.len() <= MAX_ARGUMENT_BYTES && !notes.iter().any(|note| printed.contains(note))
+}
+
 /// The fields with long texts cut. None when another value is as long.
 pub(crate) fn bounded(fields: Map<String, Value>) -> Option<Map<String, Value>> {
     let bounded = fields.into_iter().map(|(key, value)| match value {

@@ -561,7 +561,9 @@ impl StderrLineParser {
         let id = call
             .id
             .unwrap_or_else(|| format!("cli-tool-{}", self.calls));
-        let fields = call.fields.and_then(cli_args::bounded);
+        // GOAT hides the arguments of some calls by what they say. It cannot tell from a part.
+        let is_whole = !call.name.starts_with("mcp__") || cli_args::is_whole(call.args.trim());
+        let fields = (call.fields.filter(|_| is_whole)).and_then(cli_args::bounded);
         self.batch.call(
             id.clone(),
             call.name.clone(),
@@ -570,7 +572,11 @@ impl StderrLineParser {
         CliStreamEvent::ToolStart {
             id,
             name: call.name,
-            args_preview: BoundedText::arguments(call.args.trim()),
+            args_preview: if is_whole {
+                BoundedText::arguments(call.args.trim())
+            } else {
+                format!("… [{} bytes not shown]", call.args.trim().len())
+            },
             fields,
         }
     }
@@ -918,6 +924,19 @@ mod tests {
             let events = feed(&format!("\nbash({args}) [t_4]\n"));
             let update = crate::cli::cli_event_to_acp_update(&events[0]).expect("update");
             assert_eq!(update["rawInput"]["command"], command);
+        }
+        // A part of the arguments of a server's call is not shown, as nobody can tell what it hands over.
+        for part in [
+            "'v'... 9 more characters",
+            &format!("'v{}'", " ".repeat(20_000)),
+        ] {
+            let events = feed(&format!("\nmcp__goat2__goat_run(code: {part}) [t_6]\n"));
+            let update = crate::cli::cli_event_to_acp_update(&events[0]).expect("update");
+            let shown = update["rawInput"].to_string();
+            assert!(
+                shown.contains("bytes not shown") && !shown.contains("'v"),
+                "{shown}"
+            );
         }
         // Only the CLI's own words about this very file make a change of it.
         let long = "x\\n".repeat(9_000);
