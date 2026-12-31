@@ -12,7 +12,6 @@ use super::{EXIT_ERROR, EXIT_OK};
 
 pub const HOST_SUBCOMMAND: &str = "browser";
 const USAGE: &str = "usage: goat2-host browser <status|install|update|remove> [--data-dir <dir>]";
-const EXIT_USAGE: i32 = 2;
 
 fn parse(args: &[String]) -> Result<(&str, Option<PathBuf>), String> {
     let (mut action, mut data_dir) = (None, None);
@@ -40,7 +39,7 @@ pub fn run_in_host(args: &[String]) -> i32 {
         Ok(request) => request,
         Err(e) => {
             eprintln!("goat2-host {HOST_SUBCOMMAND}: {e}\n{USAGE}");
-            return EXIT_USAGE;
+            return 2;
         }
     };
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -48,7 +47,7 @@ pub fn run_in_host(args: &[String]) -> i32 {
         .build();
     let result = runtime.map_err(|e| e.to_string()).and_then(|runtime| {
         let data_dir = crate::config::resolve_data_dir(data_dir)?;
-        runtime.block_on(async {
+        let result = runtime.block_on(async {
             let work = async {
                 match action {
                     "status" => status(&data_dir).await,
@@ -63,7 +62,10 @@ pub fn run_in_host(args: &[String]) -> i32 {
             // The browser is gone with the work. A thread still deletes its profile folder.
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
             Err("Stopped.".to_owned())
-        })
+        });
+        // This process ends now. Dropping the runtime would delete files under an install task that still unpacks them.
+        std::mem::forget(runtime);
+        result
     });
     match result {
         Ok(text) => {
@@ -78,10 +80,9 @@ pub fn run_in_host(args: &[String]) -> i32 {
 }
 
 async fn status(data_dir: &Path) -> Result<String, String> {
-    let mut text = format!("GOAT installs: Chrome for Testing {PINNED_VERSION}");
-    if !managed_chrome_enabled() {
-        text += " (turned off by GOAT2_MANAGED_CHROME=0)";
-    }
+    let off =
+        [" (turned off by GOAT2_MANAGED_CHROME=0)", ""][usize::from(managed_chrome_enabled())];
+    let mut text = format!("GOAT installs: Chrome for Testing {PINNED_VERSION}{off}");
     for path in browser_install::installed(data_dir)? {
         text += &format!("\nInstalled: {}", path.display());
     }
@@ -100,7 +101,9 @@ async fn status(data_dir: &Path) -> Result<String, String> {
 /// Installs the browser and starts it once. An earlier host's shell goes only when the new browser starts here.
 async fn install(data_dir: &Path, update: bool) -> Result<String, String> {
     eprintln!("Chrome for Testing {PINNED_VERSION} is about 200 MB if it has to be downloaded.");
-    let browser = browser_install::install_now(data_dir, update).await?;
+    let dir = data_dir.to_path_buf();
+    let install = tokio::spawn(async move { browser_install::install_now(&dir, update).await });
+    let browser = install.await.map_err(|e| e.to_string())??;
     let mut text = format!("Installed: {}", browser.display());
     if let Err(problem) = start_check(&browser).await {
         text += &format!("\nIt does not start on this computer yet. {problem}");
@@ -113,9 +116,8 @@ async fn install(data_dir: &Path, update: bool) -> Result<String, String> {
         return Err(text);
     }
     if update {
-        remove(data_dir, true)
-            .await
-            .map_err(|kept| format!("{text}\n{kept}"))?;
+        let removed = remove(data_dir, true).await;
+        removed.map_err(|kept| format!("{text}\n{kept}"))?;
     }
     Ok(text)
 }
@@ -127,7 +129,7 @@ async fn remove(data_dir: &Path, only_shells: bool) -> Result<String, String> {
     }
     let folders: Vec<_> = in_use
         .iter()
-        .map(|folder| folder.display().to_string())
+        .map(|folder| folder.to_string_lossy())
         .collect();
     Err(format!(
         "Not removed: {}. A browser may still run from there, so close GOAT's tabs and run this command again.",

@@ -697,10 +697,8 @@ async fn remove_from(
         let staging = folder.join(format!("{STAGING}{}", uuid::Uuid::new_v4()));
         let stay = tokio::task::spawn_blocking(move || {
             std::fs::create_dir(&staging)?;
-            let kinds = [shell, chrome]
-                .into_iter()
-                .take(if only_shells { 1 } else { 2 });
-            let stay: Vec<_> = kinds
+            let kinds = [Some(shell), (!only_shells).then_some(chrome)];
+            let stay: Vec<_> = (kinds.into_iter().flatten())
                 .flat_map(|kind| set_aside(&root, kind, chromium::versions(&root, kind), &staging))
                 .collect();
             std::fs::remove_dir_all(&staging).map(|()| stay)
