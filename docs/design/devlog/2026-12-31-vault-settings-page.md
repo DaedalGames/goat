@@ -59,8 +59,9 @@ For the activity and the codes, on `0ee57ff3a7`:
   time limit of 5 seconds while every core was busy, and passes 6 of 6 times alone, here and on `9aa4fda9f6`.
 - `check-discipline`, `lint:oxlint`, `typecheck` and the React Compiler check pass.
 - `check:ratchets`, `check:i18n`, the web build with the entry bundle, and the browser tests of `src/settings/secrets` passed on
-  `0fb28ddc6c`. After it only `SecretCode.tsx` changed.
+  `0fb28ddc6c`, and `check:parity` on `d828a6a69e`. Later commits changed only the keys of the button in `SecretCode.tsx`, its clock, three
+  obsolete entries of `scripts/surface-parity.json` and this file.
 - An independent review ran the races of a code (focus, a hidden page, a refused or late guard, quick clicks, leaving the page)
-  against the sources of `e4176ae23d` and `0fb28ddc6c`.
+  against the sources of `e4176ae23d` and `0ee57ff3a7`.
 
 NOT RUN: the packaged app, a live host, a screen reader.

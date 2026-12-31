@@ -86,7 +86,7 @@ export function SecretCode({ id }: { readonly id: string }) {
       {/* One button for both, so that the focus stays on it. */}
       <button type="button" data-secret-btn="secondary" className="goat2-vault-quiet" aria-disabled={!guard.armed} onKeyDown={(event) => {
         // A held Enter key would show the code and then copy it again and again.
-        if (event.repeat) event.preventDefault();
+        if (event.key === "Enter" && event.repeat) event.preventDefault();
       }} onClick={() => {
         if (!guard.armed || performance.now() - changedAt.current < SETTLE_MS) return;
         if (isShown) void guard.copyProtectedValue(codeRef.current).then(setCopied);
