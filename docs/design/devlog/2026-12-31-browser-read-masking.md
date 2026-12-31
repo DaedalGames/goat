@@ -57,8 +57,14 @@ Chrome needs about 30 seconds to list a code block of 80,000 lines on Desktop, w
 
 - A list of 3,000 links used up the budget and was hidden whole. What was searched before the budget ran out is safe, so only the rest is hidden.
 
+- A refusal can leak like an answer. A wait gave no reason for a right guess of a hidden text and "text_not_found" for a wrong one. A wait that may not ask about its own text now says what the page says to a text it does not hold.
+
 ## Known limits
 
+- A page with more than 2,000 different words drawn as dots in closed slots is not read, and a frame of another site with more than 64 is left out.
+- Beside a text drawn as dots in a closed slot, a wait for words that stand in several elements is never met.
+- Choosing the options of a list one by one can show which one is part of a known secret.
+- Each frame of another site in the page's own process takes its own snapshot. On a page of 120,000 nodes with 14 such frames some are left out.
 - A rule that needs a name and its value does not see them when they are two options of a list.
 - A text in a closed slot that changes between the page script and the snapshot can be read once. A hidden label with such a text still names its button. A check of a value can confirm a chosen option that is drawn as dots.
 - A common word that is also drawn as dots in a closed slot is hidden wherever it stands on the page.

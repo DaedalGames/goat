@@ -22,9 +22,8 @@ fn strings_include_attributes_text_and_pseudo_ids() {
     ]});
     let (text, attrs, pseudos) = strings_and_pseudos(&root, 10_000).unwrap();
     assert!(attrs.contains("hint words") && !text.contains("hint words"));
-    assert!(text.contains("inside closed"));
-    assert_eq!(pseudos, vec![77]);
-    assert!(strings_and_pseudos(&root, 3).is_none());
+    assert!(text.contains("inside closed") && strings_and_pseudos(&root, 3).is_none());
+    assert_eq!(pseudos, [77]);
     let mut deep = json!({"nodeType": 3});
     for _ in 0..600 {
         deep = json!({"nodeType": 1, "children": [deep]});
@@ -84,8 +83,8 @@ fn closed_shadow_origin_sensitivity_and_snapshot_masking() {
     for url in fenced.split('|') {
         assert!(is_sensitive_origin(url, &[]), "{url}");
     }
-    let blocked = ["custom-blocked.example".to_owned()];
-    assert!(is_sensitive_origin("https://custom-blocked.example/app", &blocked));
+    let (url, blocked) = ("https://own.example/app", ["own.example".to_owned()]);
+    assert!(is_sensitive_origin(url, &blocked));
     for url in "https://app.example/dashboard|http://127.0.0.1:8080/widget".split('|') {
         assert!(!is_sensitive_origin(url, &[]), "{url}");
     }
@@ -156,9 +155,11 @@ fn closed_shadow_origin_sensitivity_and_snapshot_masking() {
     // Sensitive origin emits only offset omitted: closed_shadow, zero secrets, zero admitted ids.
     let fenced =
         parse_closed_shadow_snapshot(&snapshot, "https://accounts.google.com./", &[], 1.0).unwrap();
-    assert_eq!(fenced.elements.len(), 1);
-    assert_eq!(fenced.elements[0]["omitted"], "closed_shadow");
-    assert_eq!(fenced.elements[0]["backendNodeId"], CLOSED_SHADOW_ID_OFFSET + 11);
+    let [only] = &fenced.elements[..] else {
+        panic!("{:?}", fenced.elements)
+    };
+    assert_eq!(only["omitted"], "closed_shadow");
+    assert_eq!(only["backendNodeId"], CLOSED_SHADOW_ID_OFFSET + 11);
     assert!(fenced.secrets.is_empty() && fenced.admitted_backend_ids.is_empty());
 }
 

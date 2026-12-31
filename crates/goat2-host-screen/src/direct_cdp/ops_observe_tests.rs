@@ -454,8 +454,7 @@ async fn a_field_is_one_element_whatever_it_holds() {
     // The tools a page puts inside an editor are no part of its text.
     let expected = "combobox Country|textbox Editor|button Insert table|textbox sensitive";
     assert_eq!(rows.join("|"), expected, "{seen}");
-    let country = &named(&seen, "Country")["field"];
-    assert_eq!(country["selected"], json!(["Spain"]));
+    assert_eq!(named(&seen, "Country")["field"]["selected"][0], "Spain");
 }
 
 /// A list says what can be chosen, by the place selecting by index counts in, and never a secret it is split over.
@@ -476,18 +475,11 @@ h.options[0].label = "First"; t.options[0].label = "password=" + "zq2 ".repeat(9
         json!([{"index": 1, "label": "Red"}, {"index": 2, "label": "Blue", "disabled": true}]);
     assert_eq!(field("Color")["options"], color);
     // Which labels are hidden would spell the secret.
-    let hidden = [
-        ("Split", 3),
-        ("Hour", 3),
-        ("Minute", 2),
-        ("Mixed", 1),
-        ("Gate", 2),
-    ];
-    for (field, count) in hidden.map(|(name, count)| (field(name), count)) {
-        assert!(
-            field["options"].is_null() && field["moreOptions"] == count,
-            "{field}"
-        );
+    for (name, count) in ["Mixed", "Minute Gate", "Split Hour"].into_iter().zip(1..) {
+        for field in name.split(' ').map(field) {
+            let hidden = field["options"].is_null() && field["moreOptions"] == count;
+            assert!(hidden, "{field}");
+        }
     }
     let (long, huge) = (field("Long"), field("Huge"));
     assert_eq!(long["options"][49], json!({"index": 70, "label": "n70"}));
