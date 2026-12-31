@@ -194,16 +194,15 @@ class Beta21ThreadDetailWiringTest {
     fun findTakesTheComposersPlaceUntilAQuoteGoesOnThere() {
         val drafts = ThreadDraftStore(persistence = null)
         mountedThread(draft = "half a thought", drafts = drafts) {
-            fun composerIsThere() = isPlaced("Steer now")
-            assertTrue(composerIsThere())
+            assertTrue(isPlaced("Steer now"))
             clickDescription("Thread actions")
             clickText("Find in thread")
-            assertFalse("Two fields share the keyboard", composerIsThere())
+            assertFalse("Two fields share the keyboard", isPlaced("Steer now"))
             assertNotNull("An open request can still be answered", findByText("Allow once"))
             assertEquals("half a thought", drafts.get(threadKey).draftText)
             drafts.mutate(threadKey) { it.copy(quote = QuotedMessage(excerpt = "the answer")) }
             idle()
-            assertTrue("A quote goes on in the composer", composerIsThere())
+            assertTrue("A quote goes on in the composer", isPlaced("Steer now"))
         }
     }
 
@@ -574,12 +573,8 @@ class Beta21ThreadDetailWiringTest {
         fun findByDescription(text: String): SemanticsNode? =
             nodes().firstOrNull { text in it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }
 
-        /** False for a control that its layout left out. */
         @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
-        fun isPlaced(description: String): Boolean {
-            root.measureAndLayoutForTest()
-            return findByDescription(description)?.layoutInfo?.isPlaced == true
-        }
+        fun isPlaced(description: String) = root.run { measureAndLayoutForTest(); findByDescription(description)?.layoutInfo?.isPlaced == true }
 
         fun clickText(text: String) = click(requireNotNull(findByText(text)) { "No text '$text'" })
         fun clickDescription(text: String) = click(requireNotNull(findByDescription(text)) { "No description '$text'" })

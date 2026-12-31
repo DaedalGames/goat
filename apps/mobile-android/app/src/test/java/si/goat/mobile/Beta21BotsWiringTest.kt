@@ -434,8 +434,6 @@ class Beta21BotsWiringTest {
         awaitAttachment()
     }
 
-    // ---- a message typed in the dock ----
-
     private fun handOver(text: String) {
         dock[WorkspaceTab.BOTS] = text
         dock.hand(WorkspaceTab.BOTS, sends = true)
@@ -468,10 +466,7 @@ class Beta21BotsWiringTest {
     @Test
     fun findTakesTheComposersPlaceUntilAQuoteGoesOnThere() {
         openChat()
-        fun composerIsThere(): Boolean {
-            idle()
-            return nodes().any { "Send message" in it.labels() && it.layoutInfo.isPlaced }
-        }
+        fun composerIsThere() = run { idle(); nodes().any { "Send message" in it.labels() && it.layoutInfo.isPlaced } }
         typeInComposer("half a thought")
         assertTrue(composerIsThere())
         tap("Find in chat")

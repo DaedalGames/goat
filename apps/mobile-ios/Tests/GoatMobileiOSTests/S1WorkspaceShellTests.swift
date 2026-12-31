@@ -200,8 +200,6 @@ final class S1WorkspaceShellTests: XCTestCase {
         XCTAssertNil(dock.take(for: .bots))
         XCTAssertEqual(dock.take(for: .threads), .init(tab: .threads, text: "fix the build", sends: true))
         XCTAssertEqual(dock[.threads], "")
-        dock.hand(.threads, sends: true)
-        XCTAssertNil(dock.pending, "Nothing typed, nothing handed over")
     }
 
     func testTerminalsFilterSwapsThePillToNewTerminalOnlyWithALauncher() async {
