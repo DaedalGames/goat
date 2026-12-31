@@ -40,7 +40,7 @@ Made by the lane.
 
 - New `domains/usage_queue/usage_series.rs` with the exports `usage_range_days` and `usage_project_series_json` in `domains_parity_ffi/usage_queue.rs`,
   beside the ledger export. In `usage_omitted_ffi.rs` each new export needs a line in the binding gate of `build.gradle.kts`, a part of the file that
-  open pull request #8036 owns.
+  belonged to pull request #8036, open at that time.
   One call merges the computers and gives totals, rows, columns, bands and the calendar, so both apps draw the same numbers.
 - The core has no time zone database, so the app passes the date of today. The host writes hours without a zone (`2026-12-31T10`), so there is no
   instant to compare. Rust no longer adds `:00:00.000Z` to them. The instants of the 1D window go, because no request ever sent them.
