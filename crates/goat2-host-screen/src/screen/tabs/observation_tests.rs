@@ -164,9 +164,8 @@ fn a_child_that_only_repeats_its_parents_name_gets_no_row_and_keeps_the_numbers(
     let numbers: Vec<u64> = shown.map(|e| e["index"].as_u64().unwrap()).collect();
     assert_eq!(numbers, [1, 4, 5, 6, 7, 8, 9, 10, 11]);
     let rows: Vec<&str> = text_of(&built).lines().collect();
-    assert_eq!(rows.len(), built.rows.len());
-    assert_eq!(rows[0], "[1] button \"Save  all\"");
-    assert_eq!(rows[1], "[4] text Save all files");
+    let first = ["[1] button \"Save  all\"", "[4] text Save all files"];
+    assert!(rows.len() == built.rows.len() && rows[..2] == first);
 
     // A new element is numbered after every element of the base, left out or not.
     let mut next = elements;
@@ -185,8 +184,7 @@ fn a_scrolled_page_says_where_it_is_in_one_line() {
     };
     let first = at(json!({"x": 0, "y": 1200.4, "maxY": 5400}), None);
     assert_eq!(text_of(&first), "scroll: y=1200/5400\n[1] button \"Save\"");
-    let still = json!({"x": 0, "y": 1200, "maxY": 5400});
-    let still = at(still, Some(&first.snapshot));
+    let still = at(json!({"y": 1200, "maxY": 5400}), Some(&first.snapshot));
     assert_starts(&still, "no change since ");
     let moved = json!({"x": 40, "y": 2000, "maxX": 80, "maxY": 5400});
     let moved = at(moved, Some(&still.snapshot));

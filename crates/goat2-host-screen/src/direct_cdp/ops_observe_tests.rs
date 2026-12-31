@@ -208,12 +208,22 @@ fn assert_absent(seen: &Value, texts: &str) {
 
 #[tokio::test]
 async fn a_query_never_tells_whether_a_masked_value_holds_the_guess() {
-    let body = r#"<input type=password value="hunter2secret">
-<button>Save draft</button><button>Discard</button><div id=host></div>
+    let body = r#"<input type=password value="hunter2secret"><style>.q::details-content{-webkit-text-security:disc}</style>
+<details class=q open><summary>x</summary>zq5</details><p id=p>PIN <b style="-webkit-text-security:disc">zq5</b></p>
+<select id=o><option style="-webkit-text-security:disc">zq5</select><button>Save draft</button><button>Discard</button><div id=host></div>
 <script>host.attachShadow({mode: "closed"}).innerHTML =
 '<p>your code is hunter2secret</p><button aria-label="use hunter2secret">x</button><button aria-label="Closed save">y</button>'</script>"#;
     let Some(page) = page(body).await else { return };
-    for guess in ["hunter2", "hunter2secret", "zebra"] {
+    for (id, value, met) in [
+        ("#p", "PIN zq5", false),
+        ("#o", "zq5", false),
+        ("summary", "x", true),
+    ] {
+        let target = json!({"kind": "selector", "selector": id});
+        let check = json!({"op": "verify_state", "condition": {"target": target, "value": value}});
+        assert_eq!(page.op(check).await["met"], met, "{id}");
+    }
+    for guess in ["hunter2", "hunter2secret", "zebra", "zq5"] {
         for key in ["text", "name"] {
             let found = page.query(json!({key: guess})).await;
             assert!(found.is_empty(), "{key} {guess}: {found:?}");
@@ -315,8 +325,7 @@ async fn a_secret_is_recognised_across_the_edge_of_what_is_read() {
         assert!(edge.query(json!({"text": "zebra"})).await.is_empty());
         let seen = edge.observe_with(request).await;
         assert!(!mentions(&seen, "zebra"), "{count}");
-        assert_eq!(elements(&seen).is_empty(), count == 4350);
-        assert_eq!(seen["truncated"], true);
+        assert!(seen["truncated"] == true && elements(&seen).is_empty() == (count == 4350));
         edge.port.shutdown().await;
     }
 }
@@ -361,9 +370,8 @@ async fn a_query_reads_the_whole_page_before_the_callers_limits_cut() {
     assert!(seen["truncated"] == true && seen["wholeElements"] == 1);
     assert_eq!(seen["omitted"]["byReason"]["cap"], 1);
     let seen = find(json!({"totalChars": 4})).await;
-    assert_eq!(seen["truncated"], true);
+    assert!(seen["truncated"] == true && seen["wholeElements"] == 0);
     assert_absent(&seen, "Wanted");
-    assert_eq!(seen["wholeElements"], 0);
     page.port.shutdown().await;
 }
 
@@ -532,12 +540,12 @@ async fn options_only_use_the_text_budget_that_is_left() {
 async fn text_drawn_as_dots_is_never_read() {
     let body = r#"<style>.d,.q::details-content{-webkit-text-security:disc}</style><main><p>Pin <b class=d>zq71kx</b></p><p class=d>zq72kx <i>zq73kx</i></p>
 <button>Copy <s class=d>zq74kx</s></button><button aria-labelledby=l></button><u id=l class=d>zq75kx</u><div id=o>zq76kx</div><div id=c></div>
-<p>Code <x-s id=s>zq6xs</x-s></p><button><x-s id=n>zq7named</x-s></button><details class=q open><summary>More</summary>zq7inside</details><img class=d alt=zq7pic src=x>
+<h2>Code <x-s>zq</x-s><x-s>7</x-s><i><x-s>v</x-s>w</i></h2><h3>Code<x-s>zq7</x-s></h3><p>Code <x-s id=s>zq6xs</x-s></p><button><x-s id=n>zq7named</x-s></button><details class=q open><summary>More</summary>zq7inside</details><img class=d alt=zq7pic src=x>
 <select size=3><option class=d>zq7option</option><optgroup class=d label=g><option selected>zq7group</option></optgroup></select>
 <table><tr class=d><td>zq77kx<td>zq78kx</table><p class=d>a<span style="-webkit-text-security:none">Shown</span></p></main>
 <script>o.attachShadow({mode:"open"}).innerHTML="<p class=d style='-webkit-text-security:square'><slot></slot></p>";
 const g = document.body.appendChild(document.createElement("iframe")).contentDocument, k = g.body.appendChild(g.createElement("x-s"));
-k.textContent = "zq7inner"; for (const h of [s, n, k]) h.attachShadow({mode:"closed"}).innerHTML="<b class=e><slot></slot></b><style>.e{-webkit-text-security:disc}</style>";
+k.textContent = "zq7inner"; for (const h of [...document.querySelectorAll("x-s"), k]) h.attachShadow({mode:"closed"}).innerHTML="<b class=e><slot></slot></b><style>.e{-webkit-text-security:disc}</style>";
 c.attachShadow({mode:"closed"}).innerHTML="<p style='-webkit-text-security:circle'>zq79kx<button>zq70kx</button></p>";
 if (top !== self) { s.textContent = 'zq6framed'; n.textContent = 'zq7framed' } else { const f = document.createElement("iframe"); f.src = "http://localhost:" + location.port; f.height = 500; document.body.append(f) }</script>"#;
     let Some(page) = page(body).await else { return };

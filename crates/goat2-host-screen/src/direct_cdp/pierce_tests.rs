@@ -1,20 +1,6 @@
 use super::*;
 
 #[test]
-fn closed_hosts_are_found_through_frames_and_open_roots() {
-    let root = json!({"nodeType": 9, "children": [
-        {"nodeType": 1, "backendNodeId": 1, "shadowRoots": [{"shadowRootType": "open", "children": [
-            {"nodeType": 1, "backendNodeId": 2, "shadowRoots": [{"shadowRootType": "closed"}]},
-        ]}]},
-        {"nodeType": 1, "backendNodeId": 3, "shadowRoots": [{"shadowRootType": "user-agent"}]},
-        {"nodeType": 1, "backendNodeId": 4, "contentDocument": {"nodeType": 9, "children": [
-            {"nodeType": 1, "backendNodeId": 5, "shadowRoots": [{"shadowRootType": "closed"}]},
-        ]}},
-    ]});
-    assert_eq!(closed_root_nodes(&root, false), Some(vec![2, 5]));
-}
-
-#[test]
 fn strings_include_attributes_text_and_pseudo_ids() {
     let root = json!({"nodeType": 9, "children": [
         {"nodeType": 1, "attributes": ["title", "hint words"], "pseudoElements": [{"nodeId": 77, "pseudoType": "before"}],
@@ -52,6 +38,16 @@ fn closed_root_nodes_cover_hosts_and_everything_inside() {
         ]}]},
     ]});
     assert_eq!(closed_root_nodes(&root, false), Some(vec![1, 2, 3]));
+    let root = json!({"nodeType": 9, "children": [
+        {"nodeType": 1, "backendNodeId": 1, "shadowRoots": [{"shadowRootType": "open", "children": [
+            {"nodeType": 1, "backendNodeId": 2, "shadowRoots": [{"shadowRootType": "closed"}]},
+        ]}]},
+        {"nodeType": 1, "backendNodeId": 3, "shadowRoots": [{"shadowRootType": "user-agent"}]},
+        {"nodeType": 1, "backendNodeId": 4, "contentDocument": {"nodeType": 9, "children": [
+            {"nodeType": 1, "backendNodeId": 5, "shadowRoots": [{"shadowRootType": "closed"}]},
+        ]}},
+    ]});
+    assert_eq!(closed_root_nodes(&root, false), Some(vec![2, 5]));
     let many: Vec<Value> = (0..2_100)
         .map(|i| json!({"nodeType": 1, "backendNodeId": 10 + i}))
         .collect();
@@ -143,11 +139,9 @@ fn closed_shadow_origin_sensitivity_and_snapshot_masking() {
     for secret in ["LiveS3cr3t!", "CssMask999", "HiddenPw777", "KoreanCard12"] {
         assert!(res.secrets.contains(&secret.to_owned()), "{secret}");
     }
-    // Hidden password (45) and display:none button (46) are NOT emitted.
     let hidden = [45, 46].map(|id| json!(CLOSED_SHADOW_ID_OFFSET + id));
     let mut ids = res.elements.iter().map(|e| &e["backendNodeId"]);
     assert!(!ids.any(|id| hidden.contains(id)));
-    // Same-process iframe document[1] (93) is NEVER pierced!
     assert!(!res.elements.iter().any(|e| e["name"] == "IframeSecretBtn"));
     let admitted = |id| res.admitted_backend_ids.contains(&id);
     assert!(admitted(41) && !admitted(93));
