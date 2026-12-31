@@ -325,11 +325,8 @@ async fn app_halt_blocks_effecting_tab_and_tab_unknown_error_halts_app_and_phone
         error => error["code"].as_str().unwrap_or("ran"),
     };
     let expected = "unknown_outcome ran stopped stopped ran stopped ran stopped";
-    assert_eq!(
-        (1..=8).map(ended).collect::<Vec<_>>().join(" "),
-        expected,
-        "{vals_b}"
-    );
+    let got = (1..=8).map(ended).collect::<Vec<_>>().join(" ");
+    assert_eq!(got, expected, "{vals_b}");
     assert_eq!(
         app_b
             .calls()
