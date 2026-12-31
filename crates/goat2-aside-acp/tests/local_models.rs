@@ -141,22 +141,15 @@ impl Client {
     }
 
     async fn set(&mut self, session: &str, option: &str, value: &str) -> Value {
-        let answer = self
-            .call(
-                "session/set_config_option",
-                json!({"sessionId": session, "configId": option, "value": value}),
-            )
-            .await;
+        let change = json!({"sessionId": session, "configId": option, "value": value});
+        let answer = self.call("session/set_config_option", change).await;
         assert!(answer.get("error").is_none(), "{answer}");
         answer["result"].clone()
     }
 
     async fn prompt(&mut self, session: &str, text: &str) -> Value {
-        self.call(
-            "session/prompt",
-            json!({"sessionId": session, "prompt": [{"type": "text", "text": text}]}),
-        )
-        .await
+        let prompt = json!({"sessionId": session, "prompt": [{"type": "text", "text": text}]});
+        self.call("session/prompt", prompt).await
     }
 
     async fn stop(self) {

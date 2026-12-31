@@ -73,7 +73,7 @@ pub async fn serve_remote(
 
 pub struct TestClient {
     writer: tokio::io::DuplexStream,
-    reader: tokio::io::Lines<BufReader<tokio::io::DuplexStream>>,
+    pub reader: tokio::io::Lines<BufReader<tokio::io::DuplexStream>>,
     server_task: tokio::task::JoinHandle<std::io::Result<()>>,
     next_id: u64,
 }
@@ -106,13 +106,8 @@ impl TestClient {
     pub async fn send_request(&mut self, method: &str, params: Value) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
-        self.send_raw(json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "method": method,
-            "params": params
-        }))
-        .await;
+        let request = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
+        self.send_raw(request).await;
         id
     }
 
@@ -147,12 +142,8 @@ impl TestClient {
             if let Some(m) = msg.get("method").and_then(Value::as_str) {
                 if let Some(req_id) = msg.get("id").cloned() {
                     let result = on_request(m, msg.get("params").unwrap_or(&Value::Null));
-                    self.send_raw(json!({
-                        "jsonrpc": "2.0",
-                        "id": req_id,
-                        "result": result
-                    }))
-                    .await;
+                    let answer = json!({ "jsonrpc": "2.0", "id": req_id, "result": result });
+                    self.send_raw(answer).await;
                 } else {
                     notifications.push(msg);
                 }
