@@ -127,8 +127,8 @@ enum Asks {
     Card,
     /// What only the owner's threads may do, in any mode. The thread of an outside client stays outside. An input that
     /// does not say who it is from is refused, and so are a report from another machine and words that nobody remembers as
-    /// the owner's. A run with a wake in it, or with no input like a goal that goes on, passes only when everything its
-    /// thread heard before does: the log does not say which run arranged it.
+    /// the owner's. A run with a wake in it, or one that began with no input like a goal that goes on, passes only when
+    /// everything its thread heard before does: the log does not say which run arranged it.
     Owner,
 }
 
@@ -227,6 +227,7 @@ fn whole_lineage<H: CuaProvenanceHost>(
     thread: &ThreadId,
     path: &mut Vec<ThreadId>,
     passed: &mut HashSet<ThreadId>,
+    asks: Asks,
     allowed: &dyn Fn(&ThreadId, &ThreadCard) -> bool,
 ) -> bool {
     if passed.contains(thread) {
@@ -242,9 +243,11 @@ fn whole_lineage<H: CuaProvenanceHost>(
         return false;
     }
     path.push(thread.clone());
-    let above = local_links(host, &card)
-        .iter()
-        .all(|link| whole_lineage(host, link, path, passed, allowed));
+    let mut links = local_links(host, &card);
+    if asks == Asks::Owner {
+        links.extend(card.forked_from.map(|fork| fork.thread_id));
+    }
+    let above = (links.iter()).all(|link| whole_lineage(host, link, path, passed, asks, allowed));
     path.pop();
     if above {
         passed.insert(thread.clone());
@@ -260,6 +263,7 @@ pub fn is_full_access_app_thread<H: CuaProvenanceHost>(host: &H, thread: &Thread
         thread,
         &mut Vec::new(),
         &mut HashSet::new(),
+        Asks::Card,
         &|id, card| {
             card.engine.runtime_mode == RuntimeMode::FullAccess
                 && !host.card_in_plan_mode(card)
@@ -267,6 +271,13 @@ pub fn is_full_access_app_thread<H: CuaProvenanceHost>(host: &H, thread: &Thread
                 && has_known_origin(host, id, card)
         },
     )
+}
+
+/// Neither a client from outside GOAT nor another machine started the thread. What that machine vouches for is the use of
+/// this screen. For apps the lineage has to be as good as that of an agent who asks itself (`apps::caller_of`).
+fn is_started_here(card: &ThreadCard) -> bool {
+    let launch = card.launched_by.as_ref();
+    card.origin_client.is_none() && launch.is_none_or(|by| by.environment_id.is_none())
 }
 
 /// No outsider's thread is in the lineage of `thread`, whatever its mode: a lower thread's message or
@@ -277,10 +288,11 @@ fn is_inside_thread<H: CuaProvenanceHost>(host: &H, thread: &ThreadId, asks: Ask
         thread,
         &mut Vec::new(),
         &mut HashSet::new(),
+        asks,
         &|id, card| {
             !is_outside_card(host, id, card)
                 && has_known_origin(host, id, card)
-                && (asks == Asks::Card || card.origin_client.is_none())
+                && (asks == Asks::Card || is_started_here(card))
         },
     )
 }
@@ -405,7 +417,8 @@ fn run_senders<'a>(
             }
         }
     }
-    if !started.ok_or(false)? && asks == Asks::Card {
+    let began_empty = !started.ok_or(false)?;
+    if began_empty && asks == Asks::Card {
         return Err(false);
     }
     let by_id: HashMap<&str, &goat2_contracts::InputAccepted> = accepted
@@ -416,10 +429,13 @@ fn run_senders<'a>(
         let input = by_id.get(id.as_str());
         input.is_some_and(|input| is_own_wake(input))
     };
-    let goes_on = asks == Asks::Owner && (in_run.is_empty() || in_run.iter().any(is_wake));
+    // What the owner says into a goal that goes on does not tell who set it.
+    let begins_later = began_empty || in_run.is_empty() || in_run.iter().any(is_wake);
+    let goes_on = asks == Asks::Owner && begins_later;
     if goes_on {
         // A view may have dropped runs, and the first run of a thread has nothing to go on with.
-        if !whole || (before.is_empty() && in_run.iter().all(is_wake)) {
+        let only_goes_on = began_empty || in_run.iter().all(is_wake);
+        if !whole || (before.is_empty() && only_goes_on) {
             return Err(!whole);
         }
         in_run.extend(before);
@@ -802,4 +818,35 @@ async fn no_outsider_behind<H: CuaProvenanceHost>(
     }
     host.clean_runs().add(asks, finished);
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    /// A goal goes on without a message. When the owner asks in the middle of it how it goes, it is still the goal of
+    /// whoever set it.
+    #[test]
+    fn a_question_in_a_run_does_not_hide_who_set_its_goal() {
+        for (from, by, unsent) in [("user", "user", vec![]), ("system", "agent", vec!["set"])] {
+            let events = json!([
+                {
+                    "type": "input.accepted", "inputId": "set", "clientRequestId": "set",
+                    "from": {"kind": from}, "createdBy": by, "mode": "followup", "text": "/goal"
+                },
+                {"type": "run.started", "runId": "first", "inputIds": ["set"], "generation": 1},
+                {"type": "run.started", "runId": "goal", "inputIds": [], "generation": 1},
+                {
+                    "type": "input.accepted", "inputId": "ask", "clientRequestId": "ask",
+                    "from": {"kind": "user"}, "mode": "steer", "text": "how far?"
+                },
+                {"type": "input.steering", "inputId": "ask", "runId": "goal"}
+            ]);
+            let events: Vec<LogEvent> = serde_json::from_value(events).unwrap();
+            let senders = run_senders(&events, &RunId::new("goal"), Asks::Owner, true);
+            assert_eq!(senders.unwrap().unsent, unsent, "{by}");
+        }
+    }
 }

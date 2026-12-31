@@ -931,6 +931,15 @@ async fn a_bridge_wakes_the_owners_bot_which_answers_through_it() {
         r.finish(thread).await;
         r.says(thread, "go on").await;
     }
+    // So does a fork that the owner makes of one.
+    let fork = json!({
+        "type": "fork_thread", "reqId": "fork", "clientRequestId": "fork", "threadId": theirs
+    });
+    let forked = host.command(serde_json::from_value(fork).unwrap()).await;
+    let fork = forked.unwrap().thread_id.unwrap();
+    r.says(&fork, "go on").await;
+    let at_fork = r.agent_of(&fork).await;
+    others.push(("fork", at_fork.clone()));
     // A message of theirs closes the owner's own thread for the run that it reaches, and no longer.
     let (mine, _) = start_thread_with_options(host, codex, "mine", &cwd, full(), None, None).await;
     let agent = r.agent_of(&mine).await;
@@ -942,7 +951,7 @@ async fn a_bridge_wakes_the_owners_bot_which_answers_through_it() {
         let side_chat = ThreadId::new(made["threadId"].as_str().unwrap());
         list(&r.agent_of(&side_chat).await).await
     };
-    for (n, sender) in [&outside, &at_theirs].into_iter().enumerate() {
+    for (n, sender) in [&outside, &at_theirs, &at_fork].into_iter().enumerate() {
         assert!(list(&agent).await.is_ok());
         let ask =
             json!({"threadId": mine, "text": "list the apps", "clientRequestId": n.to_string()});

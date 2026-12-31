@@ -64,7 +64,8 @@ The plan was audited three times by a reviewer who did not write it (3 P1, then 
   app only with `externalAcp` and manage none:
   - A thread whose lineage the owner does not own, also when it is a bot's, and a thread that a client from outside GOAT
     or another machine started. The mark of such a client is on the thread before its first run, whether the store of the
-    external jobs opens or not, and it goes along when a launch has no link or a link is cut.
+    external jobs opens or not, and it goes along when a launch has no link or a link is cut. A message from such a thread,
+    or from a fork of one, counts as from outside too.
   - A run that somebody outside has a part in: a message of an outside client or a guest of a channel, directly or
     through any number of other threads. The host already had this walk for the per-app card of computer use
     (`app_admission.rs`), and apps now use the same one in every mode. When the owner speaks in that thread again, the run
@@ -78,9 +79,10 @@ The plan was audited three times by a reviewer who did not write it (3 P1, then 
     edit from the owner's window, and an edit or a side chat from a run that is the owner's by these rules. An answer of an
     agent never counts, because an agent may pass on what somebody outside told it. After a restart nothing is remembered,
     and the answer is no.
-  - A run with a follow-up in which the host goes on with the thread's own work (`OWN_WAKES`), or with no input like a goal
-    that goes on, unless everything the thread heard before is the owner's. The log does not say which run arranged it, and
-    an outsider's run could leave a program behind that speaks up after the owner did.
+  - A run with a follow-up in which the host goes on with the thread's own work (`OWN_WAKES`), or one that began with no
+    input like a goal that goes on, unless everything the thread heard before is the owner's. The log does not say which
+    run arranged it, and an outsider's run could leave a program behind that speaks up after the owner did. A message of
+    the owner into such a run does not change that.
 
   All of this decides about apps only. `queue.edit` works for every agent that could use it before, also from another
   machine, and the log of a side chat is what it was. The run that such a message starts is refused apps when the words are
@@ -163,17 +165,21 @@ on Linux.
 | Command | Result |
 |---|---|
 | `cargo test --locked -p goat2-host --test goat_apps` | 7 passed |
-| `cargo test --locked --lib`, the tests of this change in each crate | NOT RUN yet at this commit |
-| `node scripts/check-ratchets.ts` | no ceiling exceeded |
+| `cargo test --locked -p goat2-host-cua --lib` | 834 passed, 6 ignored |
+| `cargo test --locked -p goat2-host-mcp-dispatch --lib`, the tests of this change | still running at this commit |
+| `node scripts/check-ratchets.ts` | fails on one point: `goat2-host/tests/goat_apps.rs` has grown past 1,000 lines. The next commit splits it |
 | `cargo metadata ... \| python3 scripts/check-layers.py`, `python3 scripts/check-frontend-layers.py` | 0 violations |
 | `node scripts/mcp-catalog-codegen.ts --check` | in sync |
 | `node scripts/check-secret-access.ts` | 60 rows match |
-| `node scripts/check-discipline.ts <common base with goat2> HEAD` | no finding of `test-bloat-ratio` |
+| `node scripts/check-discipline.ts`, trial merge with integration `9548df53f29` and `goat2` `0bcbb62fd15` | 99 of 100 test lines in `crates/`, no other finding there |
 | `cargo fmt --check` | clean |
 | `.dSYM` folders in `target/debug/deps` | 0 |
 
 Red first: `an_answer_of_an_agent_closes_the_run_that_hears_it` failed before the host remembered who answered. After an
-agent's answer the run still got `goat_apps.list`.
+agent's answer the run still got `goat_apps.list`. The same holds for the last two fixes.
+`a_question_in_a_run_does_not_hide_who_set_its_goal` failed because the owner's question hid who had set the goal, and
+`a_bridge_wakes_the_owners_bot_which_answers_through_it` failed because the agent in a fork of an outside thread got the
+list.
 
 Reviews by somebody who did not write the code, reading only:
 
@@ -181,11 +187,14 @@ Reviews by somebody who did not write the code, reading only:
 - Security, six rounds from `082af068dd4` to `6bdfbc47210`: PASS in the last one. A second reviewer then found the answer in
   the middle of a run.
 - Security of that fix at `73d2e661b1e`: PASS. Its one P2, a question that the engine takes back, is fixed in the commit
-  after it. Nobody but the author has read that fix.
+  after it.
+- Security at `684ec8f4c3f`, by two reviewers: one PASS. The other found the goal and the message from a thread that
+  another machine or a fork of an outside thread runs. Both are fixed in the commit that adds this line. Nobody but the
+  author has read that fix.
 
 NOT RUN:
 
-- clippy and the full suites of the touched crates on the final commit.
+- clippy, and the full suites of the touched crates other than `goat2-host-cua`, on the final commit.
 - Linux and Windows.
 - A real window, a real engine and a real server elsewhere. The tests use a fake engine and a server on this computer.
 - An older GOAT on the other machine, by a test.
@@ -231,15 +240,24 @@ These are P1. The gate keeps them out of reach.
 
 Follow-ups of low priority, from the reviews:
 
-- The comments of `OriginClient` and `ThreadCard.origin_client` in the contracts still say "display only". They are in ten
-  generated schemas, so they wait for the next change of that contract.
 - Some runs of the owner cannot use apps until the log says more. A message the owner writes always opens one that can.
   - A run that hears an answer or an edit from before the last restart, or an answer that the owner's own agent gave. An
     optional field in `request.resolved` and `input.changed` that says who it was would settle all of them.
   - A run that a scheduled task starts. The task would have to keep who made or changed it.
   - A run that starts from the report of a thread on another machine.
+  - A run that hears from a thread which another machine started.
   - A run with a follow-up of the host, once an outsider, a schedule or a notice has reached the thread, or a child that
     reported there is deleted. After a restart also with more than 32 messages of other agents in the thread.
+- `background-wait:` counts as the thread's own work (`OWN_WAKES`). It can bring the reply of another thread, and with it the
+  words of somebody outside, into a run that then has apps. Taking it out would also refuse the normal case, in which the
+  owner's agent waits for its own child and then changes an app. The check has to ask who stands behind the awaited thread.
+- An edit of a queued message counts as the owner's unless its caller says otherwise (`as_outside_edit`). A new way to edit
+  has to say so.
+- Approvals take places among the 4,096 things that the host remembers as the owner's, although nobody asks for them.
+- Three gaps that only a run already under way can use: the engine knows an agent's answer shortly before the log does, a side
+  chat carries the text of its parent, and the mark of a launch from outside is written in a second step.
+- The comments of `OriginClient` and `ThreadCard.origin_client` in the contracts still say "display only". They are in ten
+  generated schemas, so they wait for the next change of that contract.
 - A program that crashes between its handshake and a call is not tried again. The caller is told so.
 - A program whose call ran out of time goes on until its idle time ends it. Stopping it also has to take it off the list
   of running programs, or every later call would fail.
