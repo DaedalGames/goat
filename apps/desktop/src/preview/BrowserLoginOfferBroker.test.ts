@@ -1,14 +1,22 @@
 import assert from "node:assert/strict";
-import { it } from "node:test";
+import { it, mock } from "node:test";
 import { calls, flush, makeListenedWebContents, makeTestPort } from "../test-fixtures/previewTestkit.ts";
 import { BrowserLoginOfferBroker, type VaultLoginWriter } from "./BrowserLoginOfferBroker.ts";
 import { installBrowserLoginOffers } from "./loginOfferIpc.ts";
 import type { DesktopPreviewLoginOfferEvent } from "./previewContracts.ts";
 
-const setup = (vault: Partial<VaultLoginWriter> = {}) => {
+// Every copy the broker makes. The received bytes are zeroed at once.
+const copies: Buffer[] = [];
+const alloc = Buffer.alloc;
+mock.method(Buffer, "alloc", (size: number) => { copies.push(alloc(size)); return copies.at(-1)!; });
+const wiped = (...more: Uint8Array[]) => [...copies, ...more].every((bytes) => bytes.every((byte) => byte === 0));
+const bytes = (text: string) => Uint8Array.from(Buffer.from(text));
+
+const setup = (vault: Partial<VaultLoginWriter> = {}, persistent = true) => {
+  copies.length = 0;
   const { port, clock, logs } = makeTestPort();
   const { listeners, ipcListeners, webContents } = makeListenedWebContents(9);
-  const guest = Object.assign(webContents, { session: { isPersistent: () => true } });
+  const guest = Object.assign(webContents, { session: { isPersistent: () => persistent } });
   const events: DesktopPreviewLoginOfferEvent[] = [];
   const asked: string[] = [];
   const agents = new Set<number>();
@@ -25,9 +33,10 @@ const setup = (vault: Partial<VaultLoginWriter> = {}) => {
   const fromGuest = (channel: string, message: object, senderFrame: unknown = guest.mainFrame) =>
     (ipcListeners.get(channel) as (event: object, raw: object) => void)({ senderFrame }, message);
   const submit = (over: object = {}, frame?: unknown) => {
-    const password = Buffer.from("hunter2!");
-    fromGuest("preview:login-capture", { token: last("arm").token, origin: "https://example.com", username: Buffer.from("ann"), password, ...over }, frame);
-    return password;
+    const password = bytes("hunter2!");
+    fromGuest("preview:login-capture", { token: last("arm").token, origin: "https://example.com", username: bytes("ann"), password, ...over }, frame);
+    assert.ok(password.every((byte) => byte === 0));
+    return copies.length;
   };
   const page = async (state: object, wait = 1_000) => {
     clock.advance(wait);
@@ -37,24 +46,25 @@ const setup = (vault: Partial<VaultLoginWriter> = {}) => {
   const fire = (event: string, ...args: unknown[]) => (listeners.get(event) as (...all: unknown[]) => void)({}, ...args);
   return { broker, guest, last, events, asked, agents, logs, clock, submit, page, fire };
 };
-const wiped = (password: Buffer) => password.every((byte) => byte === 0);
 
 it("offers a login that worked without its password, saves it once and wipes it", async () => {
   const h = setup();
-  const password = h.submit();
+  h.submit();
   await h.page({ passwordVisible: true });
   assert.deepEqual(h.events, []);
   await h.page({}, 2_000);
   const [offer] = h.broker.list();
   assert.deepEqual({ ...offer, offerId: "" }, { offerId: "", webContentsId: 9, origin: "https://example.com", username: "ann", update: false, state: "offered" });
   const saves = await Promise.all([h.broker.respond(offer!.offerId, { action: "save" }), h.broker.respond(offer!.offerId, { action: "save" })]);
-  assert.deepEqual([saves, h.asked, h.broker.list(), wiped(password)], [["created", "busy"], ["ann:hunter2!"], [], true]);
+  assert.deepEqual([saves, h.asked, h.broker.list(), wiped()], [["created", "busy"], ["ann:hunter2!"], [], true]);
   assert.equal(JSON.stringify([h.events, h.logs]).includes("hunter2"), false);
 });
 
 it("wipes every login that failed, was agent work, expired or came from the wrong place", async () => {
   const ends: Record<string, (h: ReturnType<typeof setup>) => unknown> = {
     "wrong password": (h) => h.page({ passwordVisible: true, error: true }),
+    "error without a form": async (h) => { await h.page({ error: true }); assert.equal(h.events.length, 0); h.broker.dispose(); },
+    "network error": (h) => h.fire("did-fail-load", -105, "", "", true),
     "HTTP error": (h) => h.fire("did-navigate", "https://example.com/", 401),
     "agent input": (h) => h.broker.noteAgent(9),
     "form still there": (h) => h.clock.advance(60_000),
@@ -65,30 +75,37 @@ it("wipes every login that failed, was agent work, expired or came from the wron
   };
   for (const [name, end] of Object.entries(ends)) {
     const h = setup();
-    const password = h.submit();
-    assert.equal(wiped(password), false, name);
+    assert.equal(h.submit(), 1);
+    assert.equal(wiped(), false, name);
     await end(h);
-    assert.deepEqual([wiped(password), h.broker.list()], [true, []], name);
+    assert.deepEqual([wiped(), h.broker.list()], [true, []], name);
   }
   const h = setup();
-  for (const refused of [h.submit({ token: "x" }), h.submit({ origin: "https://evil.test" }), h.submit({}, {})]) assert.ok(wiped(refused));
+  assert.deepEqual([h.submit({ token: "x" }), h.submit({ origin: "https://evil.test" }), h.submit({}, {})], [0, 0, 0]);
+  h.broker.noteAgent(9);
+  const { token } = h.last("arm");
+  h.fire("did-navigate", "https://example.com/", 200);
+  assert.equal(h.submit({ token }), 0, "a page an agent touched");
+  h.fire("dom-ready");
   h.agents.add(9);
-  assert.ok(wiped(h.submit()));
+  assert.equal(h.submit(), 0);
+  assert.equal(calls(setup({}, false).guest.send).length, 0, "a private session");
 });
 
 it("asks before it replaces a password, keeps a login for a locked Vault and never repeats a known one", async () => {
   const answers = { check: "same" as "same" | "new" | "changed", save: "locked" as "locked" | "updated" };
-  const h = setup({ check: async () => answers.check, save: async () => answers.save });
+  const h = setup({ check: async () => answers.check, save: async (_login, replace) => (answers.save === "updated" && !replace ? "exists" : answers.save) });
   assert.ok((h.submit(), await h.page({}), h.events.length === 0));
   answers.check = "new";
   h.submit();
   await h.page({});
   const { offerId } = h.broker.list()[0]!;
   assert.equal(await h.broker.respond(offerId, { action: "save" }), "locked");
+  answers.save = "updated";
+  assert.equal(await h.broker.respond(offerId, { action: "save" }), "confirm-update", "another tab saved it meanwhile");
   answers.check = "changed";
   assert.equal(await h.broker.respond(offerId, { action: "save", username: "bob" }), "confirm-update");
   assert.deepEqual([h.broker.list()[0]!.update, h.broker.list()[0]!.username], [true, "bob"]);
-  answers.save = "updated";
   assert.equal(await h.broker.respond(offerId, { action: "save" }), "updated");
 });
 
@@ -106,19 +123,24 @@ it("takes one late sign-in of the page before, ignores old answers and survives 
   const { offerId } = h.broker.list()[0]!;
   assert.equal(await h.broker.respond(offerId, { action: "save" }), "failed");
   assert.deepEqual(h.logs, ["login offer offerId=" + offerId + " canonicalOrigin=https://example.com errorCode=save_failed"]);
-  assert.ok(wiped(h.submit({ token })), "a token of the page before works once");
+  const before = copies.length;
+  assert.equal(h.submit({ token }), before, "a token of the page before works once");
   open = false;
   changed();
-  assert.deepEqual([h.broker.list(), h.last("disarm").type, wiped(h.submit())], [[], "disarm", true]);
+  assert.deepEqual([h.broker.list(), h.last("disarm").type, h.submit(), wiped()], [[], "disarm", before, true]);
 });
 
 it("answers the main window only, and arms no page without a writer", () => {
   const handlers = new Map<string, (event: object, payload?: unknown) => unknown>();
+  let trusted = true;
   const main = {};
   const { webContents } = makeListenedWebContents(9);
   const manager = { mainWindowContents: () => main, subscribeStateChanges: () => () => undefined, isAgentControlledWebContents: () => false };
-  const offers = installBrowserLoginOffers({ ipcMain: { handle: (channel: string, handler: never) => handlers.set(channel, handler) }, app: { once: () => undefined }, manager, trustedInvoke: () => true, contentsOf: () => webContents, writer: null, log: () => undefined } as never);
+  const offers = installBrowserLoginOffers({ ipcMain: { handle: (channel: string, handler: never) => handlers.set(channel, handler) }, app: { once: () => undefined }, manager, trustedInvoke: () => trusted, isAppUrl: () => true, contentsOf: () => webContents, writer: null, log: () => undefined } as never);
   offers.attachGuest(9);
   assert.equal(calls(webContents.send).length, 0);
-  assert.throws(() => handlers.get("goat2:login-offer-respond")!({ sender: {} }, { offerId: "x", response: { action: "dismiss" } }), /refused/u);
+  const ask = (sender: object) => handlers.get("goat2:login-offer-respond")!({ sender }, { offerId: "x", response: { action: "dismiss" } });
+  assert.throws(() => ask({}), /refused/u);
+  trusted = false;
+  assert.throws(() => ask(main), /refused/u);
 });

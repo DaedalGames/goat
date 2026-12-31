@@ -23,12 +23,13 @@ export interface VaultLogin {
   readonly password: Buffer;
 }
 
-/** The host's Vault. A call that throws counts as failed. */
+/** The host's Vault. Every call ends by itself after a while, and one that throws counts as failed. */
 export interface VaultLoginWriter {
   available(): boolean;
   onAvailabilityChange(listener: () => void): () => void;
   check(login: VaultLogin): Promise<"new" | "changed" | "same" | "locked">;
-  save(login: VaultLogin): Promise<"created" | "updated" | "unchanged" | "locked">;
+  /** Answers exists and changes nothing when the site and user name have another password and replace is false. */
+  save(login: VaultLogin, replace: boolean): Promise<"created" | "updated" | "unchanged" | "exists" | "locked">;
 }
 
 export interface LoginOfferPorts {
@@ -51,14 +52,21 @@ const OFFER_TTL_MS = 5 * 60_000;
 const MAX_USERNAME_BYTES = 1_024;
 const MAX_PASSWORD_BYTES = 4_096;
 const MAX_DISMISSED = 200;
+/** Chromium: another navigation took over. */
+const ABORTED = -3;
 
 const CONTROL_OR_BIDI = /[\p{Cc}\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu;
 
 const cleanUsername = (name: string): string => name.replace(CONTROL_OR_BIDI, "").trim();
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
-const bytesOf = (value: unknown): Buffer =>
-  value instanceof Uint8Array ? Buffer.from(value.buffer, value.byteOffset, value.byteLength) : Buffer.alloc(0);
+const bytesOf = (value: unknown): Uint8Array => (value instanceof Uint8Array ? value : new Uint8Array());
+/** A buffer of its own: Buffer.from would share Node's pool with unrelated data. */
+const copyOf = (bytes: Uint8Array): Buffer => {
+  const copy = Buffer.alloc(bytes.length);
+  copy.set(bytes);
+  return copy;
+};
 
 interface HeldLogin {
   readonly offer: Omit<DesktopPreviewLoginOffer, "username" | "update" | "state">;
@@ -88,7 +96,7 @@ const publicOffer = (held: HeldLogin): DesktopPreviewLoginOffer | null =>
     : { ...held.offer, username: held.username, update: held.update, state: held.state };
 /** The writer reads its own copy, so a page that closes meanwhile can wipe the held one. */
 const withLogin = async <A>(held: HeldLogin, call: (login: VaultLogin) => Promise<A>): Promise<A> => {
-  const password = Buffer.from(held.password);
+  const password = copyOf(held.password);
   try {
     return await call({ origin: held.offer.origin, username: held.username, password });
   } finally {
@@ -129,10 +137,14 @@ export class BrowserLoginOfferBroker {
     contents.ipc.on(LOGIN_STATE_CHANNEL, (event, raw: unknown) => this.#onState(guest, event, raw));
     contents.on("dom-ready", () => this.#arm(guest));
     contents.on("did-navigate", (_event, _url, status) => {
+      if (guest.agentTouched) guest.tokens = [];
       guest.agentTouched = false;
       if (guest.held?.state !== "verifying") return;
       if (status >= 400) this.#drop(guest, "discarded");
       else this.#stopProbes(guest);
+    });
+    contents.on("did-fail-load", (_event, code, _description, _url, isMainFrame) => {
+      if (isMainFrame && code !== ABORTED && guest.held?.state === "verifying") this.#drop(guest, "discarded");
     });
     contents.on("did-navigate-in-page", settled);
     contents.on("did-stop-loading", settled);
@@ -223,7 +235,8 @@ export class BrowserLoginOfferBroker {
 
   #expireIn(guest: Guest, held: HeldLogin, delayMs: number): void {
     this.#ports.clearTimeout(held.expiry);
-    held.expiry = this.#ports.setTimeout(() => this.#drop(guest, "expired"), delayMs);
+    held.expiry = this.#ports.setTimeout(
+      () => (held.state === "saving" ? this.#expireIn(guest, held, delayMs) : this.#drop(guest, "expired")), delayMs);
   }
 
   #stopProbes(guest: Guest): void {
@@ -246,36 +259,31 @@ export class BrowserLoginOfferBroker {
     if (!isRecord(raw)) return;
     const username = bytesOf(raw["username"]);
     const password = bytesOf(raw["password"]);
-    let owned = false;
     try {
-      if (event.senderFrame === guest.contents.mainFrame && this.#writer?.available() === true) {
-        owned = this.#accept(guest, raw, username, password);
-      }
+      if (event.senderFrame === guest.contents.mainFrame && this.#writer?.available() === true) this.#accept(guest, raw, username, password);
     } finally {
-      username.fill(0);
-      if (!owned) password.fill(0);
+      // A view arrives with its whole backing buffer.
+      for (const { buffer } of [username, password]) new Uint8Array(buffer).fill(0);
     }
   }
 
-  /** Takes over the password and answers whether it did. */
-  #accept(guest: Guest, raw: Record<string, unknown>, username: Buffer, password: Buffer): boolean {
+  #accept(guest: Guest, raw: Record<string, unknown>, username: Uint8Array, password: Uint8Array): void {
     const issued = guest.tokens.find(({ token }) => token === raw["token"]);
-    if (!issued || issued.origin !== raw["origin"]) return false;
+    if (!issued || issued.origin !== raw["origin"]) return;
     guest.tokens = guest.tokens.filter((entry, index) => index === 0 || entry !== issued);
-    if (guest.agentTouched || this.#ports.isAgentControlled(guest.contents.id)) return false;
-    if (username.length > MAX_USERNAME_BYTES || password.length > MAX_PASSWORD_BYTES) return false;
-    const name = cleanUsername(username.toString("utf8"));
-    if (password.length === 0 || guest.held?.state === "saving" || this.#dismissed.has(issued.origin + " " + name)) return false;
+    if (guest.agentTouched || this.#ports.isAgentControlled(guest.contents.id)) return;
+    if (username.length > MAX_USERNAME_BYTES || password.length > MAX_PASSWORD_BYTES) return;
+    const name = cleanUsername(new TextDecoder().decode(username));
+    if (password.length === 0 || guest.held?.state === "saving" || this.#dismissed.has(issued.origin + " " + name)) return;
     this.#drop(guest, "discarded");
     const held: HeldLogin = {
       offer: { offerId: randomUUID(), webContentsId: guest.contents.id, origin: issued.origin },
-      password, username: name, update: false, checked: null, state: "verifying", expiry: undefined,
+      password: copyOf(password), username: name, update: false, checked: null, state: "verifying", expiry: undefined,
     };
     guest.held = held;
     guest.probeDelay = FIRST_PROBE_MS;
     this.#expireIn(guest, held, VERIFY_TTL_MS);
     this.#probeAfter(guest, FIRST_PROBE_MS);
-    return true;
   }
 
   #onState(guest: Guest, event: Electron.IpcMainEvent, raw: unknown): void {
@@ -283,7 +291,7 @@ export class BrowserLoginOfferBroker {
     if (event.senderFrame !== guest.contents.mainFrame || !isRecord(raw) || held?.state !== "verifying") return;
     if (guest.request === 0 || raw["request"] !== guest.request) return;
     if (raw["passwordVisible"] === true && raw["error"] === true) this.#drop(guest, "discarded");
-    if (raw["passwordVisible"] === false && raw["loading"] === false) void this.#offerIfNew(guest, held);
+    if (raw["passwordVisible"] === false && raw["error"] === false && raw["loading"] === false) void this.#offerIfNew(guest, held);
   }
 
   async #offerIfNew(guest: Guest, held: HeldLogin): Promise<void> {
@@ -305,24 +313,27 @@ export class BrowserLoginOfferBroker {
 
   /** Overwrites a password only when the person saw update for this very user name. */
   async #commit(guest: Guest, held: HeldLogin, vault: VaultLoginWriter): Promise<DesktopPreviewLoginOfferResult> {
-    let answer: "same" | "locked" | "created" | "updated" | "unchanged" | null = null;
+    let answer: Awaited<ReturnType<VaultLoginWriter["save"]>> | null = null;
     if (held.checked !== held.username) {
       const known = await withLogin(held, (login) => vault.check(login));
       if (guest.held !== held) return "gone";
-      if (known === "same" || known === "locked") answer = known;
-      else {
-        held.checked = held.username;
-        held.update = known === "changed";
-        if (held.update) { this.#show(guest, held, "offered"); return "confirm-update"; }
-      }
+      held.update = false;
+      if (known === "same") answer = "unchanged";
+      if (known === "locked") answer = "locked";
+      if (known === "changed") answer = "exists";
     }
-    answer ??= await withLogin(held, (login) => vault.save(login));
-    if (answer === "same") answer = "unchanged";
-    if (answer !== "locked") {
+    answer ??= await withLogin(held, (login) => vault.save(login, held.update));
+    if (answer !== "locked" && answer !== "exists") {
       if (guest.held === held) this.#drop(guest, answer);
       return answer;
     }
     if (guest.held !== held) return "gone";
+    if (answer === "exists") {
+      held.checked = held.username;
+      held.update = true;
+      this.#show(guest, held, "offered");
+      return "confirm-update";
+    }
     this.#expireIn(guest, held, OFFER_TTL_MS);
     this.#show(guest, held, "locked");
     return "locked";

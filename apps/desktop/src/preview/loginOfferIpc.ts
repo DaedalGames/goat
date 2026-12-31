@@ -21,28 +21,28 @@ export function installBrowserLoginOffers(input: {
   readonly app: { once(event: "will-quit", listener: () => void): unknown };
   readonly manager: Pick<PreviewManager, "mainWindowContents" | "subscribeStateChanges" | "isAgentControlledWebContents">;
   readonly trustedInvoke: (event: Electron.IpcMainInvokeEvent) => boolean;
+  readonly isAppUrl: (url: string) => boolean;
   readonly contentsOf: (webContentsId: number) => Electron.WebContents | undefined;
   readonly writer: VaultLoginWriter | null;
   readonly log: (line: string) => void;
 }): { readonly attachGuest: (webContentsId: number) => void } {
   const { ipcMain, manager } = input;
-  const agentActive = new Set<number>();
+  const agentGuests = new Map<string, number>();
   const broker = new BrowserLoginOfferBroker({
     writer: input.writer,
     isAgentControlled: manager.isAgentControlledWebContents,
-    isAgentActive: (webContentsId) => agentActive.has(webContentsId),
+    isAgentActive: (webContentsId) => [...agentGuests.values()].includes(webContentsId),
     emit: (event) => {
       const contents = manager.mainWindowContents();
-      if (contents && !contents.isDestroyed()) contents.send(IPC_CHANNELS.LOGIN_OFFER_EVENT, event);
+      if (contents && !contents.isDestroyed() && input.isAppUrl(contents.getURL())) contents.send(IPC_CHANNELS.LOGIN_OFFER_EVENT, event);
     },
     log: input.log,
     setTimeout: (callback, delayMs) => setTimeout(callback, delayMs).unref(),
     clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout> | undefined),
   });
-  manager.subscribeStateChanges((_tabId, { webContentsId, controller, agentActive: active }) => {
-    if (webContentsId === null) return;
-    if (controller !== "agent" && active !== true) return void agentActive.delete(webContentsId);
-    agentActive.add(webContentsId);
+  manager.subscribeStateChanges((tabId, { webContentsId, controller, agentActive }) => {
+    if (webContentsId === null || (controller !== "agent" && agentActive !== true)) return void agentGuests.delete(tabId);
+    agentGuests.set(tabId, webContentsId);
     broker.noteAgent(webContentsId);
   });
   // Thread windows are trusted app windows too, but only the main window shows the browser and its offers.

@@ -12,19 +12,7 @@ interface RecordedIpcMessage {
   readonly payload: unknown;
 }
 
-interface PreloadHarness {
-  readonly sent: RecordedIpcMessage[];
-  readonly sendSyncCalls: RecordedIpcMessage[];
-  /** The page's own world, where executeInMainWorld runs. */
-  readonly page: vm.Context;
-  readonly dispatchIpc: (channel: string, ...args: unknown[]) => void;
-  readonly dispatchWindow: (type: string, event: Record<string, unknown>) => void;
-  readonly emitPaint: (name: string) => void;
-  readonly flushTimers: () => void;
-  readonly advanceTime: (ms: number) => void;
-  readonly overlayHosts: () => ReadonlyArray<FakeDomElement>;
-}
-
+type PreloadHarness = ReturnType<typeof loadPreload>;
 type FakeEvent = Record<string, unknown>;
 class FakeDomElement {
   readonly tagName: string;
@@ -91,13 +79,13 @@ class FakeDomElement {
 }
 const makeFakeElement = (tag: string, attrs?: Record<string, string>): FakeDomElement => new FakeDomElement(tag, attrs);
 
-const loadGuestPreload = (options?: Parameters<typeof loadPreload>[1]): PreloadHarness => loadPreload("guestPreload.cts", options);
+const loadGuestPreload = (options?: Parameters<typeof loadPreload>[1]) => loadPreload("guestPreload.cts", options);
 
 function loadPreload(file: string, options?: {
   readonly hoverTarget?: FakeDomElement;
   readonly paintEntries?: ReadonlyArray<{ name: string }>;
   readonly onSendSync?: (channel: string, payload: unknown) => unknown;
-}): PreloadHarness {
+}) {
   const transpile = (name: string) =>
     ts.transpileModule(readFileSync(new URL("./" + name, import.meta.url), "utf8"), {
       compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
@@ -203,10 +191,11 @@ function loadPreload(file: string, options?: {
   return {
     sent,
     sendSyncCalls,
+    /** The page's own world, where executeInMainWorld runs. */
     page,
-    emitPaint: (name) => paintCallback?.({ getEntries: () => [{ name }] }),
-    dispatchIpc: (channel, ...args) => ipc.emit(channel, {}, ...args),
-    dispatchWindow: (type, event) => windowEvents.emit(type, event),
+    emitPaint: (name: string) => paintCallback?.({ getEntries: () => [{ name }] }),
+    dispatchIpc: (channel: string, ...args: unknown[]) => ipc.emit(channel, {}, ...args),
+    dispatchWindow: (type: string, event: FakeEvent) => windowEvents.emit(type, event),
     flushTimers: () => {
       while (timers.size > 0) {
         const entries = [...timers.entries()];
@@ -300,7 +289,10 @@ describe("guestPreload", () => {
   it("mounts isolated Shadow-DOM picker overlay, scrubs password input values, and submits annotation cleanly", () => {
     const form = makeFakeElement("form", { id: "login-form" });
     const pwd = makeFakeElement("input", { type: "password", name: "password", value: "s3cr3t-pass" });
-    form.append(pwd);
+    const korean = makeFakeElement("input", { type: "text", placeholder: "비밀번호 입력", value: "kor-pw-123" });
+    const code = makeFakeElement("input", { type: "text", "aria-label": "인증번호", value: "654321" });
+    const remember = makeFakeElement("input", { type: "checkbox", "aria-label": "비밀번호 저장", value: "remember-on" });
+    form.append(pwd, korean, code, remember);
     const harness = loadGuestPreload({ hoverTarget: form });
 
     harness.dispatchIpc(GuestProtocol.START_PICK_CHANNEL, { theme: "dark", sendEnabled: false });
@@ -358,8 +350,16 @@ describe("guestPreload", () => {
     assert.equal(payload.submission, "attach");
     assert.equal(payload.element.selector, "#login-form");
     assert.equal(payload.element.tagName, "form");
-    assert.ok(!payload.element.htmlPreview.includes("s3cr3t-pass"));
-    assert.ok(payload.element.htmlPreview.includes("[REDACTED]"));
+    const shown = ["s3cr3t-pass", "kor-pw-123", "654321", "[REDACTED]", "remember-on"].filter((text) => payload.element.htmlPreview.includes(text));
+    assert.deepEqual(shown, ["[REDACTED]", "remember-on"]);
+
+    // Without a comment the element goes out alone, scrubbed the same way.
+    harness.dispatchIpc(GuestProtocol.START_PICK_CHANNEL, { theme: "light", sendEnabled: false });
+    clickForm(harness, form, true);
+    const nextPop = harness.overlayHosts()[0]!.shadowRoot!.children.find((child) => child.className === "pop")!;
+    nextPop.children.flatMap((child) => child.children).find((child) => child.textContent === "Attach")!.dispatch("click");
+    const picked = harness.sent.find((msg) => msg.channel === GuestProtocol.ELEMENT_PICKED_CHANNEL)!.payload as { element: { htmlPreview: string } };
+    assert.equal(picked.element.htmlPreview, payload.element.htmlPreview);
   });
 
   it("cancels picking on Escape and cleans up DOM artifacts on main CANCEL_PICK_CHANNEL", () => {
@@ -410,29 +410,5 @@ describe("guestPreload", () => {
     assert.equal(vm.runInContext("prompt('code?')", page), "ok");
     assert.equal(sendSyncCalls.length, 1);
     assert.deepEqual(sent, []);
-  });
-
-  it("P0 #2 (BD-203): scrubs Korean sensitive inputs (placeholder/aria-label/title) in picker HTML while preserving checkboxes", () => {
-    const form = makeFakeElement("form", { id: "kr-form" });
-    const pw = makeFakeElement("input", { type: "text", placeholder: "비밀번호 입력", value: "kor-pw-123" });
-    const otp = makeFakeElement("input", { type: "text", "aria-label": "인증번호", value: "654321" });
-    const chk = makeFakeElement("input", { type: "checkbox", "aria-label": "비밀번호 저장", value: "remember-on" });
-    form.append(pw, otp, chk);
-    const harness = loadGuestPreload({ hoverTarget: form });
-
-    harness.dispatchIpc(GuestProtocol.START_PICK_CHANNEL, { theme: "light", sendEnabled: false });
-    clickForm(harness, form, true);
-    const host = harness.overlayHosts()[0]!;
-    const pop = host.shadowRoot!.children.find((child) => child.className === "pop")!;
-    const row = pop.children.find((child) => child.className === "pop-row")!;
-    const attachBtn = row.children.find((child) => child.textContent === "Attach")!;
-    attachBtn.dispatch("click", { isTrusted: true });
-
-    const picked = harness.sent.find((msg) => msg.channel === GuestProtocol.ELEMENT_PICKED_CHANNEL);
-    assert.ok(picked);
-    const html = (picked.payload as { element: { htmlPreview: string } }).element.htmlPreview;
-    assert.ok(!html.includes("kor-pw-123"), "Korean placeholder password must be scrubbed");
-    assert.ok(!html.includes("654321"), "Korean aria-label OTP must be scrubbed");
-    assert.ok(html.includes("remember-on"), "checkbox must not be scrubbed");
   });
 });

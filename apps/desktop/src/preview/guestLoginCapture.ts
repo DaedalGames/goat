@@ -4,25 +4,12 @@ export const LOGIN_CAPTURE_CHANNEL = "preview:login-capture";
 export const LOGIN_STATE_CHANNEL = "preview:login-state";
 export const LOGIN_CONTROL_CHANNEL = "preview:login-control";
 
-/** Attributes and label of a field, never its value. */
-export interface LoginFieldHints {
-  readonly type: string;
-  readonly autocomplete: string;
-  readonly name: string;
-  readonly id: string;
-  readonly label: string;
-  readonly inputMode: string;
-  readonly maxLength: number;
-}
-
-/** A submitted sign-in. The password is empty on a step that asks for the user name only. */
+/** A submitted sign-in. */
 export interface LoginCapture {
   readonly token: string;
   readonly origin: string;
   readonly username: Uint8Array;
   readonly password: Uint8Array;
-  readonly usernameField: LoginFieldHints | null;
-  readonly passwordField: LoginFieldHints | null;
 }
 
 export interface LoginPageState {
@@ -30,7 +17,6 @@ export interface LoginPageState {
   readonly passwordVisible: boolean;
   readonly error: boolean;
   readonly loading: boolean;
-  readonly fields: ReadonlyArray<LoginFieldHints>;
 }
 
 export type LoginControl =
