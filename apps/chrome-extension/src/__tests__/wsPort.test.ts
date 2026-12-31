@@ -5,6 +5,7 @@ import { generateX25519 } from "@goat2/pen-protocol/client/crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import { startCpace } from "../cpace.ts";
 import { Line } from "../line.ts";
+import { LOCAL_HEAD_START_MS, nearest, readRoute } from "../near.ts";
 import { MAX_HOST_FRAME_BYTES } from "../protocol.ts";
 import { STORAGE_KEY_WS, WsCarrier } from "../wsCarrier.ts";
 import { connectWsPort, LOCAL_HOST } from "../wsPort.ts";
@@ -59,13 +60,15 @@ class RecordedHost extends EventTarget {
 function dial(answers: Uint8Array[], trust: Uint8Array | string, seed: number) {
   const socket = new RecordedHost(answers);
   const clock = new FakeClock();
-  const seen = { messages: [] as unknown[], opened: [] as Uint8Array[], closed: [] as number[], disconnected: 0 };
+  const seen = { messages: [] as unknown[], opened: [] as Uint8Array[], closed: [] as (number | null)[], routes: [] as unknown[], disconnected: 0 };
   const port = connectWsPort({
     ...LOCAL_HOST,
     extensionId: EXTENSION_ID,
     browserKey: generateX25519(fixedRandom(0x40)),
     random: fixedRandom(seed),
     trust,
+    route: null,
+    onRoute: (route) => seen.routes.push(route),
     onOpen: (key) => seen.opened.push(key),
     onClosed: (code) => seen.closed.push(code),
     createSocket: () => socket as unknown as WebSocket,
@@ -156,7 +159,7 @@ it("carries whole frames in records and refuses the rest", () => {
     const [sender, receiver] = [new CipherState(key), line()];
     return () => parts.map((part) => receiver.open(sender.seal(part)));
   };
-  expect(raw(Uint8Array.of(2, 7), Uint8Array.of(1, 5))()).toEqual([null, Uint8Array.of(5)]);
+  expect(raw(Uint8Array.of(3, 7), Uint8Array.of(1, 5))()).toEqual([null, Uint8Array.of(5)]);
   const long = new Uint8Array(65_000);
   for (const parts of [[Uint8Array.of(1)], [Uint8Array.of(0)], [new Uint8Array(0)]]) {
     expect(raw(...parts)).toThrow();
@@ -232,4 +235,36 @@ it("does not bring back a pairing that was forgotten while it finished", async (
   await new Promise(setImmediate);
   expect([carrier.isPaired(), carrier.failure]).toEqual([false, null]);
   expect(Object.keys((await saved()) as object)).toEqual(["browserKey"]);
+});
+
+const ROUTE = { nodeId: "a".repeat(26), noisePub: "B".repeat(43), relays: ["wss://one.example", "wss://two.example"] };
+
+it("tries Pen only when the local port is slow or fails", async () => {
+  const clock = new FakeClock();
+  const pen = vi.fn(async () => "pen");
+  expect(await nearest(Promise.resolve("local"), pen, clock)).toBe("local");
+  clock.advance(LOCAL_HEAD_START_MS);
+  await new Promise(setImmediate);
+  expect(pen).toHaveBeenCalledTimes(0);
+  expect(await nearest(Promise.reject(new Error("nobody")), pen, clock)).toBe("pen");
+  const slow = nearest(new Promise<string>(() => {}), pen, clock);
+  clock.advance(LOCAL_HEAD_START_MS - 1);
+  await new Promise(setImmediate);
+  expect(pen).toHaveBeenCalledTimes(1);
+  clock.advance(1);
+  expect(await slow).toBe("pen");
+  await expect(nearest(Promise.reject(new Error("no")), () => Promise.reject(new Error("no")), clock)).rejects.toThrow();
+});
+
+it("takes a Pen address only in the form a host sends", () => {
+  expect(readRoute({ ...ROUTE, relays: [...ROUTE.relays, "wss://three.example"] })).toEqual(ROUTE);
+  for (const wrong of [null, { ...ROUTE, nodeId: "A" }, { ...ROUTE, noisePub: "x" }, { ...ROUTE, relays: ["ws://one.example", "wss://one.example/path", 1] }]) {
+    expect(readRoute(wrong)).toBeNull();
+  }
+  const key = new Uint8Array(32).fill(1);
+  const line = new Line({ handshakeHash: key, send: new CipherState(key), recv: new CipherState(key) });
+  line.onRoute = vi.fn();
+  const text = new TextEncoder().encode(JSON.stringify(ROUTE));
+  expect(line.open(new CipherState(key).seal(Uint8Array.of(2, ...text)))).toBeNull();
+  expect(line.onRoute).toHaveBeenCalledWith(ROUTE);
 });

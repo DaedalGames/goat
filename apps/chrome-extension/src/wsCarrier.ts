@@ -2,6 +2,7 @@
 // person types a code from GOAT; then it replaces Native Messaging until the person forgets the pairing.
 import { generateX25519, x25519PublicKey } from "@goat2/pen-protocol/client/crypto";
 import { base64UrlDecode, base64UrlEncode, type KeyValueStorage } from "./auth.ts";
+import { readRoute, type Route } from "./near.ts";
 import { isRecord } from "./protocol.ts";
 import { connectWsPort, LOCAL_HOST, type WsPortOptions } from "./wsPort.ts";
 
@@ -24,11 +25,16 @@ const PAIRING_FAILURES: typeof FAILURES = {
   4503: FAILED,
 };
 
+const AWAY = "GOAT did not answer on this computer or over Pen.";
+const LOST = "The connection to GOAT was lost. The browser tries again by itself.";
+
 interface Saved {
   /** This profile's private key. It stays over every pairing, so the host replaces its entry. */
   readonly browserKey: string;
   /** Set once a host accepted the pairing. */
   readonly hostKey?: string;
+  /** Where that host is on Pen. Kept when the host cannot be reached there for a while. */
+  readonly route?: Route;
 }
 
 export interface WsCarrierDeps {
@@ -52,7 +58,9 @@ function readSaved(value: unknown): Saved | null {
   const { browserKey, hostKey } = value;
   const isKey = (key: unknown) => typeof key === "string" && /^[A-Za-z0-9_-]{43}$/.test(key);
   if (!isKey(browserKey)) return null;
-  return { browserKey: browserKey as string, ...(isKey(hostKey) ? { hostKey: hostKey as string } : {}) };
+  if (!isKey(hostKey)) return { browserKey: browserKey as string };
+  const route = readRoute(value["route"]);
+  return { browserKey: browserKey as string, hostKey: hostKey as string, ...(route === null ? {} : { route }) };
 }
 
 export class WsCarrier {
@@ -93,18 +101,26 @@ export class WsCarrier {
       browserKey: { privateKey, publicKey: x25519PublicKey(privateKey) },
       random,
       trust,
+      route: attempt === null ? (saved.route ?? null) : null,
+      onRoute: (route) => {
+        const now = this.#saved;
+        // Not once this pairing was forgotten.
+        if (now?.hostKey === undefined || JSON.stringify(now.route) === JSON.stringify(route)) return;
+        void this.#save({ ...now, route }).catch(() => {});
+      },
       onOpen: (hostKey) => {
         this.failure = null;
         // One that was stopped meanwhile stores nothing.
         if (attempt === null || this.#running !== attempt) return;
         this.#running = null;
-        void this.#save({ ...saved, hostKey: base64UrlEncode(hostKey) })
+        void this.#save({ browserKey: saved.browserKey, hostKey: base64UrlEncode(hostKey) })
           .catch(() => (this.failure = "The pairing works for now but could not be saved. Pair again if it stops."))
           .finally(attempt.end);
       },
       onClosed: (code) => {
-        if (attempt !== null && this.#running === attempt) this.#stop(PAIRING_FAILURES[code] ?? FAILURES[code] ?? FAILED);
-        else this.failure = FAILURES[code] ?? null;
+        const why = FAILURES[code ?? 0];
+        if (attempt !== null && this.#running === attempt) this.#stop(PAIRING_FAILURES[code ?? 0] ?? why ?? FAILED);
+        else this.failure = saved.route !== undefined && code === 1006 ? AWAY : (why ?? LOST);
       },
       ...(createSocket === undefined ? {} : { createSocket }),
     });
