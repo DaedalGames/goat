@@ -16,6 +16,7 @@
 //! - one older record of the same kind, or the state file from before the first item, put back while the rest of the folder
 //!   stays. The generation file repeats which records are typed items and the rule of each. So a raw record from before that
 //!   is refused, and of two rules that differ the stricter one counts, which also holds after a crash between the two files.
+//! - an older record put back before the first change that repeats the rules: until then no item is listed
 //! - an older copy opened at another path: the counter belongs to the folder, so that a copied or moved data folder goes on
 //! - for a headless backend, an older copy of the whole data folder, because the counter lies there too
 //! - changes by an older GOAT, and a removal while the key store does not answer: neither advances the generation
@@ -42,13 +43,16 @@ fn item_mark(name: &str, strictness: u8) -> ItemMark {
     std::array::from_fn(|at| if at < 16 { digest[at] } else { strictness })
 }
 
-/// Written to disk. A rule nobody could read asks.
-fn strictness(rule: Option<&VaultAgentAccessPolicy>) -> u8 {
+/// [strictness] of a rule that asks every time, also for one that nobody could read.
+const ASKS: u8 = 3;
+
+/// Written to disk.
+pub(super) fn strictness(rule: Option<&VaultAgentAccessPolicy>) -> u8 {
     match rule {
         Some(VaultAgentAccessPolicy::AutoUse) => 0,
         None => 1,
         Some(VaultAgentAccessPolicy::AlwaysAskOnce) => 2,
-        Some(VaultAgentAccessPolicy::AskEveryTime | VaultAgentAccessPolicy::Unknown(_)) => 3,
+        Some(VaultAgentAccessPolicy::AskEveryTime | VaultAgentAccessPolicy::Unknown(_)) => ASKS,
         Some(VaultAgentAccessPolicy::NeverShare) => 4,
     }
 }
@@ -58,8 +62,8 @@ fn rule_of(strictness: u8) -> Option<VaultAgentAccessPolicy> {
         0 => Some(VaultAgentAccessPolicy::AutoUse),
         1 => None,
         2 => Some(VaultAgentAccessPolicy::AlwaysAskOnce),
-        4 => Some(VaultAgentAccessPolicy::NeverShare),
-        _ => Some(VaultAgentAccessPolicy::AskEveryTime),
+        ASKS => Some(VaultAgentAccessPolicy::AskEveryTime),
+        _ => Some(VaultAgentAccessPolicy::NeverShare),
     }
 }
 
@@ -71,6 +75,13 @@ fn refused(why: &'static str) -> VaultError {
 fn marked(items: &[ItemMark], name: &str) -> Option<usize> {
     let mark = item_mark(name, 0);
     items.iter().position(|item| item[..16] == mark[..16])
+}
+
+fn raise(items: &mut Vec<ItemMark>, name: &str, rule: u8) {
+    match marked(items, name) {
+        Some(at) => items[at][16] = items[at][16].max(rule),
+        None => items.push(item_mark(name, rule)),
+    }
 }
 
 impl VaultState {
@@ -202,35 +213,30 @@ impl Unlocked<'_> {
         }
     }
 
-    /// The marks from before, which stay for good, with those of items that have none yet and of the one that changed.
+    /// The marks from before, which stay for good, and those of the items in the folder. Only a change of the owner loosens
+    /// one: a record in the folder can be an older copy, so it only ever raises its mark.
     fn marks_after(
         &self,
         mut items: Vec<ItemMark>,
-        changed: Option<&RecordRef>,
+        changed: Option<(&str, u8)>,
     ) -> Result<Vec<ItemMark>, VaultError> {
-        let entries = crate::vault::read_index_entries(self.core.dir())?;
+        if let Some((name, rule)) = changed {
+            raise(&mut items, name, rule);
+        }
+        // A list or record that cannot be read must not hold up a change of another one.
+        let entries = crate::vault::read_index_entries(self.core.dir()).unwrap_or_default();
         for name in self.core.files.records()? {
-            let before = marked(&items, &name);
-            let is_changed = changed.is_some_and(|record| record.name == name);
-            let sealed = self.sealed_bytes(&name)?;
-            if (before.is_some() && !is_changed)
-                || sealed.is_none_or(|sealed| Format::of(&sealed) != Ok(Format::Item))
-            {
+            let sealed = self.sealed_bytes(&name).ok().flatten();
+            let is_item = sealed.is_some_and(|sealed| Format::of(&sealed) == Ok(Format::Item));
+            if !is_item || changed.is_some_and(|(changed, _)| changed == name) {
                 continue;
             }
-            let listed = migration::record_for_sealed(&name, &entries);
-            let rule = changed
-                .filter(|_| is_changed)
-                .or(listed.as_ref())
-                .and_then(|record| self.open_sealed_record(Format::Item, record).ok()?)
+            let rule = migration::record_for_sealed(&name, &entries)
+                .and_then(|record| self.open_sealed_record(Format::Item, &record).ok()?)
                 .and_then(|sealed| VaultItem::from_sealed(&sealed).ok())
-                .map_or(
-                    strictness(Some(&VaultAgentAccessPolicy::AskEveryTime)),
-                    |item| strictness(item.access.as_ref()),
-                );
-            match before {
-                Some(at) => items[at][16] = rule,
-                None => items.push(item_mark(&name, rule)),
+                .map(|item| strictness(item.access.as_ref()));
+            if rule.is_some() || marked(&items, &name).is_none() {
+                raise(&mut items, &name, rule.unwrap_or(ASKS));
             }
         }
         Ok(items)
@@ -298,8 +304,9 @@ impl Unlocked<'_> {
         self.commit_change(None)
     }
 
-    /// [Self::commit_generation] after this record was written, whose rule may be another one now.
-    pub(super) fn commit_change(&self, changed: Option<&RecordRef>) -> Result<(), VaultError> {
+    /// [Self::commit_generation] after an item was written. Its rule is the one the caller sealed, never read from the
+    /// folder again: another program may have put an older record there since.
+    pub(super) fn commit_change(&self, changed: Option<(&str, u8)>) -> Result<(), VaultError> {
         if self.core.is_ephemeral() {
             return Ok(());
         }
@@ -308,23 +315,36 @@ impl Unlocked<'_> {
         let (folder, items) = self.folder_generation()?;
         let next = folder.max(seen).checked_add(1);
         let next = next.ok_or(VaultError::Storage)?;
-        let mut generation = next.to_be_bytes().to_vec();
-        generation.extend(self.marks_after(items, changed)?.as_flattened());
-        let sealed = envelope::seal(
-            &self.active,
-            self.state.active.epoch,
-            &self.state.generation_binding(),
-            &generation,
-        )
-        .map_err(|_| VaultError::Storage)?;
-        self.core.files.write(GENERATION_FILE, &sealed)?;
+        let mut items = self.marks_after(items, changed)?;
+        self.write_generation(next, &items)?;
         migration::crash_point("generation-written")?;
         let counter = self.counter_beside(&name, &self.state.active);
         self.core.keys.store_counter(counter, next)?;
         self.core.keys.saw_generation(&name, next);
         migration::crash_point("generation-counted")?;
+        // A looser rule comes last. When a step before this one fails, the record goes back and the stricter one stays.
+        if let Some((name, rule)) = changed
+            && let Some(at) = marked(&items, name)
+            && items[at][16] > rule
+        {
+            items[at][16] = rule;
+            self.write_generation(next, &items)?;
+        }
         let _ = self.delete_unnamed_keys();
         Ok(())
+    }
+
+    fn write_generation(&self, number: u64, items: &[ItemMark]) -> Result<(), VaultError> {
+        let mut generation = number.to_be_bytes().to_vec();
+        generation.extend(items.as_flattened());
+        let sealed = envelope::seal(
+            &self.active,
+            self.state.active.epoch,
+            &self.state.generation_binding(),
+            &generation,
+        );
+        let sealed = sealed.map_err(|_| VaultError::Storage)?;
+        self.core.files.write(GENERATION_FILE, &sealed)
     }
 
     /// Takes every key the durable state names off the staging list. Call before sealing anything under such a key.
