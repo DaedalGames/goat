@@ -807,7 +807,7 @@ pub async fn fence_and_authorize_write(
 }
 
 /// [fence_and_authorize_write], and whether nobody was asked because the owner of the secret lets agents use it.
-#[allow(clippy::result_large_err)]
+#[allow(clippy::result_large_err)] // reason: the SurfaceResult goes back to the MCP caller unchanged
 pub async fn fence_and_authorize(
     host: &Host,
     caller: &Caller,

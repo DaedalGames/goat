@@ -24,8 +24,6 @@ site, the kind and the owner's rule together with the value.
   change or delete the entry in between.
 - **A lock needs a passphrase.** A locked Vault gives no value until the passphrase is entered. The MCP sign-ins, which share its
   key, go on. With the system keychain nothing could unlock it before the next start, so it cannot be locked there.
-- **A locked or busy system keychain is asked less often.** After such an answer the next question waits 1 second, then twice as
-  long each time, up to 30 seconds. Until then the last answer counts.
 - **A secret typed into a message stays in memory.** The message carries a one-time ref for 15 minutes. A ref works in desktop
   and phone apps, not on web pages, because the command names no site.
 
