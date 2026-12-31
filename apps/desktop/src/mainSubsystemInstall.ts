@@ -67,7 +67,7 @@ export interface DesktopSubsystemInstallDeps {
   readonly isSubsystemsInstalled: () => boolean;
   readonly applicationUrl: string;
   readonly isDevelopment: boolean;
-  readonly activateTrayWindow: () => BrowserWindow | undefined;
+  readonly activateTrayWindow: () => void;
   readonly checkMacAccessibilityAccess: () => boolean;
   readonly livePermissionDockContents: () => Electron.WebContents[];
   readonly livePromptContents: () => Electron.WebContents[];

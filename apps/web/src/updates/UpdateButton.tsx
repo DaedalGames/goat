@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { describeDesktopUpdateStatus, isReadyDesktopUpdateStatus, sharedDesktopUpdatesStore, useDesktopUpdates, type DesktopUpdatesStore } from "../desktop/desktopUpdates.ts";
+import type { UpdateMenuResult } from "../env.d.ts";
+import { useRef, useState, useSyncExternalStore } from "react";
+import { isReadyDesktopUpdateStatus, sharedDesktopUpdatesStore, useDesktopUpdates, type DesktopUpdatesStore } from "../desktop/desktopUpdates.ts";
 import { useAppliedUpdate } from "../desktop/ConfirmUpdateWorkspace.tsx";
 import { useWebT } from "../i18n/index.ts";
 import { CircleArrowUpIcon } from "../components/solar";
@@ -17,30 +18,95 @@ function readyVersion(state: ReturnType<DesktopUpdatesStore["getSnapshot"]>, inR
   return state.stagedVersion ?? state.downloadedVersion ?? state.availableVersion;
 }
 
-export function UpdateButton({ fleet, side = "right", store = sharedDesktopUpdatesStore, nowMs = Date.now }: {
-  readonly fleet?: { label: string; count: number | null; open(): void; prefetch(): void; className?: string | undefined; menuRequest?: number | null; onMenuRequestClose?(): void };
+type Notice = Omit<UpdateMenuResult, "acknowledge"> & { claim?: (element: HTMLElement | null) => void };
+
+function useUpdateNotice(inRail: boolean, store: DesktopUpdatesStore, focus: () => void) {
+  const t = useWebT();
+  const [menu, setMenu] = useState<Notice | null>(null);
+  const attach = (button: HTMLButtonElement | null) => {
+    if (!inRail || !button) return;
+    const unsubscribe = window.goat2Desktop?.onUpdateMenu?.(({ acknowledge, ...result }) => {
+      if (!button.isConnected || button.closest("[inert]") || document.hidden || button.checkVisibility?.() === false) return;
+      // Claim only after the popup mounts. Main rejects late claims after showing the native fallback.
+      let claimed = false;
+      const pending: Notice = { ...result, claim(element) {
+        if (!element || claimed) return;
+        claimed = true;
+        void acknowledge().catch(() => false).then((accepted) => {
+          setMenu((current) => current === pending ? (accepted ? result : null) : current);
+        });
+      } };
+      setMenu(pending);
+    });
+    return unsubscribe;
+  };
+  const dismiss = () => {
+    setMenu(null);
+    requestAnimationFrame(focus);
+  };
+  const failure = (reason?: string | null): Notice => ({
+    title: t("desktop.updateInstallFailed"), message: t("desktop.updateInstallFailedMessage"),
+    detail: reason ?? t("desktop.updateTryLater"), warning: true,
+  });
+  const restart = async () => {
+    const result = await store.installUpdate();
+    if (!result?.accepted || (!result.completed && (result.state.errorContext === "install" || result.state.errorContext === "download"))) {
+      const notice = failure(result?.state.message ?? store.getStoreSnapshot().actionError);
+      setMenu((current) => current ?? notice);
+    }
+  };
+  const download = async () => {
+    if (!menu?.download) return;
+    const pending = { title: t("desktop.updateDownloading"), message: t("desktop.updates.downloadingAction"), warning: false };
+    setMenu(pending);
+    const result = await store.downloadUpdate();
+    const next = result?.completed ? null : failure(result?.state.message ?? result?.state.installationNotice ?? store.getStoreSnapshot().actionError);
+    setMenu((current) => current === pending ? next : current);
+  };
+  return { attach, menu, dismiss, restart, download, pending: !!menu?.claim };
+}
+
+function MenuContent({ notice, state, store }: {
+  notice: ReturnType<typeof useUpdateNotice>;
+  state: ReturnType<DesktopUpdatesStore["getSnapshot"]>;
+  store: DesktopUpdatesStore;
+}) {
+  const { menu, dismiss, download } = notice;
+  const t = useWebT();
+  if (!menu) return null;
+  const offer = menu.download;
+  const canDownload = offer && state?.epoch === offer.epoch && state.seq === offer.seq && state.status === "available";
+  return <>
+    <PopoverTitle ref={(node) => menu.claim?.(node)}>{menu.title}</PopoverTitle>
+    <div role={menu.warning ? "alert" : "status"} className="mt-1 text-xs leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">
+      <p>{menu.message}</p>
+      {menu.detail && <p className="mt-1 whitespace-pre-line">{menu.detail}</p>}
+    </div>
+    <div className="mt-3 flex flex-wrap justify-end gap-2">
+      <Button type="button" size="sm" variant={canDownload ? "outline" : "default"} onClick={dismiss}>
+        {t(canDownload ? "desktop.later" : "desktop.ok")}
+      </Button>
+      {canDownload && <Button type="button" size="sm" onClick={() => { if (store.getSnapshot() === state) void download(); }}>{t("desktop.download")}</Button>}
+    </div>
+  </>;
+}
+
+interface UpdateButtonProps {
+  readonly fleet?: { label: string; count: number | null; open(): void; prefetch(): void; className?: string | undefined };
   readonly side?: "right" | "bottom";
   readonly store?: DesktopUpdatesStore;
   readonly nowMs?: () => number;
-}) {
+}
+
+function useUpdateControl(fleet: UpdateButtonProps["fleet"], store: DesktopUpdatesStore, nowMs: () => number) {
   const desktop = useDesktopUpdates(store);
   const state = desktop.state;
   const t = useWebT();
   const applied = useAppliedUpdate();
   const snooze = useSyncExternalStore(updateReadySnooze.subscribe, updateReadySnooze.getSnapshot, updateReadySnooze.getSnapshot);
-  const trigger = useRef<HTMLButtonElement>(null);
-  const [prompt, setPrompt] = useState<{ version: string; since: number } | null>(null);
   const version = readyVersion(state, !!fleet);
   const muted = snooze && snooze.version === version && snooze.untilMs > nowMs();
   const ready = version && snooze !== undefined && !muted;
-  const menuOpen = fleet?.menuRequest !== undefined && fleet.menuRequest !== null;
-  const summary = describeDesktopUpdateStatus(state, undefined, desktop.restartingPending);
-  useEffect(() => {
-    if (!menuOpen || !ready || !version) return;
-    setPrompt((current) => current?.version === version ? current : { version, since: nowMs() });
-  }, [menuOpen, nowMs, ready, version]);
-  if (prompt && (!ready || prompt.version !== version)) setPrompt(null);
-  if (!ready && !fleet) return null;
   const changed = !ready && !state?.hostCore && applied.open;
   const label = ready ? t("desktop.updates.installAction") : changed ? t("desktop.updates.whatsChanged") : fleet?.label;
   const count = fleet ? (fleet.count ?? 0) - (muted ? 1 : 0) : 1;
@@ -51,18 +117,32 @@ export function UpdateButton({ fleet, side = "right", store = sharedDesktopUpdat
       void desktop.dismissPostUpdateNotice();
     } else fleet?.open();
   };
-  const prefetch = ready || changed || menuOpen ? undefined : fleet?.prefetch;
+  return { desktop, state, snooze, ready: ready ? version : null, changed, count, label, activate };
+}
+
+export function UpdateButton({ fleet, side = "right", store = sharedDesktopUpdatesStore, nowMs = Date.now }: UpdateButtonProps) {
+  const t = useWebT();
+  const { desktop, state, snooze, ready: version, changed, count, label, activate } = useUpdateControl(fleet, store, nowMs);
+  const ready = !!version;
+  const trigger = useRef<HTMLButtonElement>(null);
+  const [prompt, setPrompt] = useState<{ version: string; since: number } | null>(null);
+  const notice = useUpdateNotice(!!fleet, store, () => trigger.current?.focus({ preventScroll: true }));
+  const { menu, dismiss } = notice;
+  if (prompt && (menu || !ready || prompt.version !== version)) setPrompt(null);
+  if (!ready && !fleet && !menu) return null;
+  const usesPopover = ready || menu;
+  const prefetch = usesPopover || changed ? undefined : fleet?.prefetch;
   const button = (
     <button
       type="button"
-      ref={trigger}
+      ref={(button) => { trigger.current = button; return notice.attach(button); }}
       aria-label={label}
       aria-live="polite"
       aria-haspopup={changed ? undefined : "dialog"}
       {...railFooterButton}
       className={cn("relative flex shrink-0 cursor-pointer items-center justify-center rounded-lg data-popup-open:bg-accent", fleet?.className)}
       style={{ ...railFooterButton.style, color: "var(--goat2-muted)" }}
-      onClick={ready || menuOpen ? undefined : activate}
+      onClick={usesPopover ? undefined : activate}
       onPointerEnter={prefetch}
       onFocus={prefetch}
       data-fleet-update-trigger={fleet ? "sidebar" : "standalone"}
@@ -76,22 +156,15 @@ export function UpdateButton({ fleet, side = "right", store = sharedDesktopUpdat
       ) : null}
     </button>
   );
-  if (!ready && !menuOpen) return <HintTooltip label={label} side={side}>{button}</HintTooltip>;
-  const closeMenuRequest = () => fleet?.onMenuRequestClose?.();
-  const runMenuAction = () => {
-    closeMenuRequest();
-    if (summary.actionKind === "check") void desktop.checkForUpdate();
-    else if (summary.actionKind === "download") void desktop.downloadUpdate();
-    else if (summary.actionKind === "install") void desktop.installUpdate();
-  };
+  if (!usesPopover) return <HintTooltip label={label} side={side}>{button}</HintTooltip>;
   return (
-    <Popover modal={false} open={ready ? prompt?.version === version : menuOpen} onOpenChange={(open, details) => {
+    <Popover modal={false} open={!!menu || !!prompt} onOpenChange={(open, details) => {
       if (open) {
-        if (details.reason === "trigger-press") setPrompt({ version, since: nowMs() });
+        if (ready && details.reason === "trigger-press") setPrompt({ version, since: nowMs() });
         return;
       }
+      if (menu) { dismiss(); return; }
       setPrompt(null);
-      closeMenuRequest();
       if (details.reason === "outside-press" || (details.reason === "focus-out" && details.event.type === "focusout")) {
         // A click on a focusable surface can close via focusout before outside-press. Tab exits via the focus guard.
         requestAnimationFrame(() => {
@@ -99,29 +172,28 @@ export function UpdateButton({ fleet, side = "right", store = sharedDesktopUpdat
         });
       }
     }}>
-      <HintTooltip label={prompt ? null : label} side={side}>
+      <HintTooltip label={prompt || menu ? null : label} side={side}>
         <PopoverTrigger render={button} />
       </HintTooltip>
-      <PopoverPopup side={side} align="end" width="sm" contentGrows finalFocus={trigger} data-update-ready-popover={ready ? "" : undefined} data-update-menu-popover={menuOpen ? "" : undefined}>
-        <PopoverTitle>{label}</PopoverTitle>
-        {ready ? <>
+      <PopoverPopup side={side} align="end" width="sm" contentGrows finalFocus={trigger}
+        style={notice.pending ? { visibility: "hidden" } : undefined}
+        data-update-ready-popover={menu ? undefined : ""} data-update-menu-popover={menu ? "" : undefined}>
+        {menu ? <MenuContent notice={notice} state={state} store={store} /> : ready ? <>
+          <PopoverTitle>{label}</PopoverTitle>
           <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
             {t(state?.installPolicy === "install-on-quit" ? "desktop.readySnooze.quit" : "desktop.readySnooze.idle", { version })}
           </p>
           <div className="mt-3 flex flex-wrap justify-end gap-2">
-            <Button type="button" size="sm" variant="outline" onClick={() => { closeMenuRequest(); void updateReadySnooze.snooze(version); }}>{t("desktop.readySnooze.later")}</Button>
+            <Button type="button" size="sm" variant="outline" onClick={() => { void updateReadySnooze.snooze(version); }}>
+              {t("desktop.readySnooze.later")}
+            </Button>
             <Button type="button" size="sm" data-update-ready-restart="" disabled={desktop.restartingPending} onClick={() => {
               if (!prompt || nowMs() - prompt.since < 500 || store.getSnapshot() !== state || updateReadySnooze.getSnapshot() !== snooze) return;
-              closeMenuRequest();
-              void desktop.installUpdate();
+              setPrompt(null);
+              void notice.restart();
             }}>{t("desktop.readySnooze.restart")}</Button>
           </div>
-        </> : <>
-          <p className="mt-1 text-xs leading-relaxed text-muted-foreground">{summary.description}</p>
-          {summary.actionLabel ? <div className="mt-3 flex justify-end">
-            <Button type="button" size="sm" disabled={summary.busy} onClick={runMenuAction}>{summary.actionLabel}</Button>
-          </div> : null}
-        </>}
+        </> : null}
       </PopoverPopup>
     </Popover>
   );

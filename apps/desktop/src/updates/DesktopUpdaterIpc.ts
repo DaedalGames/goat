@@ -1,3 +1,5 @@
+import type { BrowserWindow } from "electron";
+import type { UpdateMenuNotice } from "./menuUpdateCheck.ts";
 import { UpdateDiagnostic } from "./UpdateDiagnostic.ts";
 import { createReadySnooze } from "./readySnooze.ts";
 import { desktopText } from "../i18n/desktopText.ts";
@@ -61,6 +63,7 @@ export interface InstallDesktopUpdaterIpcOptions<TEvent extends UpdaterIpcEvent 
 }
 
 export interface DesktopUpdaterIpcController {
+  presentMenuResult(win: BrowserWindow | undefined, notice: UpdateMenuNotice): Promise<boolean>;
   /** Sends the current update state snapshot to a newly loaded renderer target. */
   syncTarget(target: UpdaterBroadcastTarget): void;
   dispose(): void;
@@ -107,6 +110,7 @@ function normalizeConfirmWorkspaceResult(raw: ConfirmUpdateWorkspaceResult | boo
 }
 
 const HANDLED_UPDATE_CHANNELS = [
+  IPC_CHANNELS.UPDATE_MENU_SHOWN,
   IPC_CHANNELS.UPDATE_GET_STATE,
   IPC_CHANNELS.UPDATE_READY_SNOOZE_GET,
   IPC_CHANNELS.UPDATE_READY_SNOOZE,
@@ -121,6 +125,58 @@ const HANDLED_UPDATE_CHANNELS = [
   IPC_CHANNELS.UPDATE_DISMISS_POST_UPDATE,
   IPC_CHANNELS.UPDATE_CONFIRM_WORKSPACE,
 ] as const;
+
+function menuDelivery<TEvent extends UpdaterIpcEvent>(
+  { ipcMain, getBroadcastTargets }: InstallDesktopUpdaterIpcOptions<TEvent>,
+  assertTrusted: (event: TEvent) => void,
+) {
+  let disposed = false;
+  let nextMenuId = 0;
+  let pending: { id: number; target: Electron.WebContents; win: BrowserWindow; finish(shown: boolean): void } | undefined;
+  ipcMain.handle(IPC_CHANNELS.UPDATE_MENU_SHOWN, (event, id) => {
+    assertTrusted(event);
+    if (!pending || event.sender !== pending.target || pending.id !== id) return false;
+    const { win, target } = pending;
+    const live = !win.isDestroyed() && win.isVisible() && !target.isDestroyed() && !target.isCrashed() && !target.isLoadingMainFrame();
+    pending.finish(live);
+    return live;
+  });
+
+  return {
+    async presentMenuResult(win: BrowserWindow | undefined, notice: UpdateMenuNotice) {
+      if (disposed || pending || !win || win.isDestroyed() || !win.isVisible()) return false;
+      const target = win.webContents;
+      if (target.isDestroyed() || target.isCrashed() || target.isLoadingMainFrame() ||
+        !Array.from(getBroadcastTargets()).includes(target)) return false;
+      const id = ++nextMenuId;
+      return new Promise<boolean>((resolve) => {
+        const finish = (shown: boolean) => {
+          if (pending?.id !== id) return;
+          pending = undefined;
+          clearTimeout(timer);
+          target.off("destroyed", failed);
+          target.off("render-process-gone", failed);
+          target.off("did-navigate", failed);
+          target.off("unresponsive", failed);
+          resolve(shown);
+        };
+        const failed = () => finish(false);
+        const timer = setTimeout(failed, 2000);
+        pending = { target, win, id, finish };
+        target.once("destroyed", failed);
+        target.once("render-process-gone", failed);
+        target.once("did-navigate", failed);
+        target.once("unresponsive", failed);
+        try { target.send(IPC_CHANNELS.UPDATE_MENU, { id, notice }); }
+        catch { failed(); }
+      });
+    },
+    dispose() {
+      disposed = true;
+      pending?.finish(false);
+    },
+  };
+}
 
 export function installDesktopUpdaterIpc<TEvent extends UpdaterIpcEvent = UpdaterIpcEvent>(
   options: InstallDesktopUpdaterIpcOptions<TEvent>,
@@ -142,6 +198,7 @@ export function installDesktopUpdaterIpc<TEvent extends UpdaterIpcEvent = Update
     }
   };
 
+  const menu = menuDelivery(options, assertTrusted);
   ipcMain.handle(IPC_CHANNELS.UPDATE_GET_STATE, (event): DesktopUpdateState => {
     assertTrusted(event);
     return updates.getState();
@@ -306,6 +363,7 @@ export function installDesktopUpdaterIpc<TEvent extends UpdaterIpcEvent = Update
   });
 
   return {
+    presentMenuResult: menu.presentMenuResult,
     syncTarget(target: UpdaterBroadcastTarget): void {
       if (disposed) return;
       sendStateToTarget(target, updates.getState());
@@ -313,6 +371,7 @@ export function installDesktopUpdaterIpc<TEvent extends UpdaterIpcEvent = Update
     dispose(): void {
       if (disposed) return;
       disposed = true;
+      menu.dispose();
       readySnooze.dispose();
       unsubscribe();
       for (const channel of HANDLED_UPDATE_CHANNELS) {

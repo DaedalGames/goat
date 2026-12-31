@@ -1,28 +1,38 @@
-# Desktop update check window
+# Desktop menu update results
 
-## Scope
+## Scope and ownership
 
-F includes `goat2_update-notices` at `80dada8e6cbc3498f99136f992b816054a217bc5` through a local merge. The requested starting base was `fdf5020d277546f37dc11bd88f3a2c9fbf56e843`, and F preserves its own implementation commit. The parent branch remains unchanged.
+The clean start was `fdf5020d277546f37dc11bd88f3a2c9fbf56e843`. Local merge
+`436fc4aceac9d35b6aba67f0d82bad1fb0575f37` retained F and included the revised
+#8139 parent `80dada8e6cbc3498f99136f992b816054a217bc5` on `goat2_update-notices`.
+Compare this layer to that parent. GOAT 1 `916b5ccc1b2` at
+`apps/desktop/src/window/DesktopApplicationMenu.ts:71-160` reports the check, offers
+download or deferral, warns about restart and reports a failed installation.
 
-`apps/desktop/src/updates/menuUpdateCheck.ts` keeps its ten native dialog branches as the fail-safe. After a successful update check it can hand the state to the renderer-owned update surface. The handoff returns to the native dialog when the target window is absent, destroyed, crashed, failed to load, or does not expose a ready renderer.
+## Audit and correction
 
-`apps/desktop/src/main.ts` now returns the window activated by `activateTrayWindow`, including a newly created window. `apps/desktop/src/mainReady.ts` waits for the main renderer and the sidebar update trigger readiness marker before sending one `open-update-check` action.
+The isolated demo at `c81888dc0221b61313a9f721f32ce0e02615affc` showed a restart prompt after a
+menu check alone in both themes. The revised tests failed for missing result data and blocked
+download details on desktop, and for a missing check result in both web projects.
 
-`apps/web/src/updates/ProviderUpdatesTrigger.tsx` forwards that explicit menu action to E's shared `UpdateButton` popover without calling `checkForUpdate` a second time. Normal user interaction can still open the existing fleet surface. `DesktopAppRow` and `HostCoreNotice` remain the owners of app-update and hostCore state. `apps/web/src/desktop/OlderHostBanner.tsx` remains visible because its service-version comparison is separate from `hostCore`.
+- `apps/desktop/src/mainReady.ts` captures the existing window before activation can create one.
+  `apps/desktop/src/updates/DesktopUpdaterIpc.ts` accepts one trusted response from that window.
+  Loss, navigation, failed delivery or a two-second timeout returns the result to the system dialog.
+- `apps/desktop/src/updates/menuUpdateCheck.ts` supplies the check's localized result, including
+  the version, installation restrictions and failures. A download belongs to its updater snapshot.
+- `apps/web/src/updates/UpdateButton.tsx` uses the existing non-modal popover. Only the mounted
+  rail accepts a menu request. A pending result stays hidden until main accepts its ticket.
+  The ready prompt still requires a button press. The existing snooze, half-second guard, active
+  work confirmation and main and popout draft checks remain in the restart path.
+- The service version in `apps/desktop/src/hostSupervisor.ts:243-244` belongs to a different owner.
+  Keep `OlderHostBanner` visible. The fleet window can restart the attached stale host core.
+  Workspace and forwarded shortcuts retain their existing handlers.
 
-## Verification
+## Proof
 
-- `NOT RUN: all prior F checks on c447c12a521746e27da11070c068a1d57fa854a5 are stale after parent 80dada8e6cbc3498f99136f992b816054a217bc5 and are not evidence for this head.`
-- `git diff --check` was run after the parent merge and source adjustment.
-- New focused coverage still needs a fresh run on the merged head for the shared popover menu handoff and native fallback.
+A local matrix compared 16 statuses on native and in-app paths, including both failure continuations.
+The demo used an isolated desktop bridge. Escape and outside clicks returned focus to the rail
+after ready and available results. The PR records final-head checks, review and images.
 
-## NOT RUN
-
-- `NOT RUN: packaged app install or relaunch`, because the task forbids touching the running app.
-- `NOT RUN: goat_screen_run Light/Dark capture`, pending the coordinator turn for web verification.
-- `NOT RUN: independent read-only review`, pending the pre-PR review step.
-- `NOT RUN: PR Fast Gate`, `Repo Ratchets & Bloat Gate`, and UI screenshot evidence, pending exact-head publication.
-
-## Risks
-
-The existing cxc lint command reports pre-existing file-size, branch-count, and fixed-sleep findings in the touched modules. Exact-head ratchet results remain to be collected after the parent merge.
+NOT RUN: live installation, packaged relaunch and real host shutdown. The test feed and demo
+exercise the UI without replacing an app or interrupting running work.

@@ -172,6 +172,15 @@ export interface DesktopUpdateInstallRequest {
   readonly attemptId?: string;
 }
 
+export interface UpdateMenuResult {
+  readonly title: string;
+  readonly message: string;
+  readonly detail?: string;
+  readonly warning: boolean;
+  readonly download?: { epoch: string; seq: number };
+  acknowledge(): Promise<boolean>;
+}
+
 export interface DesktopUpdateState {
   readonly epoch?: string;
   readonly seq?: number;
@@ -502,6 +511,7 @@ export interface Goat2DesktopBridge {
     readonly buttonsRightEdge: number;
   } | null;
   onOpenFile?(listener: (filePath: string) => void): () => void;
+  onUpdateMenu?(listener: (result: UpdateMenuResult) => void): () => void;
   getUpdateState?(): Promise<DesktopUpdateState>;
   /** GOAT beside the app an agent holds in front (macOS). */
   getAutoStage?(): Promise<{ readonly supported: boolean; readonly enabled: boolean }>;

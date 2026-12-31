@@ -23,74 +23,6 @@ export function configurePreReadyDesktopIdentity(runtimeAppName: string, identit
 
 type Subsystems = typeof import("./mainSubsystems.ts");
 
-const UPDATE_CHECK_MENU_ACTION = "open-update-check";
-const UPDATE_WINDOW_READY_TIMEOUT_MS = 2_000;
-
-function liveUpdateWindow(win: BrowserWindow | undefined): win is BrowserWindow {
-  return win !== undefined && !win.isDestroyed() && !win.webContents.isDestroyed() && !win.webContents.isCrashed();
-}
-
-async function rendererReady(win: BrowserWindow): Promise<boolean> {
-  if (!liveUpdateWindow(win)) return false;
-  const contents = win.webContents;
-  if (contents.isLoadingMainFrame()) {
-    const loaded = await new Promise<boolean>((resolve) => {
-      let settled = false;
-      const finish = (ok: boolean) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        contents.removeListener("did-finish-load", onLoad);
-        contents.removeListener("did-fail-load", onFail);
-        contents.removeListener("render-process-gone", onGone);
-        win.removeListener("closed", onClosed);
-        resolve(ok);
-      };
-      const onLoad = () => finish(true);
-      const onFail = () => finish(false);
-      const onGone = () => finish(false);
-      const onClosed = () => finish(false);
-      const timer = setTimeout(() => finish(false), UPDATE_WINDOW_READY_TIMEOUT_MS);
-      contents.once("did-finish-load", onLoad);
-      contents.once("did-fail-load", onFail);
-      contents.once("render-process-gone", onGone);
-      win.once("closed", onClosed);
-    });
-    if (!loaded) return false;
-  }
-  if (!liveUpdateWindow(win)) return false;
-  const executeJavaScript = contents.executeJavaScript;
-  if (typeof executeJavaScript !== "function") return true;
-  try {
-    const responsive = await Promise.race([
-      executeJavaScript.call(contents, `new Promise((resolve) => {
-        const deadline = Date.now() + ${UPDATE_WINDOW_READY_TIMEOUT_MS};
-        const wait = () => {
-          if (window.__goat2UpdateWindowReady === true) resolve(true);
-          else if (Date.now() >= deadline) resolve(false);
-          else setTimeout(wait, 16);
-        };
-        wait();
-      })`, true),
-      new Promise<null>((resolve) => setTimeout(() => resolve(null), UPDATE_WINDOW_READY_TIMEOUT_MS)),
-    ]);
-    return responsive === true;
-  } catch {
-    return false;
-  }
-}
-
-async function showInAppUpdateWindow(win: BrowserWindow | undefined): Promise<boolean> {
-  if (!liveUpdateWindow(win) || !(await rendererReady(win))) return false;
-  try {
-    if (!liveUpdateWindow(win)) return false;
-    win.webContents.send(MENU_ACTION_CHANNEL, UPDATE_CHECK_MENU_ACTION);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 export function logDesktopStartup(input: {
   readonly log: (line: string) => void;
   readonly DISPLAY_NAME: string;
@@ -246,7 +178,7 @@ export function desktopMenuActions(input: {
   readonly restartHost: () => void;
   readonly zoomMain: (direction: MainWindowZoomDirection) => void;
   readonly runMainContentsCommand: (command: MainWindowContentsCommand) => void;
-  readonly activateTrayWindow: () => BrowserWindow | undefined;
+  readonly activateTrayWindow: () => void;
   readonly mainWindow: () => BrowserWindow | undefined;
   /** Loaded in safe mode when the main window's page has crashed and has no URL of its own. */
   readonly applicationUrl: string;
@@ -257,6 +189,7 @@ export function desktopMenuActions(input: {
   readonly keepOnTop: NonNullable<DesktopApplicationMenuActions["keepOnTop"]>;
 }) {
   const { DISPLAY_NAME, IS_DEV_CHANNEL, desktopUpdaterBackend, lazy, startHost, restartHost, zoomMain, runMainContentsCommand, activateTrayWindow, mainWindow } = input;
+  let checking = false;
   const applicationMenuActions = {
     displayName: DISPLAY_NAME,
     platform: process.platform,
@@ -265,16 +198,21 @@ export function desktopMenuActions(input: {
     ...(!IS_DEV_CHANNEL && desktopUpdaterBackend.hasUpdateFeed
       ? {
           checkForUpdates: () => {
-            const window = activateTrayWindow();
+            if (checking) return;
+            const win = mainWindow();
+            const original = win && !win.isDestroyed() && !win.webContents.isDestroyed() &&
+              !win.webContents.isCrashed() && !win.webContents.isLoadingMainFrame() ? win : undefined;
+            activateTrayWindow();
+            checking = true;
             void lazy.checkForUpdatesFromMenu({
               displayName: DISPLAY_NAME,
               updates: desktopUpdaterBackend.updates,
-              showInAppUpdateWindow: () => showInAppUpdateWindow(window),
+              showInAppUpdateWindow: (result) => desktopUpdaterBackend.ipc.presentMenuResult(original, result),
               showMessageBox: (options) => {
-                const win = window && !window.isDestroyed() ? window : mainWindow();
-                return win ? dialog.showMessageBox(win, options) : dialog.showMessageBox(options);
+                const win = mainWindow();
+                return win && !win.isDestroyed() ? dialog.showMessageBox(win, options) : dialog.showMessageBox(options);
               },
-            });
+            }).finally(() => { checking = false; });
           },
         }
       : {}),
@@ -308,7 +246,7 @@ function desktopTrayOptions(input: {
   readonly liveAppWindows: () => BrowserWindow[];
   readonly stopAllComputerUseFromMain: () => Promise<{ readonly ok: boolean }>;
   readonly onComputerUseCleared: () => void;
-  readonly activateTrayWindow: () => BrowserWindow | undefined;
+  readonly activateTrayWindow: () => void;
 }): Parameters<Subsystems["installDesktopTray"]>[0] {
   const { DISPLAY_NAME, pickTrayAction, liveAppWindows, stopAllComputerUseFromMain, activateTrayWindow } = input;
   const desktopTray = { updateComputerUse: (_value: null) => input.onComputerUseCleared() };

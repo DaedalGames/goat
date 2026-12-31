@@ -103,27 +103,18 @@ test("a healthy renderer owns the menu result without a second check or native d
   await checkForUpdatesFromMenu({
     displayName: "GOAT",
     updates,
-    showInAppUpdateWindow: async () => { opened += 1; return true; },
+    showInAppUpdateWindow: async (result) => {
+      opened += 1;
+      assert.equal(result.title, "Update available");
+      assert.equal(result.download?.seq, updates.getState().seq);
+      return true;
+    },
     showMessageBox: async () => assert.fail("healthy renderer should own the result"),
   });
   assert.equal(opened, 1);
   assert.deepEqual(feed.calls.filter((call) => call === "check"), ["check"]);
   assert.equal(feed.calls.some((call) => call === "download" || call === "install"), false);
   assert.equal(updates.getState().status, "available");
-});
-
-test("a renderer handoff failure keeps the native menu fallback", async (t) => {
-  const { updates } = setup();
-  t.after(() => updates.dispose());
-  const boxes: Parameters<MenuUpdateCheckDeps["showMessageBox"]>[0][] = [];
-  await checkForUpdatesFromMenu({
-    displayName: "GOAT",
-    updates,
-    showInAppUpdateWindow: async () => false,
-    showMessageBox: async (options) => { boxes.push(options); return { response: 1 }; },
-  });
-  assert.equal(boxes.length, 1);
-  assert.equal(boxes[0]?.title, "Update available");
 });
 
 test("a translocated app blocks menu downloads across locale changes and unsubscribes on dispose", async (t) => {
@@ -133,7 +124,13 @@ test("a translocated app blocks menu downloads across locale changes and unsubsc
     setDesktopUiStrings({ locale: "en", strings: {} });
   });
   const boxes: Parameters<MenuUpdateCheckDeps["showMessageBox"]>[0][] = [];
+  const menus: string[] = [];
   const check = () => checkForUpdatesFromMenu({
+    showInAppUpdateWindow: async (result) => {
+      assert.equal(result.download, undefined);
+      menus.push(result.detail ?? "");
+      return false;
+    },
     displayName: "GOAT",
     updates: {
       check: () => updates.check(),
@@ -160,6 +157,7 @@ test("a translocated app blocks menu downloads across locale changes and unsubsc
   assert.deepEqual(boxes[2]?.buttons, ["확인"]);
   assert.deepEqual(feed.calls.filter((call) => call === "check"), ["check", "check", "check"]);
 
+  assert.deepEqual(menus, boxes.map((box) => box.detail));
   const seen: string[] = [];
   updates.subscribe((state) => { if (state.installationNotice) seen.push(state.installationNotice); });
   setDesktopUiStrings({ locale: "en", strings: {} });
