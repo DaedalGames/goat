@@ -108,67 +108,39 @@
     }
     return el.ownerDocument ? el.ownerDocument.getElementById(id) : document.getElementById(id);
   };
+  // The words of the elements an attribute such as aria-labelledby names.
+  const wordsOf = (el, attribute) => {
+    const ids = el.getAttribute && el.getAttribute(attribute);
+    if (!ids || !ids.trim()) return '';
+    const parts = ids.trim().split(/\s+/).map((id) => {
+      const ref = lookupById(el, id);
+      return ref ? textOf(ref) : '';
+    }).filter(Boolean);
+    return norm(parts.join(' '));
+  };
+  const captions = new Map([['fieldset', 'legend'], ['table', 'caption'], ['figure', 'figcaption'], ['svg', 'title']]);
+  const captionOf = (el, tag) => {
+    const caption = captions.has(tag) ? el.querySelector(':scope > ' + captions.get(tag)) : null;
+    return caption ? textOf(caption) : '';
+  };
+  const fieldNameOf = (el, tag) => {
+    if (tag !== 'input' && tag !== 'textarea') return '';
+    const t = tag === 'input' ? (el.getAttribute('type') || 'text').toLowerCase() : '';
+    const alt = t === 'image' ? el.getAttribute('alt') : '';
+    if (alt) return norm(alt);
+    if ((t === 'button' || t === 'submit' || t === 'reset') && el.value) return norm(el.value);
+    return norm(el.getAttribute('placeholder'));
+  };
   const accessibleName = (el) => {
     const ariaLabel = el.getAttribute && el.getAttribute('aria-label');
     if (ariaLabel && ariaLabel.trim()) return norm(ariaLabel);
-    const labelledBy = el.getAttribute && el.getAttribute('aria-labelledby');
-    if (labelledBy && labelledBy.trim()) {
-      const parts = labelledBy.trim().split(/\s+/).map((id) => {
-        const ref = lookupById(el, id);
-        return ref ? textOf(ref) : '';
-      }).filter(Boolean);
-      if (parts.length) return norm(parts.join(' '));
-    }
-    if (el.labels && el.labels.length) {
-      const parts = Array.from(el.labels).map(textOf).filter(Boolean);
-      if (parts.length) return norm(parts.join(' '));
-    }
+    const labelled = wordsOf(el, 'aria-labelledby') || (el.labels ? norm(Array.from(el.labels).map(textOf).filter(Boolean).join(' ')) : '');
+    if (labelled) return labelled;
     const tag = (el.tagName || '').toLowerCase();
-    if (tag === 'fieldset') {
-      const legend = el.querySelector(':scope > legend');
-      if (legend) { const t = textOf(legend); if (t) return t; }
-    }
-    if (tag === 'table') {
-      const cap = el.querySelector(':scope > caption');
-      if (cap) { const t = textOf(cap); if (t) return t; }
-    }
-    if (tag === 'figure') {
-      const figcap = el.querySelector(':scope > figcaption');
-      if (figcap) { const t = textOf(figcap); if (t) return t; }
-    }
-    if (tag === 'svg') {
-      const svgTitle = el.querySelector(':scope > title');
-      if (svgTitle) { const t = textOf(svgTitle); if (t) return t; }
-    }
-    if (tag === 'input') {
-      const t = (el.getAttribute('type') || 'text').toLowerCase();
-      if (t === 'image') {
-        const imgAlt = el.getAttribute('alt');
-        if (imgAlt) return norm(imgAlt);
-      }
-      if ((t === 'button' || t === 'submit' || t === 'reset') && el.value) return norm(el.value);
-      const ph = el.getAttribute('placeholder');
-      if (ph) return norm(ph);
-    }
-    if (tag === 'textarea') {
-      const ph = el.getAttribute('placeholder');
-      if (ph) return norm(ph);
-    }
-    const alt = el.getAttribute && el.getAttribute('alt');
-    if (alt) return norm(alt);
-    const title = el.getAttribute && el.getAttribute('title');
-    const txt = textOf(el);
-    if (txt) return txt;
-    if (title) return norm(title);
-    const describedBy = el.getAttribute && el.getAttribute('aria-describedby');
-    if (describedBy && describedBy.trim()) {
-      const parts = describedBy.trim().split(/\s+/).map((id) => {
-        const ref = lookupById(el, id);
-        return ref ? textOf(ref) : '';
-      }).filter(Boolean);
-      if (parts.length) return norm(parts.join(' '));
-    }
-    return '';
+    const own = captionOf(el, tag) || fieldNameOf(el, tag);
+    if (own) return own;
+    const attribute = (name) => norm(el.getAttribute && el.getAttribute(name));
+    return attribute('alt') || textOf(el) || attribute('title') || wordsOf(el, 'aria-describedby');
   };
   const headingLevel = (el) => {
     const aria = el.getAttribute && el.getAttribute('aria-level');
