@@ -55,9 +55,10 @@
     ["article", "button", "checkbox", "combobox", "gridcell", "link", "listitem", "menuitem", "menuitemcheckbox",
       "menuitemradio", "option", "radio", "row", "switch", "tab", "treeitem"]
       .map(function (role) { return '[role="' + role + '"]'; }).join();
+  var matches = method(Element.prototype, "matches");
   function isInItem(el) {
     if (getComputedStyle(el).cursor === "pointer") return true;
-    for (; el; el = el.assignedSlot || el.parentElement || el.getRootNode().host) if (el.matches(ITEMS)) return true;
+    for (; el; el = assignedSlotOf(el) || parentElementOf(el) || rootNodeOf(el).host) if (matches(el, ITEMS)) return true;
     return false;
   }
   // Whether a change is a tick of the one clock of the document, which goes with the time that passes.
@@ -74,22 +75,26 @@
     // The same second drawn again.
     if (way === 0) return true;
     // The times in a shadow root or a frame are not in the text of the document.
-    if (!document.contains(el) || !showsOneTime() || isInItem(el)) return false;
+    if (!document.contains(el) || isInItem(el) || !showsOneTime()) return false;
     var now = performance.now() / 1000;
     var clock = reg.clock;
     if (!clock.way) Object.assign(clock, { way: way, start: tick[0], at: now });
     // It never pauses, unlike the time of the latest event, and goes one way, unlike a timer that starts again.
     var goesOn = now - clock.last <= 2.5 && way === clock.way &&
       Math.abs((tick[1] - clock.start) * way - (now - clock.at)) <= 2;
-    if (goesOn) clock.last = now;
-    else reg.clock = { last: now };
-    return goesOn;
+    if (!goesOn) reg.clock = { last: now, unsure: 2 };
+    if (!goesOn) return false;
+    clock.last = now;
+    // After a break two events in a row are no clock yet.
+    clock.unsure -= 1;
+    return clock.unsure < 0;
   }
   // The isolated registry lives for one document. Count even a change that
   // is undone between reads, without keeping detached documents alive.
   if (!reg.mutations) {
     reg.generation = 0;
-    reg.clock = { last: performance.now() / 1000 };
+    reg.clock = { last: performance.now() / 1000, unsure: 0 };
+    reg.fields = new WeakMap();
     reg.mutations = new MutationObserver(function (changes) {
       isOnlyTime = null;
       // Counted first, so that a change still counts when the check fails.
@@ -98,10 +103,28 @@
     });
     reg.watched = new WeakSet();
   }
+  var roots = new Set();
   function watch(root) {
+    roots.add(root);
     if (reg.watched.has(root)) return;
     reg.mutations.observe(root, { subtree: true, childList: true, attributes: true, characterDataOldValue: true });
     reg.watched.add(root);
+  }
+  // What a script sets in a field, and a frame that loads again, change no node that is watched. The ticks of a clock
+  // used to cover for that, so it counts on a page where one was left out.
+  function countUnseenChanges() {
+    var isChanged = false;
+    roots.forEach(function (root) {
+      var state = 7;
+      root.querySelectorAll("input,textarea,option").forEach(function (field) {
+        var said = field.value + (field.checked || field.selected ? "\n+" : "\n");
+        for (var i = 0; i < said.length; i += 1) state = (state * 31 + said.charCodeAt(i)) | 0;
+      });
+      if (reg.fields.has(root) ? reg.fields.get(root) !== state : reg.isRead) isChanged = true;
+      reg.fields.set(root, state);
+    });
+    reg.isRead = true;
+    if (isChanged && reg.hasTicked) reg.generation += 1;
   }
   function trackDocument(doc) {
     watch(doc);
@@ -244,13 +267,6 @@
   var skipInlineIframes = Boolean(opts && opts.skipInlineIframes);
   var elements = [];
   var omittedCap = 0;
-  var fieldsHash = 0;
-  function readField(el, style) {
-    var info = fieldInfo(el, style);
-    var value = info ? el.value + "\n" : "";
-    for (var i = 0; i < value.length; i += 1) fieldsHash = (fieldsHash * 31 + value.charCodeAt(i)) | 0;
-    return info;
-  }
   var parentIds = new WeakMap();
   // The name each delivered element has, by its id.
   var namesById = new Map();
@@ -403,7 +419,7 @@
       }
 
       var role = computeRole(current);
-      var fInfo = inField ? null : readField(current, style);
+      var fInfo = inField ? null : fieldInfo(current, style);
       var shadow = shadowRootOf(current);
       var hasShadow = Boolean(shadow);
       var ownText = (fInfo || hasShadow) ? "" : directText(current);
@@ -488,10 +504,7 @@
     walk(root, null, false, 0, false);
   }
 
-  // A script that sets the value of a field changes no node. A page with a clock had a new count then anyway.
-  if (reg.hasTicked && reg.fieldsHash !== undefined && reg.fieldsHash !== fieldsHash) reg.generation += 1;
-  reg.fieldsHash = fieldsHash;
-  reg.hasTicked = false;
+  countUnseenChanges();
   return {
     domGeneration: reg.generation,
     url: location.href.slice(0, MAX_ADDRESS),

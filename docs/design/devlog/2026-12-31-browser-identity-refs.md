@@ -1,7 +1,7 @@
 # Browser refs that outlive a ticking clock
 
 An agent's element ref stopped working after any change of the page, so a page with a clock could not be clicked by
-ref. A ref now also holds when nothing but one clock changed. Base: `ebfcb0ba2d`.
+ref. A ref now also holds when nothing but one clock changed. Base: `fdf5020d27`.
 
 ## Decisions
 
@@ -12,12 +12,13 @@ ref. A ref now also holds when nothing but one clock changed. Base: `ebfcb0ba2d`
   - It is the only such time in the text of the document. A log shows one in each of its entries, and there another time
     is another entry.
   - It runs. Its last tick, or the first observation of the page, is at most 2.5 seconds ago, it goes one way, and it
-    keeps up with the time that passes within two seconds.
+    keeps up with the time that passes within two seconds. After a change that breaks this, two more ticks count.
   - It is not in something to click (a link, a button, a label, a field, an option, anything with a pointer cursor) or in
     a list item, a table row or an article.
-- A script that sets the value of a field changes no node, so the count never showed it. On a page with a clock the ticks
-  covered for that. The page script now compares the values of the fields between two reads and counts a difference when
-  it left out a tick.
+- What a script sets in a field, a tick in a box for example, changes no node, and neither does a frame that loads again.
+  The count never showed either, but on a page with a clock the ticks covered for them. On a page where a tick was left
+  out, the page script therefore counts a difference in the values, ticks and choices of all fields between two reads, also
+  of hidden ones, and a document it has not read before.
 - The host (`ref_guard.rs`) compares what both reads delivered, as before. When the page script delivers its count, one
   time may now differ by the seconds that passed since the observation, within two seconds, but not in the clicked
   element or in anything inside it, and not in one of several rows that say the same words with different times. An
@@ -32,24 +33,27 @@ ref. A ref now also holds when nothing but one clock changed. Base: `ebfcb0ba2d`
 ## Evidence
 
 - In real Chrome a button on a page with a running clock takes a click by ref after a tick, for a full and an
-  `interactiveOnly` read. It is refused without a click after each of thirteen other changes, among them the next entries of
-  two kinds of live log and the next event on a page that shows only the latest one
+  `interactiveOnly` read. It is refused without a click after each of sixteen other changes, among them the next entries
+  of two kinds of live log and the next event on a page that shows only the latest one
   (`a_ref_outlives_a_ticking_clock_and_no_other_change`).
 - When the page script counts every change again, as in the base commit, that test fails.
-- Eighteen parts of the rule were broken one at a time, eight in the host and ten in the page script. The tests caught
-  each one.
+- Twenty parts of the rule were broken one at a time, eight in the host and twelve in the page script. The tests caught
+  each one. That a clock goes one way has no test of its own, because the pace catches the same page in the test.
 
 ## Limits
 
-- Any other live text makes all refs of the page stale, as before: "3 seconds ago", a clock without seconds, a counter,
-  a new chat message. So does a clock on a page that shows a second time with seconds, also the same one twice, a clock
-  in a list item, a label, a shadow root or a frame of the same site, one that passes the hour where its display starts
-  again, one that also changes an attribute such as `datetime` or a style, one that draws each digit in an element of its
-  own, and one that skips more than two seconds at once.
+- Any other live text makes all refs of the page stale, as before: "3 seconds ago", a clock without hours or seconds, a
+  counter, a new chat message. So does a clock on a page that shows a second time with seconds, also the same one twice,
+  a clock in a list item, a label, an element with a tab stop, a shadow root or a frame of the same site, one that passes
+  the hour where its display starts again, and one that skips more than two seconds at once. A clock must also be written
+  as one text into an element that stays: one that also changes an attribute or a style, that is emptied first, or that
+  has its digits in texts or elements of their own counts as a change.
 - A single text outside a list or an article that says the same words as before and gets a new time at least every 2.5
   seconds looks like a clock. An example is a page that shows only the latest of a steady stream of events. For the same
   reason another first time within 2.5 seconds of the first observation of a page is taken for a tick.
 - Not noticed, although the ticks of a clock covered for it before: what a script draws on a canvas, a style sheet that it
-  edits in place, and the value it sets in a field of a frame of another site.
+  edits in place, how far a box inside the page is scrolled and what a closed shadow root says when a read leaves those
+  rows out, and the value it sets in a field of a frame of another site.
+- Once a tick was left out, a value that the agent sets itself also makes the other refs of the page stale.
 
 NOT RUN: Desktop and attached Chrome by hand.
