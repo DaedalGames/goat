@@ -16,7 +16,7 @@ its server wakes the bot or the thread the owner chose. This entry covers the ho
 
 | # | Client at `ea0c316f8d7` | Host at `005c7ecbbf7` | Now |
 |---|---|---|---|
-| 1 | `close` sends `appId` and `frameGeneration` | wants `bridgeHandle`, and every app frame had generation 1 | both forms, a generation names one frame |
+| 1 | `close` sends `appId` and `frameGeneration` | wants `bridgeHandle`, and every app frame had generation 1 | takes the client's form, and a generation names one frame |
 | 2 | reads `manifest.remixOf.commitSha` | sends `sha` | `commitSha`, `sha` is still read |
 | 3 | refuses a preview without `mcp` | leaves it out when there are no tools | always there |
 | 4 | needs `bundleId` in the preview of a level 2 app | not sent | sent, the same id the installed app has |
