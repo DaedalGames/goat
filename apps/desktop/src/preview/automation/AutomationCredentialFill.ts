@@ -2,7 +2,6 @@
 // no navigation or page script comes between the two.
 import { readFileSync } from "node:fs";
 import { isIP } from "node:net";
-import { isPublicSuffix } from "../../passkeys/policy.ts";
 import type { DomFillOutcome, LiveSession, SessionLookup } from "./AutomationDomHelpers.ts";
 import { FILL_FIELDS_SCRIPT, isolatedWorld, readTopFrameId, resolveInWorld } from "./AutomationPortShared.ts";
 
@@ -22,7 +21,7 @@ interface FillInput {
 }
 
 /** The registrable domain of an https origin, or null. Different customers of a shared host are different sites. */
-function secureSite(origin: string): string | null {
+function secureSite(origin: string, isPublicSuffix: (domain: string) => boolean): string | null {
   const { protocol, hostname } = new URL(origin);
   if (protocol !== "https:" || isIP(hostname) !== 0) return null;
   const labels = hostname.split(".");
@@ -31,9 +30,12 @@ function secureSite(origin: string): string | null {
 }
 
 /** Whether every document around the frame belongs to its site. An opaque origin is "null", which is no address. */
-function surroundedByOwnSite(origin: string, around: readonly unknown[]): boolean {
-  const site = secureSite(origin);
-  return around.every((ancestor) => typeof ancestor === "string" && URL.canParse(ancestor) && site !== null && secureSite(ancestor) === site);
+async function surroundedByOwnSite(origin: string, around: readonly unknown[]): Promise<boolean> {
+  if (around.length === 0) return true;
+  // The suffix list is large, so it loads with the first frame that needs it.
+  const { isPublicSuffix } = await import("../../passkeys/policy.ts");
+  const site = secureSite(origin, isPublicSuffix);
+  return around.every((ancestor) => typeof ancestor === "string" && URL.canParse(ancestor) && site !== null && secureSite(ancestor, isPublicSuffix) === site);
 }
 
 export function createCredentialFillHelpers(sessionFor: SessionLookup) {
@@ -82,7 +84,7 @@ export function createCredentialFillHelpers(sessionFor: SessionLookup) {
         })) as { readonly exceptionDetails?: unknown; readonly result?: { readonly value?: { readonly ancestors?: readonly unknown[] } | null } } | null;
         if (!proof || proof.exceptionDetails !== undefined) return "top_origin_mismatch";
         ancestors = proof.result?.value?.ancestors ?? [];
-        if (!surroundedByOwnSite(input.args.origin, ancestors)) return "top_origin_mismatch";
+        if (!(await surroundedByOwnSite(input.args.origin, ancestors))) return "top_origin_mismatch";
       }
       started = true;
       const reply = (await send("Runtime.callFunctionOn", {
