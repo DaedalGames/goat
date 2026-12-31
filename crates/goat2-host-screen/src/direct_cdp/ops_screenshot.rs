@@ -6,7 +6,8 @@ use super::super::png_mask::{self, MaskRect, PixelBox};
 use super::super::redact;
 use super::super::script_effect::{MOVE_FN, ORIGIN_FN, STILL_FN};
 use super::super::scripts;
-use super::super::tab::{OpError, TabHandle};
+use super::super::tab::TabHandle;
+use super::super::transport::CdpError;
 use super::known_secrets;
 use base64::Engine as _;
 use goat2_contracts::browser_capture_redaction::{BrowserCaptureRedaction, is_loopback_origin};
@@ -382,6 +383,20 @@ const TIMED_OUT: &str = "capture_timeout";
 const CAPTURE_BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
 const FULL_PAGE_CAPTURE_BUDGET: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// Why an attached Chrome gave no picture. Its extension puts the reason in front of the message, and gives up a moment
+/// before the budget here is over.
+fn no_picture(message: &str) -> &'static str {
+    match message.split_once(':').unwrap_or_default() {
+        // The capture and the request around it run on two timers, and either can end first.
+        ("timeout", _) => TIMED_OUT,
+        ("capture_surface_unavailable", why) if why.contains("timed out") => TIMED_OUT,
+        ("capture_surface_unavailable", _) => "capture_surface_unavailable",
+        ("stale_generation", _) => MOVED,
+        ("user_in_control", _) => "user_in_control",
+        _ => "unavailable",
+    }
+}
+
 /// [capture_frozen] until the page rests. A public page that changes by itself stops when its scripts are
 /// off, except for what the browser still finishes: a smooth scroll, an image that arrives. Every try
 /// checks its own pixels against its own boxes, so waiting never weakens a mask. A picture that does not
@@ -447,12 +462,13 @@ async fn capture_frozen(handle: &TabHandle, full_page: bool) -> Result<(Collecte
     };
     let until = tokio::time::Instant::now() + budget;
     let shot = match handle
-        .cdp_until("Page.captureScreenshot", params, until)
+        .cdp_raw("Page.captureScreenshot", params, until)
         .await
     {
         Ok(shot) => shot,
-        Err(OpError::Expired) if until < handle.deadline => return Err(refused(TIMED_OUT)),
-        Err(OpError::Expired) => return Err(refused("expired")),
+        Err(CdpError::Timeout) if until < handle.deadline => return Err(refused(TIMED_OUT)),
+        Err(CdpError::Timeout) => return Err(refused("expired")),
+        Err(CdpError::Protocol { message, .. }) => return Err(refused(no_picture(&message))),
         Err(_) => return Err(refused("unavailable")),
     };
     let mutations = handle.call_world(WATCH_STOP_FN, &[]).await;
