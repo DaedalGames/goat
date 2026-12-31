@@ -1,7 +1,6 @@
-import { CardPreview } from "../../CardPreview.tsx";
 import { useContext, useEffect, useId, useRef, useState, type CSSProperties, type FormEvent } from "react";
 import type { SecretMetadataPatch } from "@goat2/contracts-rs";
-import { useWebT, type WebLocale, type WebTranslationKey } from "../../i18n/index.ts";
+import { useWebT, type WebLocale } from "../../i18n/index.ts";
 import { HostErrorText } from "../../i18n/HostErrorText.tsx";
 import { useProtectedSecret } from "../../lib/useProtectedSecret.ts";
 import { FAINT, INK, MUTED, text } from "../../providers/ui.tsx";
@@ -16,20 +15,15 @@ import {
   SECONDARY_BUTTON,
   SUBTLE_BOX_STYLE,
 } from "../projects/styles.tsx";
-import { getScopeLabel, type SecretsCopy } from "./copy.ts";
+import type { SecretsCopy } from "./copy.ts";
 import { ForgetSecretValueOnFailure } from "./forgetOnFailure.ts";
-import { ruleLabel, SecretEditDialog } from "./SecretEditDialog.tsx";
+import { SecretDetails, SecretTitle } from "./SecretDetails.tsx";
+import { SecretEditDialog } from "./SecretEditDialog.tsx";
 import {
-  formatSecretTimestamp,
   MASKED_SECRET_DISPLAY,
   type SecretEntry,
   type SecretsMutationResult,
 } from "./types.ts";
-
-const TABULAR_META: CSSProperties = {
-  ...text(12, MUTED),
-  fontVariantNumeric: "tabular-nums",
-};
 
 const QUIET_ROW_BUTTON: CSSProperties = {
   backgroundColor: "transparent",
@@ -61,13 +55,6 @@ const MASK_CHIP: CSSProperties = {
   ...MONO_TEXT,
   ...text(12, FAINT),
   letterSpacing: "0.08em",
-};
-
-const KIND_LABEL: Readonly<Record<string, WebTranslationKey>> = {
-  login: "settings.secrets.kind.login",
-  payment_card: "settings.secrets.kind.card",
-  api_key: "settings.secrets.kind.apiKey",
-  totp_only: "settings.secrets.kind.totp",
 };
 
 export interface SecretRowCardProps {
@@ -226,11 +213,6 @@ export function SecretRowCard({ entry, locale, copy, onRotate, onRevoke, onUpdat
 
   // The host replaces one value. A card has several, and a code generator is set up again.
   const canRotate = entry.itemKind !== "payment_card" && entry.itemKind !== "totp_only";
-  const kindLabel = KIND_LABEL[entry.itemKind ?? ""];
-  const sourceLabel = entry.providerHint
-    ? `${copy.sources[entry.source]} · ${entry.providerHint}`
-    : copy.sources[entry.source];
-
   return (
     <article
       aria-label={entry.name}
@@ -242,131 +224,64 @@ export function SecretRowCard({ entry, locale, copy, onRotate, onRevoke, onUpdat
         gap: 8,
       }}
     >
-      <div
-        style={{
-          display: "flex",
-          alignItems: "flex-start",
-          justifyContent: "space-between",
-          gap: 12,
-          flexWrap: "wrap",
-        }}
-      >
-        <div style={{ flex: "1 1 280px", minWidth: 0, display: "flex", flexDirection: "column", gap: 4 }}>
-          <div style={{ display: "flex", alignItems: "baseline", gap: 8, flexWrap: "wrap" }}>
-            <span style={{ ...text(14, INK, 600), ...MONO_TEXT }}>{entry.name}</span>
-            <span style={{ display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "wrap", ...text(12, MUTED) }}>
-              {kindLabel ? (
-                <>
-                  <span style={{ color: INK, fontWeight: 500 }}>{webT(kindLabel)}</span>
-                  <span aria-hidden="true" style={{ color: FAINT }}>·</span>
-                </>
-              ) : null}
-              <span style={{ color: INK, fontWeight: 500 }}>{getScopeLabel(copy, entry.scope)}</span>
-              <span aria-hidden="true" style={{ color: FAINT }}>·</span>
-              <span>{sourceLabel}</span>
-              {entry.projectTitle ? (
-                <>
-                  <span aria-hidden="true" style={{ color: FAINT }}>·</span>
-                  <span>{entry.projectTitle}</span>
-                </>
-              ) : null}
-            </span>
-          </div>
-
-          {entry.description ? (
-            <p style={{ ...text(12, MUTED), margin: 0, maxWidth: "65ch" }}><CardPreview text={entry.description} /></p>
-          ) : null}
-        </div>
-
-        <div style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0, flexWrap: "wrap" }}>
-          <span
-            aria-label={copy.maskLabel}
-            data-secret-mask={entry.id}
-            data-protected-secret="masked"
-            onCopy={(event) => event.preventDefault()}
-            onCut={(event) => event.preventDefault()}
-            style={MASK_CHIP}
-          >
-            {MASKED_SECRET_DISPLAY}
-          </span>
-          {onUpdate ? (
-            <button
-              type="button"
-              data-secret-btn="secondary"
-              disabled={rotatePending || revokePending}
-              onClick={() => {
-                handleCloseRotate();
-                setConfirmingRevoke(false);
-                setEditing(true);
-              }}
-              style={{ ...QUIET_ROW_BUTTON, ...disabledStyle(rotatePending || revokePending) }}
-            >
-              {webT("settings.secrets.editButton")}
-            </button>
-          ) : null}
-          {canRotate ? (
-            <button
-              ref={rotateTriggerRef}
-              type="button"
-              data-secret-btn="secondary"
-              disabled={rotatePending || revokePending}
-              onClick={rotatingOpen ? handleCloseRotate : handleOpenRotate}
-              style={{ ...QUIET_ROW_BUTTON, ...disabledStyle(rotatePending || revokePending) }}
-            >
-              {copy.rotateButton}
-            </button>
-          ) : null}
+      <SecretTitle entry={entry} copy={copy} />
+      <div style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0, flexWrap: "wrap" }}>
+        <span
+          aria-label={copy.maskLabel}
+          data-secret-mask={entry.id}
+          data-protected-secret="masked"
+          onCopy={(event) => event.preventDefault()}
+          onCut={(event) => event.preventDefault()}
+          style={MASK_CHIP}
+        >
+          {MASKED_SECRET_DISPLAY}
+        </span>
+        {onUpdate ? (
           <button
-            ref={revokeTriggerRef}
             type="button"
-            data-secret-btn="danger"
+            data-secret-btn="secondary"
             disabled={rotatePending || revokePending}
             onClick={() => {
-              clearRotateInput();
-              setRotatingOpen(false);
-              setRotateError(null);
-              setRevokeError(null);
-              setConfirmingRevoke((prev) => !prev);
+              handleCloseRotate();
+              setConfirmingRevoke(false);
+              setEditing(true);
             }}
-            style={{ ...QUIET_DANGER_BUTTON, ...disabledStyle(rotatePending || revokePending) }}
+            style={{ ...QUIET_ROW_BUTTON, ...disabledStyle(rotatePending || revokePending) }}
           >
-            {copy.revokeButton}
+            {webT("settings.secrets.editButton")}
           </button>
-        </div>
+        ) : null}
+        {canRotate ? (
+          <button
+            ref={rotateTriggerRef}
+            type="button"
+            data-secret-btn="secondary"
+            disabled={rotatePending || revokePending}
+            onClick={rotatingOpen ? handleCloseRotate : handleOpenRotate}
+            style={{ ...QUIET_ROW_BUTTON, ...disabledStyle(rotatePending || revokePending) }}
+          >
+            {copy.rotateButton}
+          </button>
+        ) : null}
+        <button
+          ref={revokeTriggerRef}
+          type="button"
+          data-secret-btn="danger"
+          disabled={rotatePending || revokePending}
+          onClick={() => {
+            clearRotateInput();
+            setRotatingOpen(false);
+            setRotateError(null);
+            setRevokeError(null);
+            setConfirmingRevoke((prev) => !prev);
+          }}
+          style={{ ...QUIET_DANGER_BUTTON, ...disabledStyle(rotatePending || revokePending) }}
+        >
+          {copy.revokeButton}
+        </button>
       </div>
 
-      <div
-        style={{
-          display: "flex",
-          flexWrap: "wrap",
-          alignItems: "center",
-          gap: "4px 16px",
-          ...TABULAR_META,
-        }}
-      >
-        <span style={{ display: "inline-flex", alignItems: "center", gap: 4, minWidth: 0 }}>
-          <span style={text(12, FAINT, 500)}>{copy.domainMetaLabel}:</span>
-          <span style={{ ...text(12, entry.domain ? INK : MUTED), ...MONO_TEXT }}>
-            {[entry.domain, ...(entry.allowedHosts ?? [])].filter(Boolean).join(", ") || webT("settings.secrets.noDomain")}
-          </span>
-        </span>
-        <span>
-          <span style={text(12, FAINT, 500)}>{copy.createdLabel}: </span>
-          {formatSecretTimestamp(entry.createdAt, locale)}
-        </span>
-        <span>
-          <span style={text(12, FAINT, 500)}>{copy.rotatedLabel}: </span>
-          {entry.rotatedAt
-            ? formatSecretTimestamp(entry.rotatedAt, locale)
-            : copy.notRotatedLabel}
-        </span>
-        {entry.agentAccess ? (
-          <span>
-            <span style={text(12, FAINT, 500)}>{webT("settings.secrets.ruleLabel")}: </span>
-            {webT(ruleLabel(entry.agentAccess))}
-          </span>
-        ) : null}
-      </div>
+      <SecretDetails entry={entry} copy={copy} locale={locale} />
 
       {editing && onUpdate ? <SecretEditDialog entry={entry} copy={copy} onSave={onUpdate} onClose={() => setEditing(false)} /> : null}
 

@@ -24,8 +24,8 @@ import {
   type SecretEntry,
 } from "./types.ts";
 import { useImeSafeFormProps } from "../../ui-state/imeForm.ts";
-import { attachModalFocusTrap } from "../../ui-state/modalFocusTrap.ts";
 import { VaultDialogFrame } from "./VaultDialogFrame.tsx";
+import { holdDialogFocus } from "./vaultDialogFocus.ts";
 import { keptPlace, unlessChanged, useKeptText } from "../../ui-state/keptText.ts";
 
 const FORM_GRID: CSSProperties = {
@@ -114,10 +114,9 @@ export function SecretCreatePanel({ copy, onSubmit, onCancel, machineId }: Secre
       onCancelRef.current();
     };
     document.addEventListener("keydown", onKeyDown);
-    const release = panelRef.current ? attachModalFocusTrap(panelRef.current) : undefined;
-    panelRef.current?.querySelector("input")?.focus();
+    const release = holdDialogFocus(panelRef.current);
     return () => {
-      release?.();
+      release();
       document.removeEventListener("keydown", onKeyDown);
       clearSecretInput();
     };

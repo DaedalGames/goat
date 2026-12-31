@@ -7,11 +7,11 @@ import { INK, MUTED, text } from "../../providers/ui.tsx";
 import { consumeEscape } from "../../ui-state/escapeStack.ts";
 import { isImeComposingEvent } from "../../ui-state/ime.ts";
 import { useImeSafeFormProps } from "../../ui-state/imeForm.ts";
-import { attachModalFocusTrap } from "../../ui-state/modalFocusTrap.ts";
 import type { SecretsCopy } from "./copy.ts";
 import { canChangeKind, draftOf, hostsIn, isHostName, MAX_ALLOWED_HOSTS, metadataPatch, rulesFor } from "./metadataDraft.ts";
 import { validateSecretName, type SecretEntry, type SecretsMutationResult } from "./types.ts";
 import { VaultDialogFrame } from "./VaultDialogFrame.tsx";
+import { holdDialogFocus } from "./vaultDialogFocus.ts";
 
 export const RULE_LABEL: Readonly<Record<VaultAgentAccessPolicyKnown, WebTranslationKey>> = {
   auto_use: "settings.secrets.rule.autoUse",
@@ -61,8 +61,7 @@ export function SecretEditDialog({ entry, copy, onSave, onClose }: {
   const closeRef = useLatestRef(onClose);
   const [attach] = useState(() => (frame: HTMLElement | null) => {
     if (!frame) return;
-    const release = attachModalFocusTrap(frame);
-    frame.querySelector("input")?.focus();
+    const release = holdDialogFocus(frame);
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented || isImeComposingEvent(event)) return;
       consumeEscape(event);
