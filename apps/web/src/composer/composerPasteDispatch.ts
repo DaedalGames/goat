@@ -24,7 +24,7 @@ import {
 import { evaluateLargePaste } from "./largePaste.ts";
 import type { SecretChipAttrs } from "./composerSecretAtom.ts";
 import type { ComposerSecretMatch } from "./composerSecretIsolation.ts";
-import { raiseSecretShield } from "./composerSecretShield.ts";
+import { beginShieldCheck, raiseSecretShield } from "./composerSecretShield.ts";
 import { mayContainPastedSecret } from "@goat2/client/secret-paste";
 
 export interface ComposerPasteCallbacks {
@@ -151,7 +151,9 @@ function textOfSlice(slice: Slice): string {
   return slice.content.textBetween(0, slice.content.size, "\n", (leaf) => String(leaf.attrs.source ?? "\n"));
 }
 
-const withoutHiddenChars = (text: string) => evaluateLargePaste({ text, canAttach: false }).sanitizedText;
+// Characters without a width that split a key. Between other letters they have a meaning and stay.
+const SPLIT_KEY = /(?<=[\w.+/=-])[\u00AD\u200B-\u200D\u2060\uFEFF]+(?=[\w.+/=-])/g;
+const textToCheck = (text: string) => evaluateLargePaste({ text, canAttach: false }).sanitizedText.replace(SPLIT_KEY, "");
 
 function classifyPaste(view: EditorView, cb: ComposerPasteCallbacks, text: string, pasteAsPlainText: boolean): ComposerPasteClassification {
   return evaluateLargePaste({
@@ -214,7 +216,7 @@ export function handleComposerEditorPaste(
     }
   }
 
-  return insertExternalText(view, event, plainText, html === "" ? "" : textOfSlice(slice), getCallbacks, pasteAsPlainText);
+  return insertExternalText(view, event, plainText, plainText !== "" && (html === "" || pasteAsPlainText) ? "" : textOfSlice(slice), getCallbacks, pasteAsPlainText);
 }
 
 /**
@@ -232,7 +234,7 @@ export function handleComposerEditorDrop(
   if (moved || !transfer || transfer.files.length > 0 || getCallbacks().disabled) return false;
   const droppedText = textOfSlice(slice);
   const text = transfer.getData("text/plain") || droppedText;
-  if (![text, droppedText].some((candidate) => mightContainHighConfidenceSecret(withoutHiddenChars(candidate)))) return false;
+  if (![text, droppedText].some((candidate) => mightContainHighConfidenceSecret(textToCheck(candidate)))) return false;
   const position = view.posAtCoords({ left: event.clientX, top: event.clientY });
   if (position) {
     view.dispatch(view.state.tr.setSelection(TextSelection.near(view.state.doc.resolve(position.pos))));
@@ -267,24 +269,27 @@ function insertExternalText(
     });
   }
   const text = classification.sanitizedText;
-  const suspects = [text, withoutHiddenChars(formattedText)].filter(mightContainHighConfidenceSecret);
+  const suspects = [textToCheck(plainText), textToCheck(formattedText)].filter(mightContainHighConfidenceSecret);
   // Once the detector is here, text without a key keeps the editor's own paste and its formatting.
   if (suspects.some((suspect) => cachedFinder?.(suspect).length !== 0)) {
     // The paste stops here, also while the detector's chunk still loads.
     event.preventDefault();
     const { secretScopeKey } = cb;
+    const stillOpen = beginShieldCheck(secretScopeKey);
+    const couldNotPaste = () => { if (stillOpen()) toastManager.add({ type: "error", title: webT("composer.secretCheckFailed") }); };
     const decide = (find: SecretFinder) => {
-      const latest = getCallbacks();
-      if (latest.secretScopeKey !== secretScopeKey) return;
       for (const suspect of suspects) {
         const matches = find(suspect);
-        if (matches.length > 0) return raiseSecretShield(secretScopeKey, "paste", { text: suspect, matches, asPlainText: pasteAsPlainText });
+        if (matches.length === 0) continue;
+        if (stillOpen()) raiseSecretShield(secretScopeKey, "paste", { text: suspect, matches, asPlainText: pasteAsPlainText });
+        return;
       }
-      insertDecidedText(view, latest, text || formattedText, [], pasteAsPlainText);
+      if (insertDecidedText(view, getCallbacks(), text || formattedText, [], pasteAsPlainText)) stillOpen();
+      else couldNotPaste();
     };
     if (cachedFinder) decide(cachedFinder);
     // Text that could hold a key is not pasted unchecked, and the person is told why nothing appeared.
-    else void loadSecretFinder().then(decide, () => toastManager.add({ type: "error", title: webT("composer.secretCheckFailed") }));
+    else void loadSecretFinder().then(decide, couldNotPaste);
     return true;
   }
   if (plainText.length === 0) return false;

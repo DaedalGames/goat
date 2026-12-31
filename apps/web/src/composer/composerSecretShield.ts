@@ -4,7 +4,7 @@ import { useSyncExternalStore } from "react";
 import { subscribeToSet } from "../lib/subscribeToSet.ts";
 import type { WebTranslationKey } from "../i18n/index.ts";
 import type { SecretChipAttrs } from "./composerSecretAtom.ts";
-import { replaceComposerSecrets, type ComposerSecretMatch } from "./composerSecretIsolation.ts";
+import type { ComposerSecretMatch } from "./composerSecretIsolation.ts";
 
 export interface ShieldedKey {
   readonly name: string;
@@ -43,6 +43,8 @@ const waiting = new Map<string, Waiting>();
 const listeners = new Set<() => void>();
 const subscribe = subscribeToSet(listeners);
 let sequence = 0;
+/** Pastes that are still being checked for keys. */
+const checking = new Set<{ readonly scopeKey: string }>();
 
 function emit(): void {
   for (const listener of listeners) listener();
@@ -56,8 +58,18 @@ export function raiseSecretShield(scopeKey: string, purpose: SecretShield["purpo
   emit();
 }
 
-/** Ends one wait, or every wait of a composer that closes. The text is gone. */
+/** For a paste whose check takes a moment. The answer says whether the composer stayed open until then. */
+export function beginShieldCheck(scopeKey: string): () => boolean {
+  const check = { scopeKey };
+  checking.add(check);
+  return () => checking.delete(check);
+}
+
+/** Ends one wait, or every wait and check of a composer that closes. The text is gone. */
 export function dropSecretShield(scopeKey: string, shieldId?: string): void {
+  if (shieldId === undefined) {
+    for (const check of checking) if (check.scopeKey === scopeKey) checking.delete(check);
+  }
   const all = shields.get(scopeKey) ?? [];
   const kept = shieldId === undefined ? [] : all.filter((shield) => shield.id !== shieldId);
   if (kept.length === all.length) return;
@@ -88,6 +100,22 @@ export function shieldProgress(shieldId: string): Progress {
   const known = progress.get(shieldId) ?? { chips: new Map(), requestIds: new Map() };
   if (waiting.has(shieldId)) progress.set(shieldId, known);
   return known;
+}
+
+/** The text with every key replaced by what the function returns for it. */
+export function replaceComposerSecrets(
+  text: string,
+  matches: ReadonlyArray<ComposerSecretMatch>,
+  replacement: (match: ComposerSecretMatch) => string,
+): string {
+  let cursor = 0;
+  const parts: string[] = [];
+  for (const match of matches) {
+    parts.push(text.slice(cursor, match.start), replacement(match));
+    cursor = match.end;
+  }
+  parts.push(text.slice(cursor));
+  return parts.join("");
 }
 
 /** Releases what decide makes of the text. False when it still waits, or when a closed composer already ended the wait. */

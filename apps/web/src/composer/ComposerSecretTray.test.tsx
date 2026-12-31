@@ -86,10 +86,10 @@ function mount(options: { readonly hold?: () => Answer; readonly create?: (name:
   const root = createRoot(container);
   cleanup = () => act(() => root.unmount());
   act(() => root.render(<Harness />));
-  const transfer = async (type: "paste" | "drop", text: string, html = "") => {
+  const transfer = async (type: "paste" | "drop", text: string, html = "", uri = "") => {
     const prose = container.querySelector<HTMLElement>(".ProseMirror")!;
     const event = new Event(type, { bubbles: true, cancelable: true });
-    const data = { getData: (kind: string) => (kind === "text/plain" ? text : kind === "text/html" ? html : ""), files: [], items: [], types: ["text/plain"] };
+    const data = { getData: (kind: string) => (kind === "text/plain" ? text : kind === "text/html" ? html : kind === "text/uri-list" ? uri : ""), files: [], items: [], types: ["text/plain"] };
     Object.defineProperties(event, { clipboardData: { value: data }, dataTransfer: { value: data }, clientX: { value: 0 }, clientY: { value: 0 } });
     await act(async () => {
       prose.dispatchEvent(event);
@@ -116,7 +116,7 @@ describe("a pasted key", () => {
     const states: string[] = [];
     const observer = new MutationObserver(() => states.push(document.body.innerHTML));
     observer.observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true });
-    await view.transfer("paste", "Deploy with sk-\u202Eproj-99887766554433221100abcd now");
+    await view.transfer("paste", "Deploy with sk-\u202Eproj-998877\u200B665544\u00AD33221100abcd now");
     flushComposerDraftPersistence();
     observer.disconnect();
     expect(view.text()).toBe("");
@@ -205,6 +205,9 @@ describe("a pasted key", () => {
     await view.transfer(type, "harmless", "<p>use " + KEY + "</p>");
     await choose("redact");
     expect(view.text()).toBe("use [REDACTED:github-token]");
+    await view.transfer(type, "", "", "https://example.com/?key=" + KEY);
+    await choose("cancel");
+    expect(view.text()).toBe("use [REDACTED:github-token]");
   });
 
   it("is refused as the name of the entry, and nothing is saved", async () => {
@@ -212,7 +215,7 @@ describe("a pasted key", () => {
     await view.transfer("paste", KEY);
     await choose("save");
     const name = document.querySelector<HTMLInputElement>("[data-composer-secret-shield] input")!;
-    for (const refused of [OTHER_KEY, "MY KEY]"]) {
+    for (const refused of [KEY, "MY-" + KEY, OTHER_KEY, "glpat-AbCdEf1234567890GhIjKl", "MY KEY]"]) {
       name.value = refused;
       await choose("save");
       expect(document.querySelector("[data-shield-problem]")).not.toBeNull();

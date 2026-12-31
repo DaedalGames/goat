@@ -1,7 +1,6 @@
 // Takes a key that the person wants to give the agent. The bar above the editor then asks where it goes.
 import { useId, useState } from "react";
 import { readSingleSecretPaste } from "@goat2/client/secret-paste";
-import { isValidPendingKeyName } from "@goat2/client/secret-names";
 import { useWebT } from "../i18n/index.ts";
 import { useProtectedSecret } from "../lib/useProtectedSecret.ts";
 import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
@@ -21,6 +20,7 @@ import {
   DialogTitle,
 } from "../components/ui/dialog";
 import { Input } from "../components/ui/input";
+import { isSafeSecretName } from "./composerSecretIsolation.ts";
 import { raiseSecretShield, type ShieldRelease } from "./composerSecretShield.ts";
 import { closeAddSecretDialog } from "./composerSecretUi.ts";
 
@@ -62,8 +62,9 @@ function AddSecretForm({
   const reference = readReference(value, account);
   const trimmedValue = reference ?? value.trim();
   const isReference = reference !== null;
-  const nameInvalid = name.trim() !== "" && !isValidPendingKeyName(name.trim());
-  const canAdd = trimmedValue !== "" && isValidPendingKeyName(name.trim());
+  const nameSafe = isSafeSecretName(name.trim(), trimmedValue === "" ? [] : [trimmedValue]);
+  const nameInvalid = name.trim() !== "" && !nameSafe;
+  const canAdd = trimmedValue !== "" && nameSafe;
 
   // One paste of NAME=value, or of a known key, fills both fields. A name the person typed is kept.
   const changeValue = (next: string) => {

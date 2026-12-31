@@ -1,7 +1,7 @@
 // Finds keys in composer text that are certain to be keys, with the shared redaction rules and the paste scanner.
 import { findSecretSpans } from "@goat2/secret-redaction/text";
 import { looksRandom, scanPastedSecrets } from "@goat2/client/secret-paste";
-import { createNameAllocator } from "@goat2/client/secret-names";
+import { createNameAllocator, isValidPendingKeyName } from "@goat2/client/secret-names";
 import { validateSecretName } from "../settings/secrets/types.ts";
 import type { WebTranslationKey } from "../i18n/index.ts";
 
@@ -268,18 +268,7 @@ export function findComposerSecrets(text: string): ReadonlyArray<ComposerSecretM
   });
 }
 
-/** The text with every key replaced by what the function returns for it. */
-export function replaceComposerSecrets(
-  text: string,
-  matches: ReadonlyArray<ComposerSecretMatch>,
-  replacement: (match: ComposerSecretMatch) => string,
-): string {
-  let cursor = 0;
-  const parts: string[] = [];
-  for (const match of matches) {
-    parts.push(text.slice(cursor, match.start), replacement(match));
-    cursor = match.end;
-  }
-  parts.push(text.slice(cursor));
-  return parts.join("");
+/** A name that the agent may read: it is no key, holds none, and is no part of the value that it stands for. */
+export function isSafeSecretName(name: string, values: ReadonlyArray<string>): boolean {
+  return isValidPendingKeyName(name) && findComposerSecrets(name).length === 0 && !values.some((value) => name.includes(value) || (name.length >= 8 && value.includes(name)));
 }

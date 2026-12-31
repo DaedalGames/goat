@@ -1,5 +1,7 @@
 import { expect, it } from "vitest";
-import { findComposerSecrets, formatMaskedSecretPreview, replaceComposerSecrets } from "./composerSecretIsolation.ts";
+import { findComposerSecrets, formatMaskedSecretPreview, isSafeSecretName } from "./composerSecretIsolation.ts";
+import { normalizeComposerSecretScope, threadKeyForSecretScope } from "./composerSecretScope.ts";
+import { beginShieldCheck, dropSecretShield, replaceComposerSecrets } from "./composerSecretShield.ts";
 
 const OPENAI = "sk-proj-1234567890abcdef9876";
 const GITHUB = "ghp_1234567890abcdefghij432100";
@@ -24,4 +26,21 @@ it("shows no inner part of a key and nothing of a private key", () => {
   expect(formatMaskedSecretPreview(OPENAI, "openai-style-key")).toBe("sk-••••9876");
   expect(formatMaskedSecretPreview("-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----", "pem-private-key-block")).toBe("PEM •••• KEY");
   expect(formatMaskedSecretPreview("short", "bearer-auth")).toBe("••••••••");
+});
+
+it("takes a name only when it gives nothing of the value away", () => {
+  expect(isSafeSecretName("DEPLOY", ["correct-horse-battery"])).toBe(true);
+  for (const name of ["correct-horse-battery", "horse-battery", "X_correct-horse-battery"]) expect(isSafeSecretName(name, ["correct-horse-battery"]), name).toBe(false);
+});
+
+it("knows the thread of each composer, and that a bot, an edit and a new thread have none", () => {
+  const thread = (identity: string | null) => threadKeyForSecretScope(normalizeComposerSecretScope(identity, "i"));
+  expect(["thread:thr_1:draft", "side:thr_2:draft"].map(thread)).toEqual(["thr_1", "thr_2"]);
+  expect(["bot:b1:draft", "thread:thr_1:msg_9", "thread:new:draft", null].map(thread)).toEqual([null, null, null, null]);
+});
+
+it("forgets a paste that is still being checked when its composer closes", () => {
+  const [closed, open] = [beginShieldCheck("draft:a"), beginShieldCheck("draft:b")];
+  dropSecretShield("draft:a");
+  expect([closed(), open()]).toEqual([false, true]);
 });

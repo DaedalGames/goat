@@ -39,10 +39,12 @@ secret. The agent could not use the placeholder without asking.
 **Now.** Text with a key does not enter the editor. A bar above it offers four choices: save to the Vault, hold for one use, paste with
 the key replaced, or paste as it is. An open card for one value adds a fifth, and Cancel forgets the paste.
 
-- The plain text and the formatted content are both checked, because the editor inserts the formatted one.
-- A key is refused as the name of its entry, since the message carries that name. Names are checked before anything is saved.
+- The plain text, the formatted content and a bare link are all checked, because the editor can insert any of them. Characters without a
+  width cannot split a key.
+- A name is refused when it is a key, holds one or gives part of the value away, since the message carries that name. Names are checked
+  before anything is saved.
 - While a card locks the message, the text keeps waiting. A second paste waits behind the first.
-- A copied page cannot forge a chip: its reference has to be the one that the chip shows.
+- A copied page cannot forge the chip of a saved key: its reference has to be the one that the chip shows.
 - Only known key shapes count. A `NAME=value` line without one is ordinary text.
 - A saved key stands in the message as `vault:NAME`, a held one as the host's own `secret-ref:` id, sent without a wrapper. Both are
   one chip. The same text typed by hand stays text.
@@ -56,6 +58,8 @@ the key replaced, or paste as it is. An open card for one value adds a fifth, an
 
 - A key that a person types by hand is not stopped before sending yet, and prompt history still keeps what was sent. Both come next.
 - The viewer of a collapsed paste takes a key without a question, as before.
+- The language of a pasted code block and the address behind a copied tab chip are not checked.
+- A held reference inside a code block is plain text, so a restored draft drops it.
 - An undecided paste is lost when the person opens another thread.
 - Saving uses the Vault of the connected host, also for a thread on another machine.
 - A cloud start no longer stops for a key reference: its check looks for the old placeholder. The change needs the Rust side of the same

@@ -72,7 +72,7 @@ function ShieldChoices({ scopeKey, shield, disabled, onInsertText }: ShieldBarPr
       <div className="flex items-start gap-1.5">
         <LockIcon className="mt-px size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
         <p id={titleId} role="alert" className="min-w-0 flex-1">{t(shield.purpose === "paste" ? "composer.shield.pasteTitle" : "composer.shield.sendTitle")}</p>
-        <Button type="button" size="icon-micro" variant="ghost-muted" disabled={busy} aria-label={t("composer.secretCancel")} data-shield-action="cancel" onClick={() => dropSecretShield(scopeKey, shield.id)}>
+        <Button type="button" size="icon-xs" variant="ghost-muted" disabled={busy} aria-label={t("composer.secretCancel")} data-shield-action="cancel" onClick={() => dropSecretShield(scopeKey, shield.id)}>
           <XIcon aria-hidden="true" />
         </Button>
       </div>

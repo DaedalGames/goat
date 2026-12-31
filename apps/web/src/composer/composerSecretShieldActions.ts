@@ -1,11 +1,11 @@
 // Saves or holds the keys of a waiting text and then releases it. Kept apart from the bar, so that no value passes through a
 // component.
 import type { CommandResult } from "@goat2/client";
-import { isValidPendingKeyName } from "@goat2/client/secret-names";
 import type { ThreadId } from "@goat2/contracts-rs";
 import type { HostClient } from "../host/client.ts";
 import type { WebTranslationKey } from "../i18n/index.ts";
 import { isSecretChipExpired, type SecretChipAttrs } from "./composerSecretAtom.ts";
+import { isSafeSecretName } from "./composerSecretIsolation.ts";
 import { isShieldWaiting, releaseWithChips, shieldedValues, shieldProgress, type SecretShield, type ShieldRelease } from "./composerSecretShield.ts";
 
 /** What the bar says when a key got no reference. The text keeps waiting. */
@@ -46,7 +46,8 @@ async function attachAll(scopeKey: string, shield: SecretShield, insert: ShieldR
 export function saveShieldedKeys(scopeKey: string, shield: SecretShield, insert: ShieldRelease, client: HostClient | null, names: FormData, description: string): Promise<ShieldProblem | null> {
   const nameOf = (key: string) => String(names.get(key) ?? "").trim() || key;
   // Checked before anything is saved: the message carries the name, so a key pasted as a name would reach the agent.
-  if (shield.keys.some((key) => !isValidPendingKeyName(nameOf(key.name)))) return Promise.resolve({ key: "composer.secretNameInvalid" });
+  const values = [...shieldedValues(shield.id).values()];
+  if (shield.keys.some((key) => !isSafeSecretName(nameOf(key.name), values))) return Promise.resolve({ key: "composer.secretNameInvalid" });
   return attachAll(scopeKey, shield, insert, "save", async (key, value) => {
     const name = nameOf(key);
     const { createHostSecretsStore } = await import("../settings/secrets/hostAdapter.ts");
