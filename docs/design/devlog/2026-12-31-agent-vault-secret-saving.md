@@ -29,7 +29,8 @@ Base `c848569e7c`, read on 2026-12-31. `goat2` at `3e27e091ce` (#8054 and #8076 
   owner's rule for the secret asks.
 - JUN, 2026-12-31: agents may not rotate or delete an item that is never shared (`secret_never_shared`). They may do it with the keys of
   media and speech providers, as with any other key.
-- While a person has the Vault locked, a save and a deletion answer `vault_locked` and change nothing.
+- While a person has the Vault locked, a save and a deletion answer `vault_locked` and change nothing. When the second step of a deletion
+  fails, for example because the Vault was locked in between, the answer is `partly_deleted`, and the same call finishes it.
 - Decode errors are fixed text. The key store and the reservation map get a digest of the value. The value is also a live redaction
   value until the run ends.
 - The three saving tools are refused inside `goat_run`, and their arguments leave no summary.

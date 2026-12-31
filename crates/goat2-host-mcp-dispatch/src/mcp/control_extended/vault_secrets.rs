@@ -11,6 +11,7 @@ enum Refusal {
     Vault(VaultError),
     NeverShared,
     OtherSite,
+    PartlyDeleted,
 }
 
 impl From<VaultError> for Refusal {
@@ -28,6 +29,14 @@ impl From<Refusal> for SurfaceResult {
                 return refusal::denied(
                     "secret_never_shared",
                     "The person never shares this secret with agents, so only they can change or delete it.",
+                );
+            }
+            Refusal::PartlyDeleted => {
+                return Self::err(
+                    ErrorCode::Conflict,
+                    "partly_deleted",
+                    "The value is gone, but its name is still listed. Make the same call again to finish.",
+                    true,
                 );
             }
             Refusal::OtherSite => {
@@ -190,8 +199,11 @@ pub(super) async fn handle_delete(host: &Host, caller: &Caller, args: Value) -> 
         let entry = find_for_agent(vault, &args.name)?.ok_or(VaultError::NotFound)?;
         // revoke checks no kind. rotate refuses a login, a card and a code generator by the sealed record.
         vault.rotate(&entry.id, "deleted".into())?;
-        vault.revoke(&entry.id)?;
-        Ok(entry)
+        // A person may lock the Vault or remove the entry in between.
+        match vault.revoke(&entry.id) {
+            Ok(_) | Err(VaultError::NotFound) => Ok(entry),
+            Err(_) => Err(Refusal::PartlyDeleted),
+        }
     });
     match deleted.await {
         Ok(entry) => reply(host, "deleted", &entry),

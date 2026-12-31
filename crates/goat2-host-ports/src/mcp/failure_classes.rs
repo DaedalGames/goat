@@ -81,7 +81,7 @@ pub fn class_of(reason: &str) -> Option<FailureClass> {
         // A peer that cannot record a call's key refuses it before changing anything.
         "receipt_store_unavailable" => before(Unavailable),
         "vault_unavailable" => before(Unavailable),
-        "vault_locked" => before(FailedPrecondition),
+        "vault_locked" => fixable(FailedPrecondition),
         "remote_hosts_unavailable" => before(Unavailable),
         "machine_not_found" => before(NotFound),
         "ambiguous_host" => before(InvalidRequest),
@@ -389,8 +389,8 @@ pub fn class_of(reason: &str) -> Option<FailureClass> {
         // queued_run.start (core actor check_queued_start): decided by the thread's actor before
         // anything starts.
         "thread_running" => before(FailedPrecondition),
-        // A move that stopped halfway: the same key runs again and moves the rest.
-        "partly_moved" => FailureClass {
+        // A move or a deletion that stopped halfway: the same key runs again and does the rest.
+        "partly_moved" | "partly_deleted" => FailureClass {
             code: Conflict,
             nothing_ran: false,
             releases_key: true,

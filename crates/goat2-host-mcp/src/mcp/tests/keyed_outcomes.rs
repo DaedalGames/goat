@@ -424,6 +424,15 @@ fn settlement_follows_v1_failure_classes() {
             err(ErrorCode::Conflict, "partly_moved", true),
             Settle::Release,
         ),
+        // secret.delete the same way, and a Vault that a person unlocks first.
+        (
+            err(ErrorCode::Conflict, "partly_deleted", true),
+            Settle::Release,
+        ),
+        (
+            err(ErrorCode::FailedPrecondition, "vault_locked", false),
+            Settle::Release,
+        ),
         // control.run lost an approval before its first step: the same key runs once a person approved again.
         (
             err(ErrorCode::Conflict, "approval_ended", true),
