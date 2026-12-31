@@ -534,7 +534,7 @@ async fn broker_handles_multiprofile_superseding_and_2mib_chunked_rpc() {
         let soon = Instant::now() + Duration::from_secs(5);
         let typing = handle.send_cdp_call(&key_a2, 42, session, method, json!({}), soon);
         let (typed, ()) = tokio::join!(typing, async {
-            let request = next_request(&mut ext_a2).await;
+            let request = read_json::<Value>(&mut ext_a2).await;
             assert_eq!(request["loaderId"], loader);
             answer(&mut ext_a2, &request, json!({"ok": true, "result": {}})).await;
         });
