@@ -28,6 +28,7 @@ import {
   toggleThreadRightPanel,
 } from "../surfaces.shell.ts";
 import type { HostClient } from "../host/client.ts";
+import { readLocalNodeId, type FleetWatchable } from "../fleet/fleetSnapshot.ts";
 import type { BotRowData } from "../host/store.ts";
 import { botThreadKey } from "../host/cardSelectors.ts";
 import { SETTINGS_GENERAL_PATH } from "../settings/SettingsMode.tsx";
@@ -109,7 +110,7 @@ export interface DailyShortcutStateSnapshot {
 
 export interface DailyShortcutDispatchDeps {
   readonly state: DailyShortcutStateSnapshot;
-  readonly client: Pick<HostClient, "command"> & Partial<Pick<HostClient, "remoteThreadCommands">>;
+  readonly client: Pick<HostClient, "command"> & Partial<Pick<HostClient, "remoteThreadCommands">> & FleetWatchable;
   readonly setUi: (patch: Partial<UiState> | ((prev: UiState) => Partial<UiState>)) => void;
   readonly toggleSidebar: () => void;
   readonly toggleSidebarActivity?: (() => void) | undefined;
@@ -144,7 +145,7 @@ export interface DispatchableKeyboardEvent extends ShortcutKeyEventLike {
 
 function resolveVisibleThreadIds(
   doc: Document | null,
-  cur: DailyShortcutStateSnapshot,
+  { state: cur, client }: DailyShortcutDispatchDeps,
 ): string[] {
   if (hasMountedSidebarThreadList(doc)) {
     const ids = visibleSidebarThreadIds(doc);
@@ -153,6 +154,7 @@ function resolveVisibleThreadIds(
   }
   return deriveSidebarThreadIds({
     cards: cur.cards,
+    localNodeId: readLocalNodeId(client),
     projects: cur.projects,
     activeThreadId: cur.ui.threadId,
     foldOpen: cur.ui.threadsFoldOpen ?? false,
@@ -414,7 +416,7 @@ export function dispatchDailyShortcut(
     case "previous_thread":
     case "next_thread": {
       if (cur.ui.mode !== "threads") return false;
-      const visibleIds = resolveVisibleThreadIds(doc, cur);
+      const visibleIds = resolveVisibleThreadIds(doc, deps);
       const targetId = resolveAdjacentThreadId({
         threadIds: visibleIds,
         currentThreadId: openRowKey(cur.ui),
@@ -618,7 +620,7 @@ export function dispatchDailyShortcut(
     case "jump_slot": {
       // Cmd+1..9 is the inner sidebar's Nth item, top to bottom; the far-left rail has its own chord (jump_rail).
       if (cur.ui.mode === "threads") {
-        const opened = jumpToSidebarSlot(doc, action.index, () => resolveVisibleThreadIds(doc, cur), key => deps.setUi(placeOfRow(key)));
+        const opened = jumpToSidebarSlot(doc, action.index, () => resolveVisibleThreadIds(doc, deps), key => deps.setUi(placeOfRow(key)));
         if (opened) event.preventDefault();
         return opened;
       }

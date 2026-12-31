@@ -814,6 +814,7 @@ function rootIdOf(
 
 export interface DeriveSidebarThreadIdsInput {
   readonly cards: Readonly<Record<string, ThreadCard>>;
+  readonly localNodeId?: string | null;
   readonly projects?: ReadonlyArray<Project> | undefined;
   readonly activeThreadId: string | null;
   readonly foldOpen?: boolean | undefined;
@@ -875,7 +876,7 @@ export function deriveSidebarThreadIds(input: DeriveSidebarThreadIdsInput): stri
     ranked.set(card, hasAttention ? 0 : isWorking ? 1 : unread ? 2 : null);
   }
 
-  const groups = groupSidebarCards(ranked, input.cards, activeId, nowMs);
+  const groups = groupSidebarCards(ranked, input.cards, activeId, nowMs, input.localNodeId ?? null);
   const activeRootId = groups?.activeRoot ?? activeId;
   const priority: (ReturnType<typeof sidebarSortFields> & { rank: number })[] = [];
   const pinned: ThreadCard[] = [];

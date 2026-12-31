@@ -446,10 +446,8 @@ describe("W8-4 GOAT 1 daily shortcut parity & custom keybindings dispatch", () =
   });
 
   it("dispatches modelPicker.toggle, thread.previous/next, thread.pin, thread.settle, thread.copyReference, and editor.openFavorite", async () => {
-    const list = document.createElement("div");
-    list.setAttribute("data-goat2-thread-list", "");
-    list.innerHTML = ["t1", "t2", "t3"].map(id => `<div data-sidebar-row="goat2-local:${id}"></div>`).join("");
-    document.body.append(list);
+    const rows = ["t1", "t2", "t3"].map(id => `<div data-sidebar-row="goat2-local:${id}"></div>`);
+    document.body.innerHTML = `<div data-goat2-thread-list>${rows.join("")}</div>`;
 
     const t1 = makeCard("t1", {
       projectId: "proj-1",
@@ -652,10 +650,8 @@ describe("W8-4 GOAT 1 daily shortcut parity & custom keybindings dispatch", () =
     }
     expect(dispatchDailyShortcut(dispatchableEvent("}", { metaKey: true, shiftKey: true, code: "BracketRight" }), deps)).toBe(true);
     expect(uiPatches.at(-1)).toEqual({ mode: "threads", threadId: remote, nativeAgent: null });
-    expect(dispatchForwardedCommand("thread.jump.3", deps)).toBe(true);
-    expect(uiPatches.at(-1)?.externalJobId).toBe("job");
-    expect(dispatchForwardedCommand("thread.jump.1", deps)).toBe(true);
-    expect(uiPatches.at(-1)).toEqual({ mode: "threads", threadId: "t1", nativeAgent: null });
+    expect(dispatchForwardedCommand("thread.jump.3", deps) && uiPatches.at(-1)?.externalJobId).toBe("job");
+    expect(dispatchForwardedCommand("thread.jump.1", deps) && uiPatches.at(-1)).toEqual({ mode: "threads", threadId: "t1", nativeAgent: null });
   });
 
   it("falls back to 'Thread' label in copyThreadReferenceMarkdown when card title is empty or whitespace", async () => {

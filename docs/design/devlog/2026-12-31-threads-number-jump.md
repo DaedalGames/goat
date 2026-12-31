@@ -21,6 +21,10 @@ functions and keeps explicitly reopened threads above the settled shelf. A secon
 `7fc9c8644d1` found that a manually grouped child could take a root slot after hiding the sidebar.
 The regression reproduced with a reopened child above an older root. The shortcut now uses the
 sidebar's existing group fold, expansion state and page limits for related rows.
+Review of `1e89245ee5a` exposed two more cases. A hidden worker could launch a child that was
+counted separately, and a missing remote launcher could be mistaken for a local one. Both failed
+in `ui-state/shortcuts.identity.test.ts`. The fix keeps the hidden owner chain available to the
+shared fold and passes the local node ID that the visible list uses.
 
 ## Verification
 

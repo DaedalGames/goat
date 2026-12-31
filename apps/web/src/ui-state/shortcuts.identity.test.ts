@@ -9,8 +9,14 @@ it("keeps remote ancestor attention and shortcut identity separate from a local 
   const local = make("parent");
   const remote = { ...make("parent"), machine };
   const child = { ...make("child"), kind: "worker" as const, machine, parent: { threadId: "parent", byItemId: "i" }, needsYou: { kind: "approval", summary: "Approve" } };
-  const ids = deriveSidebarThreadIds({ cards: { parent: local, [threadKey(remote.id, machine)]: remote, [threadKey(child.id, machine)]: child }, activeThreadId: null });
-  expect(ids).toEqual([threadKey("parent", machine)]);
+  const launch = (threadId: string, environmentId: string) => ({ kind: "launch" as const, threadId, environmentId, environmentLabel: null, threadTitle: null });
+  const launched = { ...make("launched"), settledOverride: "active" as const, launchedBy: launch("child", "remote") };
+  const missing = { ...make("missing"), settledOverride: "active" as const, launchedBy: launch("local-only", "absent") };
+  const owner = threadKey(remote.id, machine);
+  const cards = { parent: local, [owner]: remote, [threadKey(child.id, machine)]: child, "local-only": make("local-only") };
+  const input = { activeThreadId: null, localNodeId: "here" };
+  expect(deriveSidebarThreadIds({ ...input, cards })).toEqual([owner]);
+  expect(deriveSidebarThreadIds({ ...input, cards: { ...cards, launched, missing } })).toEqual([owner, "missing"]);
 });
 
 it("parses a settled row's sort time at most once while ordering shortcuts", () => {

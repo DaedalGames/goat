@@ -1,8 +1,9 @@
 // Keyboard slots for Cmd+1..9 (inner sidebar) and Cmd+Option+1..9 (far-left rail), read from the DOM in visual order.
 import { splitScopedKey, scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
 import { cardSnoozed, cloudThreadKeyParts } from "@goat2/client";
-import { foldLaunchedThreads, launchAncestorKeys, liftedPriorityRank, shownLaunchChildren } from "@goat2/client/runtime/state/launchFold";
+import { launchAncestorKeys, liftedPriorityRank, shownLaunchChildren } from "@goat2/client/runtime/state/launchFold";
 import { cardShell } from "../sidebar/cardShell.ts";
+import { foldLaunchedThreadsByFamily } from "../sidebar/launchFoldFamilies.ts";
 import { launchPages } from "../sidebar/launchGroupShowMore.ts";
 import { readLaunchGroupExpansion } from "../components/sidebar/useLaunchGroups.ts";
 import type { ThreadCard } from "@goat2/contracts-rs";
@@ -95,26 +96,31 @@ const cardKey = (card: ThreadCard) => scopedThreadKey(scopeThreadRef(card.machin
 /** Use the sidebar's fold only for families. Unrelated cards need no shell decoding on a key press. */
 export function groupSidebarCards(
   ranked: ReadonlyMap<ThreadCard, 0 | 1 | 2 | null>, cards: Readonly<Record<string, ThreadCard>>,
-  active: string | null, nowMs: number,
+  active: string | null, nowMs: number, localNodeId: string | null,
 ) {
-  const related = new Set<string>();
+  const related = new Set<ThreadCard>();
   for (const card of ranked.keys()) {
-    if (card.pinnedAt != null) continue;
+    if (card.pinnedAt != null || card.organizedParentThreadId === null) continue;
     const parentKey = card.organizedParentThreadId !== undefined
-      ? card.organizedParentThreadId === null ? null : threadKey(card.organizedParentThreadId, card.machine)
-      : card.launchedBy ? resolveLauncherOwnerKey(card, card.launchedBy, cards) : null;
-    if (parentKey !== null) {
-      related.add(threadKey(card.id, card.machine));
-      related.add(parentKey);
+      ? threadKey(card.organizedParentThreadId, card.machine)
+      : card.launchedBy && resolveLauncherOwnerKey(card, card.launchedBy, cards, localNodeId);
+    if (!parentKey) continue;
+    related.add(card);
+    // A hidden subagent can launch a visible thread under its owner's row.
+    let parent = cards[parentKey];
+    while (parent && !related.has(parent)) {
+      related.add(parent);
+      if (!parent.parent) break;
+      parent = cards[threadKey(parent.parent.threadId, parent.machine)];
     }
   }
   if (!related.size) return null;
-  const family = [...ranked.keys()].filter(card => related.has(threadKey(card.id, card.machine))).flatMap(card => {
-    const shell = cardShell(card, cards);
+  const family = [...related].flatMap(card => {
+    const shell = cardShell(card, cards, localNodeId);
     return shell ? [{ ...shell, card }] : [];
   });
-  const fold = foldLaunchedThreads({
-    visible: family, all: family, now: new Date(nowMs).toISOString(),
+  const fold = foldLaunchedThreadsByFamily({
+    visible: family.filter(row => ranked.has(row.card)), all: family, now: new Date(nowMs).toISOString(),
     snoozed: row => cardSnoozed(row.card, nowMs), unseen: row => ranked.get(row.card) === 2,
   });
   const routeCard = active ? cards[active] : undefined;
