@@ -1791,16 +1791,10 @@ async fn the_sessions_own_ack_stops_both_guards() {
 
 #[tokio::test]
 async fn a_message_during_a_bot_turn_is_steered_in_when_the_engine_can() {
-    let t = setup().await;
+    let t = setup_quiet().await;
     let id = launch(&t, "s-1", "start the long thing").await;
     say_default(&t, &id, "s-2", "also, what time is it?").await;
-    eventually("steered", || {
-        t.fake
-            .calls()
-            .iter()
-            .any(|c| matches!(c, FakeCall::Steer { thread_id, .. } if thread_id == &id))
-    })
-    .await;
+    eventually("steered", || !t.fake.steer_inputs(&id).is_empty()).await;
     // The engine is told the message arrived mid-turn; the log keeps the person's words.
     let steered = t
         .fake
@@ -1846,13 +1840,11 @@ async fn a_message_during_a_bot_turn_is_steered_in_when_the_engine_can() {
     let over = send_to_user(&t, &me, NotifyKind::Result, "again").await;
     assert!(matches!(over, SurfaceResult::Error { ref error } if error.reason == "already_sent"));
     t.fake.finish_turn(&id, "It is noon.");
-    eventually("idle", || !running(&t, &id)).await;
-    tokio::time::sleep(Duration::from_millis(1_000)).await;
-    assert_eq!(
-        notified(&t, &id).len(),
-        6,
-        "no host line for answered messages"
-    );
+    eventually("finished", || !finished(&t, &id).is_empty()).await;
+    // The guards run after `run.finished`, under the thread's fence. None is left that could still write a line.
+    drop(t.host.fence_lock(&id).lock().await);
+    assert_eq!(goat2_host::bot::guards::tracked(&t.host), (0, 0));
+    assert_eq!(notified(&t, &id).len(), 6, "an extra host line");
 }
 
 #[tokio::test]
@@ -2576,9 +2568,12 @@ async fn a_steer_the_engine_cancels_keeps_its_guard_for_the_next_run() {
 #[tokio::test]
 async fn one_host_line_is_the_receipt_of_every_message_of_the_run() {
     let t = setup().await;
+    // A host line waits for this fence, so on a slow machine too the first one finds both messages in the run.
+    let fence = t.host.fence_lock(&bot(&t).1).lock_owned().await;
     let id = launch(&t, "tm-1", "think about it").await;
-    tokio::time::sleep(Duration::from_millis(250)).await;
     say_default(&t, &id, "tm-2", "and this too").await;
+    eventually("steered", || !t.fake.steer_inputs(&id).is_empty()).await;
+    drop(fence);
     // No steps, no reply: the first 55 s line tells the person about both messages.
     let working = || {
         notified(&t, &id)
