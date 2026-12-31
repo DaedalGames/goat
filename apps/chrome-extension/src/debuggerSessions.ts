@@ -316,6 +316,26 @@ export async function handleDebuggerDetachHelper(
     return;
   }
 
+  await takeTabBack(ctx, tabId);
+}
+
+/** Tells whether the tab is gone, or shows a PDF or a browser page, where it stays GOAT's but unattached, and reports it. */
+function endedWith(ctx: SessionHelperContext, tabId: number, tab: chrome.tabs.Tab | null): boolean {
+  const isWithheld =
+    tab !== null &&
+    ctx.api.isDrivenTab?.(tabId) === true &&
+    (classifyWithheldTabUrl(tab.pendingUrl).withheld || classifyWithheldTabUrl(tab.url).withheld);
+  if (tab !== null && !isWithheld) return false;
+  if (tab === null) ctx.setTabState(tabId, "closed");
+  else ctx.markTabWithheld(tabId, tab.pendingUrl ?? tab.url);
+  ctx.revokeVaultForTab?.(tabId);
+  ctx.callbacks.emitCdpDetach({ v: PROTOCOL_VERSION, t: "cdp.detach", tabId, reason: "target_closed" });
+  if (tab === null) ctx.callbacks.emitTabRemoved({ v: PROTOCOL_VERSION, t: "tab.removed", tabId });
+  return true;
+}
+
+/** Attaches again to a tab that lost its debugger by itself, and answers the commands that wait for that. */
+async function takeTabBack(ctx: SessionHelperContext, tabId: number): Promise<void> {
   // Registered before anything is awaited, so that no command takes the tab beside this attempt.
   let resolveWaiter: (ok: boolean) => void = () => {};
   const waiterPromise = new Promise<boolean>((resolve) => {
@@ -341,21 +361,7 @@ export async function handleDebuggerDetachHelper(
       mayGoOn = true;
       return true;
     };
-    /** Ends the attempt when the tab is gone, or shows a PDF or a browser page, where it stays GOAT's but unattached. */
-    const endedWith = (tab: chrome.tabs.Tab | null): boolean => {
-      const isWithheld =
-        tab !== null &&
-        ctx.api.isDrivenTab?.(tabId) === true &&
-        (classifyWithheldTabUrl(tab.pendingUrl).withheld || classifyWithheldTabUrl(tab.url).withheld);
-      if (tab !== null && !isWithheld) return false;
-      if (tab === null) ctx.setTabState(tabId, "closed");
-      else ctx.markTabWithheld(tabId, tab.pendingUrl ?? tab.url);
-      ctx.revokeVaultForTab?.(tabId);
-      ctx.callbacks.emitCdpDetach({ v: PROTOCOL_VERSION, t: "cdp.detach", tabId, reason: "target_closed" });
-      if (tab === null) ctx.callbacks.emitTabRemoved({ v: PROTOCOL_VERSION, t: "tab.removed", tabId });
-      return true;
-    };
-    if (endedWith(await ctx.api.getTab(tabId).catch(() => null))) return;
+    if (endedWith(ctx, tabId, await ctx.api.getTab(tabId).catch(() => null))) return;
 
     const reattachStart = ctx.clock.monoNow();
     const losses = (ctx.recentLosses.get(tabId) ?? []).filter((at) => reattachStart - at < REATTACH_MS);
@@ -418,7 +424,7 @@ export async function handleDebuggerDetachHelper(
     }
 
     const finalTab = tabStillAlive ? await ctx.api.getTab(tabId).catch(() => null) : null;
-    if (isOvertaken() || endedWith(finalTab) || isSettled()) return;
+    if (isOvertaken() || endedWith(ctx, tabId, finalTab) || isSettled()) return;
     ctx.setTabState(tabId, "detached_idle");
     ctx.callbacks.emitCdpDetach({ v: PROTOCOL_VERSION, t: "cdp.detach", tabId, reason: "target_closed" });
   } finally {
