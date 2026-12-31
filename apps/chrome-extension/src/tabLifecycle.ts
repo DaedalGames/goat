@@ -226,6 +226,7 @@ export class TabLifecycleManager {
       new BridgeOperationError({ code: "open_tab_failed", message, nothingSent });
     // Rejects when no tab came to be, for example while the browser has no window.
     const created = await this.api.createTab({ url, active: false }).catch((err: unknown) => {
+      this.assertStillWanted(withdrawals, true);
       throw failed(toErrorMessage(err), true);
     });
     const tabId = created.id;
