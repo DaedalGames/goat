@@ -55,7 +55,6 @@ import { askText, NEW_THREAD_COMPOSER, useMainComposer } from "./mainComposer.ts
 import { useAgentsSelect } from "../agents/useAgents.ts";
 import { useWebLocale, webT, useWebT, type WebTranslationKey } from "../i18n/index.ts";
 import { findAgentEntry } from "../agents/workflowAgents.ts";
-import { useAgentHistory } from "../agents/useAgentHistory.ts";
 import { agentName as agentTitleName } from "../agents/agentTitle.ts";
 import type { AgentEntry } from "../agents/model.ts";
 import { EMPTY_CARDS } from "./thread-mode/constants.ts";
@@ -322,7 +321,6 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
     nativeAgent: nativeKey === null ? undefined : findAgentEntry(projection.entries, nativeKey),
   }), (a, b) => a.total === b.total && a.complete === b.complete && a.nativeAgent === b.nativeAgent);
   const nativeAgent = panelAgents.nativeAgent?.origin === "provider_native" ? panelAgents.nativeAgent : undefined;
-  const { error: nativeHistoryError } = useAgentHistory(client, nativePlace?.parentThreadId ?? null);
   useLayoutEffect(() => {
     if (nativePlace || parentScroll.current?.threadId !== ui.threadId || parentScroll.current.atEnd) return;
     const scroll = parentColumn.current?.querySelector<HTMLElement>(".messages-timeline-scroll");
@@ -713,7 +711,11 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
             }, notice: sideChats.notice === null ? null : { text: sideChats.notice, dismiss: sideChats.dismissNotice } } : {})} />
           </V1StartedThreadCanvas>)}
         </div>
-        {nativePlace && <div style={{ position: "absolute", inset: 0, display: "flex", flexDirection: "column" }}>{nativeAgent ? <PanelThreadContext value={ui.threadId}><LazyNativeAgentView key={nativeAgent.key} initial={nativeAgent} client={client} providers={providers ?? []} onParent={() => setUi({ nativeAgent: null })} /></PanelThreadContext> : <div role="status">{nativeHistoryError ?? webT(panelAgents.complete ? "thread.agentActivityUnavailable" : "thread.agentActivityLoading", undefined, modeLocale)}</div>}</div>}
+        {nativePlace && <div style={{ position: "absolute", inset: 0, display: "flex", flexDirection: "column" }}><PanelThreadContext value={ui.threadId}>
+          <Suspense fallback={<div role="status">{webT("thread.agentActivityLoading", undefined, modeLocale)}</div>}>
+            <LazyNativeAgentView key={nativePlace.parentThreadId} threadId={nativePlace.parentThreadId} agent={nativeAgent} complete={panelAgents.complete} client={client} providers={providers ?? []} onParent={() => setUi({ nativeAgent: null })} />
+          </Suspense>
+        </PanelThreadContext></div>}
         <V1ThreadTerminal threadId={drawerThread} cwd={effectiveWritableThreadCwd(selected).cwd} composerArea={composerArea} />
       </div>} />
     </V1StartedThreadDetailsProvider>

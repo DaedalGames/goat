@@ -16,7 +16,7 @@ import '../app.css'
 import '../index.css'
 import '../lift-entry.css'
 
-async function fixture() {
+async function fixture(fullView = false) {
   const world = demoWorld()
   const parent = world.threads['t-reviewer']!
   for (const [id, thread] of Object.entries(world.threads)) if (thread.card.parent?.threadId === parent.card.id) delete world.threads[id]
@@ -36,22 +36,36 @@ async function fixture() {
   const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: 'integration' })
   const host = document.createElement('div'); host.style.cssText = 'width:1200px;height:800px'; document.body.append(host)
   const root = createRoot(host)
-  root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><ThreadMode ui={{ ...DEFAULT_UI, mode: 'threads', threadId: id }} setUi={() => {}} rail={null} lights={null} stamp={null} toggleSidebar={() => {}} /></HostProvider>)
-  await vi.waitFor(() => expect(host.querySelector('[aria-label="Toggle thread details panel"]')).not.toBeNull())
-  // The details card opens inline beside a wide thread (37d850fe); toggling it then would close it.
-  const details = () => document.querySelector<HTMLElement>('[data-thread-details-panel="inline"], [data-thread-details-panel="popover"]')
-  if (details() === null) host.querySelector<HTMLButtonElement>('[aria-label="Toggle thread details panel"]')!.click()
-  const previous = await vi.waitFor(() => {
-    const button = details()?.querySelector<HTMLButtonElement>('[aria-label="Open Previous agents in right panel"]')
-    expect(button).toBeTruthy()
-    return button!
-  })
-  previous.click()
+  const nativeAgent = fullView ? { parentThreadId: id, key: 'native:' + id + ':codex:native-1' } : null
+  root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><ThreadMode ui={{ ...DEFAULT_UI, mode: 'threads', threadId: id, nativeAgent }} setUi={() => {}} rail={null} lights={null} stamp={null} toggleSidebar={() => {}} /></HostProvider>)
+  if (!fullView) {
+    await vi.waitFor(() => expect(host.querySelector('[aria-label="Toggle thread details panel"]')).not.toBeNull())
+    // The details card opens inline beside a wide thread (37d850fe); toggling it then would close it.
+    const details = () => document.querySelector<HTMLElement>('[data-thread-details-panel="inline"], [data-thread-details-panel="popover"]')
+    if (details() === null) host.querySelector<HTMLButtonElement>('[aria-label="Toggle thread details panel"]')!.click()
+    const previous = await vi.waitFor(() => {
+      const button = details()?.querySelector<HTMLButtonElement>('[aria-label="Open Previous agents in right panel"]')
+      expect(button).toBeTruthy()
+      return button!
+    })
+    previous.click()
+  }
   await vi.waitFor(() => expect(requests).toHaveLength(1))
   const answer = (index: number, start: number, end: number, hasMore: boolean) => deliver({ type: 'page', reqId: requests[index]!.reqId, threadId: id, lines: records.slice(start - 1, end), hasMore })
   const fail = (index: number) => deliver({ type: 'error', reqId: requests[index]!.reqId, code: 'not_available', message: 'temporary' })
   return { client, host, root, requests, answer, fail, cleanup: () => { root.unmount(); useRightPanelStore.getState().removeThread(rightPanelThreadRef(id)); client.close(); host.remove() } }
 }
+
+it('recovers an unlisted native agent when restoring Full View with the panel closed', async () => {
+  const f = await fixture(true)
+  try {
+    expect(f.host.textContent).toContain('Loading agent activity')
+    f.answer(0, 1, 300, false)
+    await vi.waitFor(() => expect(f.host.querySelector('[data-chat-column] [aria-label="Agent detail"]')).not.toBeNull())
+    expect(f.host.querySelector('[aria-label="Agents"]')).toBeNull()
+    expect(f.requests).toHaveLength(1)
+  } finally { f.cleanup() }
+})
 
 it('retries failed history and restores exact counts without loading transcript', async () => {
   const f = await fixture()

@@ -12,11 +12,10 @@ import { createStopAgentsPort } from "../../agents/stopAgents.ts";
 import { AgentDetail, type LoadAgentDetail } from "../../agents/AgentDetail.tsx";
 import { loadChildThreadDetail } from "../../agents/loadChildThreadDetail.ts";
 import { loadNativeAgentDetail } from "../../agents/loadNativeDetail.ts";
-import { findAgentEntry } from "../../agents/workflowAgents.ts";
 import type { AgentEntry } from "../../agents/model.ts";
 import { type HostClient } from "../../host/client.ts";
 import "../../i18n/groups/threadView.ts";
-import { webT } from "../../i18n/index.ts";
+import { useWebT, webT } from "../../i18n/index.ts";
 
 export function AgentsPanel({ threadId, client, selectedAgentKey, selectionRevision, history, onOpenThreadKey, onOpenThread, onOpenAgent }: {
   threadId: string; client: HostClient; selectedAgentKey: string | undefined;
@@ -47,12 +46,16 @@ export function AgentsPanel({ threadId, client, selectedAgentKey, selectionRevis
 }
 
 // Native subagents have no GOAT child thread. The v1 provider bar and timeline are shown in the main column.
-export function NativeAgentView({ initial, client, onParent, providers }: { initial: AgentEntry; client: HostClient; onParent: () => void; providers: readonly import("@goat2/contracts-rs").ServerProviderEntry[] }) {
-  const projection = useAgents(client, initial.parentThreadId);
-  const agent = findAgentEntry(projection.entries, initial.key) ?? initial;
+export function NativeAgentView({ threadId, agent, complete, client, onParent, providers }: {
+  threadId: string; agent: AgentEntry | undefined; complete: boolean; client: HostClient;
+  onParent: () => void; providers: readonly import("@goat2/contracts-rs").ServerProviderEntry[];
+}) {
+  const t = useWebT();
+  const { error } = useAgentHistory(client, threadId);
+  if (!agent) return <div role="status">{error ?? t(complete ? "thread.agentActivityUnavailable" : "thread.agentActivityLoading")}</div>;
   // AgentDetail's load effect depends on it, as loadDetail above: React Compiler caches it on client.
   const load: LoadAgentDetail = async (entry, signal, onUpdate) => {
     return loadNativeAgentDetail(client, entry.parentThreadId, entry, signal, onUpdate, webT("threadView.transcriptUnavailable"));
   };
-  return <V1Boundary style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0 }}><AgentDetail agent={agent} visible nativeMain provider={providers.find(p => p.instanceId === agent.providerInstanceId) ?? null} loadDetail={load} onBack={onParent} onOpenThread={onParent} /></V1Boundary>;
+  return <V1Boundary style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0 }}><AgentDetail key={agent.key} agent={agent} visible nativeMain provider={providers.find(p => p.instanceId === agent.providerInstanceId) ?? null} loadDetail={load} onBack={onParent} onOpenThread={onParent} /></V1Boundary>;
 }

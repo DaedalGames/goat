@@ -45,3 +45,8 @@ The approved panel opens with the current thread and active workers. A searchabl
 
 - Review of `60a9060fc43cd54255def2f3f656cfac2e3791f7` and `78d36eb02b76c7532492ed68ba14d2918feb4b38` found that a worker ending during detail could switch the stepper to old results. The regression failed before the navigation change, then passed. The panel requests only one remaining page at a time while history is shown.
 - The data base is now `6d28f061b1023e15a66efcbe7b5b9854f7c5d5be`. A selection from Previous agents returns to history. The Stop tooltip and accessible name identify the current thread's subagents when launches or their descendants are visible. Preserve the existing command scope in `crates/goat2-host-core/src/core/stop_agents.rs:110–123`. Both regression assertions failed before these changes, then 5 unit and 10 browser tests passed.
+
+### Deferred panel and native view
+
+- Integrated `dde27f272537c43fc1551f7caa61e7fa28bbf4e0` via `c14553068aa768358524a404757354384a5f6005`. All graph rendering, native detail and history recovery now share the panel import. The thread header still selects the current native entry and total, even when the panel is closed. A restored native view starts recovery before looking for an unlisted agent.
+- Verified with the restored Full View case, paging and transcript tests (10 browser checks) and all seven workflow end-to-end checks. The original graph and relationship tree can be located by module in the bundle report from `node apps/web/scripts/check-entry-bundle.mjs --report <file>`. The coordinator owns the Stage 2 run.
