@@ -67,3 +67,15 @@ Observed on the implementation at `1e98ca5a77` against `bb7743ebc1`:
   reported zero findings.
 
 NOT RUN: end-to-end throughput against a live host, macOS or Windows.
+
+### Review follow-up
+
+The independent review of `bdaad6bc8d` found that a partial scan could commit text groups before
+masking them, a delayed animation could join text after the pointer stopped, and lost frames could
+strand a drag. At `72a84000d3` the recording page commits group changes only after covering them.
+A drag keeps a release for its original tab. All other input still requires a displayed picture.
+
+Observed with the extended Chromium test in `apps/desktop/src/preview/captureRedactionGenerated.test.ts`:
+a delayed join inside a closed root, a class change and recovery from an exhausted scan each failed
+the pixel check before its fix. The final run passed all 7 tests. The 70 focused Web tests also passed
+with coverage of frame loss during a drag, including a pointer release racing teardown.
