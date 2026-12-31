@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { OVERLAY_HOST_ID, buildOverlayInstallScript, buildOverlayRemoveScript, buildOverlayVisibilityScript } from "../controlBar.ts";
+import { buildOverlayInstallScript, buildOverlayRemoveScript, buildOverlayVisibilityScript } from "../controlBar.ts";
 import { HumanYieldManager } from "../humanYield.ts";
 import { buildAgentInputWindowScript, buildTrustedInputWatcherScript } from "../takeoverGuards.ts";
 import type { HumanResumeFrame, HumanYieldFrame } from "../protocol.ts";
@@ -101,7 +101,8 @@ describe("humanYield: user_in_control refusal, Hand back mustLookAgain, and CSP/
     // Mounts on document.documentElement (<html>), NEVER document.body
     expect(installScript).toContain("document.documentElement");
     expect(installScript).not.toContain("document.body");
-    expect(installScript).toContain(OVERLAY_HOST_ID);
+    // Nothing on the element tells a page whose it is.
+    expect(installScript).not.toMatch(/host\.(?:id|className|setAttribute)|getElementById/u);
     expect(installScript).toContain("attachShadow");
     expect(installScript).toContain("CSSStyleSheet");
     expect(installScript).toContain(".animate(");
@@ -117,9 +118,6 @@ describe("humanYield: user_in_control refusal, Hand back mustLookAgain, and CSP/
     expect(watcherScript).toContain("pointerdown");
     expect(watcherScript).toContain("keydown");
     expect(watcherScript).not.toContain("wheel");
-
-    // P1-5: Recreates existing closed shadow host cleanly so Take over rebinds in fresh isolated worlds
-    expect(installScript).toContain("existingHost.remove()");
 
     // P1-4: Ref-counted agent input window prevents nested input clobbering
     expect(buildAgentInputWindowScript(true)).toContain("__goat2AgentInputCount");

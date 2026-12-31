@@ -140,6 +140,11 @@ async fn evaluate_failures_are_named_on_a_real_page() {
             assert_eq!(failed["kind"], "unknown", "{hide}: {expression}: {failed}");
         }
     }
+    // Finding that out runs nothing of the page's: only the expression's own error is formatted, once.
+    evaluate("asked = 0; Error.prepareStackTrace = () => { asked += 1; return 'none'; }; 1").await;
+    evaluate("const y = ;").await;
+    let asked = evaluate("asked").await;
+    assert_eq!(asked["value"]["result"], json!(1), "{asked}");
     // The answer is the same while the console is on.
     ok_parts(send(&port, json!({"op": "reload", "tabRef": tab})).await);
     ok_parts(send(&port, json!({"op": "logs", "tabRef": tab})).await);
