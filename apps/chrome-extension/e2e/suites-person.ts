@@ -267,15 +267,26 @@ export async function runSuite8AttachedTab(harness: ChromeExtensionE2EHarness, f
     const unknown = await harness.cdpCall(tabId, "Page.navigateToHistoryEntry", { entryId: 987_654 });
     assert.deepEqual([unknown.error?.code, unknown.error?.nothingSent], ["restricted_url", true]);
 
-    // The browser's own messages are read, without tokens and what a field held. The page's console stays closed.
-    await harness.oracle.evalInExtensionServiceWorker(harness.extensionId, `chrome.tabs.update(${tabId}, { url: "${fixtures.originA}/browser-messages" }).then(() => true)`);
-    await titled("done");
-    await ok("observe");
-    const logs = (await ok("logs"))["value"] as { readonly consoleUnavailable?: boolean; readonly entries: ReadonlyArray<{ readonly text: string }> };
-    const told = logs.entries.map((entry) => entry.text).join("\n");
-    const shown = ["Content Security Policy img-src blocked " + new URL(fixtures.originA).host + ".", "CORS blocked a request to localhost:" + fixtures.portB + ". The answer has no Access-Control-Allow-Origin header."];
-    assert.ok(logs.consoleUnavailable && shown.every((text) => told.includes(text)) && !told.includes("s3cr3t"), JSON.stringify(logs));
-    assert.deepEqual((await ok("logs"))["value"], logs);
+    // The browser's own messages are read from the start of a page the agent opens, without tokens and what a field held.
+    // The page's console stays closed. A page back from the cache repeats nothing.
+    const second = (await harness.tab(thread, { op: "open", url: `${fixtures.originA}/browser-messages` }))["tabRef"] as { readonly tabId: string };
+    const secondId = Number(second.tabId.split(":").pop());
+    const becomes = (title: string) => waitForCondition(title, async () => (await read<string>(harness, secondId, "document.title")) === title);
+    const told = async () => {
+      const logs = (await harness.tab(thread, { op: "logs", tabRef: second }))["value"] as { readonly consoleUnavailable?: boolean; readonly entries: ReadonlyArray<{ readonly kind: string; readonly text: string }> };
+      assert.ok(logs.consoleUnavailable && !JSON.stringify(logs).includes("s3cr3t"), JSON.stringify(logs));
+      return logs.entries.filter(({ kind }) => kind === "console.error").map(({ text }) => text);
+    };
+    await becomes("done");
+    const said = ["Content Security Policy img-src blocked " + new URL(fixtures.originA).host + ".", "CORS blocked a request to localhost:" + fixtures.portB + ". The answer has no Access-Control-Allow-Origin header."];
+    assert.deepEqual(await told(), said);
+    await harness.oracle.evalInExtensionServiceWorker(harness.extensionId, `chrome.tabs.update(${secondId}, { url: "${fixtures.originA}/user-tab" }).then(() => true)`);
+    await becomes("User Owned Vault Page");
+    await harness.tab(thread, { op: "history", tabRef: second, direction: "back" });
+    // Chrome may also load the page anew, and then all is said again.
+    const how = await waitForCondition("the page is back", async () => { const title = await read<string>(harness, secondId, "document.title"); return title === "restored" || title === "done" ? title : null; });
+    assert.deepEqual(await told(), how === "restored" ? said : [...said, ...said]);
+    await harness.lifecycleReq("close_tab", { externalTabId: secondId });
   } finally {
     await harness.lifecycleReq("close_tab", { externalTabId: tabId }).catch(() => {});
   }

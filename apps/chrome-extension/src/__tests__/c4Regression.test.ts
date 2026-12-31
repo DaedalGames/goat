@@ -460,7 +460,8 @@ describe("Dialogs and late commands of an attached tab", () => {
       said("Mixed Content: The page at 'https://app.example.com/' was loaded over HTTPS, but requested an insecure image 'http://a.example/'.");
       return h.events;
     };
-    const said = (text: string, { at = h.clock.wallNow(), url = "https://app.example.com/x?key=s3cr3t" } = {}) => {
+    let time = h.clock.wallNow();
+    const said = (text: string, { at = ++time, url = "https://app.example.com/x?key=s3cr3t" } = {}) => {
       h.frames.length = 0;
       h.dbg.handleDebuggerEvent({ tabId: 10 }, "Log.entryAdded", { entry: { source: "security", level: "error", timestamp: at, text, url, args: [{ value: "s3cr3t" }] } });
       return h.frames[0]?.params["entry"];
@@ -480,14 +481,19 @@ describe("Dialogs and late commands of an attached tab", () => {
     h.dbg.clearTab(10);
     await h.dbg.attachTab(10);
     expect(passes()).toEqual(both);
-    const entry = (text: string) => ({ level: "error", timestamp: h.clock.wallNow(), url: "https://app.example.com", text });
+    const entry = (text: string) => ({ level: "error", timestamp: time, text });
     const cors = "Access to fetch at 'https://me:s3cr3t@api.example/s3cr3t?token=s3cr3t' (redirected from 'https://app.example.com/s3cr3t') from origin 'https://app.example.com' has been blocked by CORS policy: No 'Access-Control-Allow-Origin' header is present on the requested resource.";
     const policy = "Loading the image 'https://img.example/s3cr3t' violates the following Content Security Policy directive: \"img-src 'nonce-s3cr3t'\". The action has been blocked.";
     expect(said(cors)).toEqual(entry("CORS blocked a request to api.example. The answer has no Access-Control-Allow-Origin header."));
     expect(said(policy)).toEqual(entry("Content Security Policy img-src blocked img.example."));
     expect(said(policy + " The policy is report-only, so the violation has been logged.")).toEqual(entry("Content Security Policy img-src would block img.example."));
-    for (const inline of ["Executing inline script violates the following Content Security Policy directive 'script-src s3cr3t'.", "Evaluating a string as JavaScript violates the following Content Security Policy directive because 'unsafe-eval' is not an allowed source of script: script-src \"script-src s3cr3t\"."]) expect(said(inline)).toEqual(entry("Content Security Policy script-src blocked something in the page."));
+    expect(said("Applying inline style violates the following Content Security Policy directive 'style-src s3cr3t'.")).toEqual(entry("Content Security Policy style-src blocked something in the page."));
+    expect(said("Evaluating a string as JavaScript violates the following Content Security Policy directive because 'unsafe-eval' is not an allowed source of script: \"script-src s3cr3t\".")).toEqual(entry("Content Security Policy script-src blocked something in the page."));
     expect(said(policy.replace("img-src", "s-cr-t"))).toBeUndefined();
+    // Of a frame of another site only that there was something.
+    expect(said(policy, { url: "https://login.example.com/x" })).toBeUndefined();
+    goTo("/next");
+    expect(said(policy, { url: "https://login.example.com/x" })).toEqual({ timestamp: time });
     for (const text of ['The specified value "s3cr3t" cannot be parsed.', "Blocked setting the 'session=s3cr3t' cookie from a '<meta>' tag", "Access to " + "a-".repeat(200_000)]) expect(said(text)).toBeUndefined();
     // Chrome repeats what it kept. What is from before the agent had the tab, or of a payment page, stays here.
     expect(said(cors, { url: "https://app.example.com/pay" })).toBeUndefined();
@@ -495,12 +501,15 @@ describe("Dialogs and late commands of an attached tab", () => {
     const before = h.clock.wallNow();
     await h.clock.advanceAsync(5);
     goTo("/cart");
+    time = h.clock.wallNow();
     expect(said(cors, { at: before })).toBeUndefined();
     expect(said(cors)).toBeDefined();
-    const shown = h.clock.wallNow();
-    await h.clock.advanceAsync(5);
-    h.dbg.handleDebuggerEvent({ tabId: 10 }, "Page.frameNavigated", { type: "BackForwardCacheRestore", frame: { id: "main", url: "https://app.example.com/cart" } });
+    // Told once for each document, also when Chrome repeats it before a page comes back from the cache.
+    expect(said(cors)).toBeUndefined();
+    const shown = time;
+    goTo("/next");
     expect(said(cors, { at: shown })).toBeUndefined();
+    expect(said(cors)).toBeDefined();
     // The same when the tab was there before the agent took it.
     await h.dbg.detachTab(10);
     h.tabs.set(10, makeTab(10, "https://app.example.com/checkout"));

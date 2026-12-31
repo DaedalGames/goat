@@ -2,7 +2,7 @@
 // The broker checks the same list of names (crates/goat2-host-screen/src/chrome_bridge/broker_allowlist.rs).
 
 import attachedCdpMethods from "@goat2/browser-core/shared/attachedCdpMethods.json" with { type: "json" };
-import { browserMessage } from "./browserMessages.ts";
+import { browserMessage, originOf } from "./browserMessages.ts";
 import type { CommandExecContext } from "./debuggerCommandExec.ts";
 import type { AttachedTabRuntime, TabDebuggerState } from "./debuggerPolicy.ts";
 import { BridgeOperationError, isRecord, type CommandEffect } from "./protocol.ts";
@@ -136,6 +136,7 @@ export function judgePage(runtime: AttachedTabRuntime, url: string, now: number)
   const kind = classifySensitivePageUrl(url);
   if (kind === null && (runtime.sensitivePage !== null || runtime.messagesSince === Infinity)) runtime.messagesSince = now;
   runtime.sensitivePage = kind;
+  runtime.pageOrigin = originOf(url);
 }
 
 /** Follows the main frame: its document, and whether live frames of it are held back. */
@@ -151,8 +152,7 @@ export function trackMainFrame(runtime: AttachedTabRuntime, sessionId: string | 
   if (frame) {
     runtime.mainLoaderId = typeof frame["loaderId"] === "string" ? frame["loaderId"] : null;
     runtime.isPageBlocked = isBlocked;
-    // Chrome repeats all messages of a page that comes back from its cache.
-    if (params["type"] === "BackForwardCacheRestore") runtime.messagesSince = now;
+    runtime.messagesTold.clear();
   }
   const isSamePage = method === "Page.navigatedWithinDocument" && params["frameId"] === runtime.mainFrameId;
   const url = frame ? frame["url"] : isSamePage ? params["url"] : undefined;
@@ -170,6 +170,6 @@ export function forwardedParams(
   state: TabDebuggerState,
 ): Record<string, unknown> | undefined {
   if (method !== "Page.screencastFrame" && method !== "Log.entryAdded") return params;
-  if (state !== "attached" || !runtime || runtime.sensitivePage !== null || runtime.isPageBlocked) return undefined;
-  return method === "Log.entryAdded" ? browserMessage(params, runtime.messagesSince) : params;
+  const sent = method === "Log.entryAdded" ? runtime && browserMessage(params, runtime) : params;
+  return state !== "attached" || !runtime || runtime.sensitivePage !== null || runtime.isPageBlocked ? undefined : sent;
 }

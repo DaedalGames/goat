@@ -359,18 +359,17 @@ async fn an_attached_chrome_tab_says_its_console_is_unavailable() {
     assert_eq!(analysis["value"]["consoleUnavailable"], true, "{analysis}");
     assert_eq!(fixture.transport.sent("Runtime.enable"), asked);
     // What the browser itself says about the page is there, and nothing about a frame of another site.
-    for (level, url) in [
-        ("error", json!("https://app.example")),
-        ("warning", json!("https://app.example")),
-        ("error", json!("https://login.example")),
-        ("error", Value::Null),
+    for told in [
+        json!({"timestamp": 5, "level": "error", "text": "Told."}),
+        json!({"timestamp": 6, "level": "warning", "text": "Told."}),
+        json!({"timestamp": 7}),
     ] {
-        let told = json!({"entry": {"timestamp": 5, "level": level, "text": "Told.", "url": url}});
+        let told = json!({"entry": told});
         let record = |t: &mut _| super::ops_logs::record_browser_message(t, &told);
         fixture.handle.with_tab(record);
     }
     let logs = super::ops_logs::run(&fixture.handle, &request).await["value"].clone();
     let kinds: Vec<_> = entries(&logs).iter().map(|e| e["kind"].clone()).collect();
     assert_eq!(kinds, ["console.error", "console.warn"], "{logs}");
-    assert_eq!(logs["dropped"], 2);
+    assert_eq!(logs["dropped"], 1);
 }

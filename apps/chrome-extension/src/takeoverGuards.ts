@@ -197,9 +197,14 @@ export class FrameWatch {
   private readonly popups = new Set<number>();
   private readonly idle = new Set<number>();
   private readonly turns = new Set<number>();
+  private readonly opened = new Set<number>();
 
   constructor(deps: FrameWatchDeps) {
     this.deps = deps;
+  }
+
+  isFirstTake(tabId: number): boolean {
+    return this.opened.delete(tabId);
   }
 
   setPopup(tabId: number, isPopup: boolean): void {
@@ -209,6 +214,11 @@ export class FrameWatch {
 
   isPopup(tabId: number): boolean {
     return this.popups.has(tabId);
+  }
+
+  /** The agent opened the tab, so until it takes it for the first time nobody else had it. */
+  openedByAgent(tabId: number): void {
+    this.opened.add(tabId);
   }
 
   /** The agent sends input that causes these events. null: any. */
@@ -332,9 +342,12 @@ export async function watchAttachedTab(ctx: WatchContext, tabId: number): Promis
   const { api, humanYield } = ctx;
   const { frames } = humanYield;
   const tab = await api.getTab(tabId).catch(() => null);
-  // A page that was open before tells its address only when it navigates.
   const runtime = ctx.attachedTabs.get(tabId);
+  // A page that was open before tells its address only when it navigates.
   if (tab?.url && runtime?.mainLoaderId === null) judgePage(runtime, tab.url, ctx.clock.wallNow());
+  if (frames.isFirstTake(tabId) && runtime?.sensitivePage === null && tab?.active === false) runtime.messagesSince = 0;
+  // What the browser itself says about the page, which cannot notice this. Chrome repeats what it kept.
+  await api.sendCommand({ tabId }, "Log.enable").catch(() => {});
   const win = tab ? await api.getWindow(tab.windowId).catch(() => null) : null;
   frames.setPopup(tabId, win?.type === "popup");
   if (frames.isReleasedIdle(tabId)) {

@@ -349,7 +349,7 @@ export async function startFixtureServers(): Promise<FixtureServers> {
         res,
         `<!doctype html><meta charset="utf-8"><title>loading</title><meta http-equiv="Content-Security-Policy" content="img-src 'none'">
 <input id="amount" type="number"><img src="/x.png?token=s3cr3t">
-<script>amount.value = "s3cr3t"; fetch("http://localhost:${portB}/none?token=s3cr3t").catch(() => { document.title = "done"; });</script>`,
+<script>onpageshow = (event) => { if (event.persisted) document.title = "restored"; }; amount.value = "s3cr3t"; fetch("http://localhost:${portB}/none?token=s3cr3t").catch(() => { document.title = "done"; });</script>`,
       );
       return;
     }

@@ -125,7 +125,9 @@ export async function handleLifecycleReqHelper(
     case "open_tab": {
       const threadKey = readString(payload, "threadKey", "default");
       const url = readRequiredString(payload, "url");
-      return deps.tabLifecycle.openTab(threadKey, url);
+      const made = await deps.tabLifecycle.openTab(threadKey, url);
+      deps.humanYield.frames.openedByAgent(made.externalTabId);
+      return made;
     }
     case "list_tabs":
       return deps.tabLifecycle.listTabs();

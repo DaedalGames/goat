@@ -23,9 +23,12 @@ to use GOAT's names against it. Builds on [noticing a takeover](./2026-12-31-att
 - The extension tells these in its own words, from a directive's name and the hosts of the addresses. Cleaning the browser's
   text was tried and given up after a review: a message can hold a blocked cookie, a typed address, inline code or a nonce.
 - The extension turns this on when it takes a tab, so the host has what was said also after an idle release.
-- Chrome repeats old messages to every new session. Those from before the agent had the tab, or of a payment or consent page,
-  stay in the browser. A tab taken while it already shows such a page is recognised now, also for live frames.
-- The host keeps messages of the page's own origin and counts the others as dropped. A message does not name its frame.
+- Chrome repeats old messages to every new session, and before a page comes back from its cache. Only what is newer than the
+  last one, and than the moment the agent took the tab, is told, each sentence once for a document. A tab the agent opened
+  tells everything, because nobody had it before. Nothing of a payment or consent page leaves the browser, and a tab taken
+  while it already shows such a page is recognised now, also for live frames.
+- A message does not name its frame. Of one from another origin the host only learns that there was one, and counts it as
+  dropped. The extension compares, because the host may still have the address from before the page loaded.
 - `logs` and `analyze` turn on the page's console in GOAT's own browser and on Desktop, and a page can notice that. It used
   to stay on for every site the tab showed later. Now it goes off when the tab shows another origin, and on again when someone
   reads there. Chrome keeps the messages of the current page, so that read still holds what the page logged before.
