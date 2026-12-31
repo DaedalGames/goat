@@ -31,6 +31,15 @@ other sites of an entry. Its value is never part of that form.
 - **A line has the name from the list on the page.** The host keeps only the id. An entry that was deleted, or added in another window
   since the list was loaded, has no name there.
 
+## Generated values
+
+- **A generated value can be copied until somebody changes it.** The value fields refuse to copy, and nothing shows a value after it was
+  saved. Without this button a password made here could not be entered on the site it is for.
+- **The value stands in the input only**, never in component state. The button that copies goes with the first change by the person.
+- **Every character is equally likely.** A random byte that would favour some characters is drawn again, and so is a value without one
+  character of each kind. I, l, O, 0 and 1 are left out, because they look alike.
+- **One menu for length and kind**, so that the row does not need a switch beside it.
+
 ## Known limits
 
 - The page does not say whether the Vault is locked, because no client can read that yet.
@@ -63,5 +72,8 @@ For the activity and the codes, on `0ee57ff3a7`:
   obsolete entries of `scripts/surface-parity.json` and this file.
 - An independent review ran the races of a code (focus, a hidden page, a refused or late guard, quick clicks, leaving the page)
   against the sources of `e4176ae23d` and `0ee57ff3a7`.
+
+On `db9e3f88c2`, with goat2 `24641117d7` merged in, the ratchets, the other gates above, the web build with the entry bundle and the
+1,217 tests of `src/settings` pass. NOT RUN there: the full web suite.
 
 NOT RUN: the packaged app, a live host, a screen reader.

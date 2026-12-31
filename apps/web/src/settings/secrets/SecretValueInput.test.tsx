@@ -22,11 +22,11 @@ afterEach(() => {
 
 it("makes values of the asked length with each kind of character, and draws a byte again that would favour some", () => {
   for (let round = 0; round < 200; round += 1) {
-    expect(generateValue(16, true)).toMatch(/^(?=.*[A-Z])(?=.*[a-z])(?=.*[2-9])(?=.*[!@#$%^&*\-_=+?])[A-HJ-NP-Za-kmnp-z2-9!@#$%^&*\-_=+?]{16}$/);
-    expect(generateValue(32, false)).toMatch(/^(?=.*[A-Z])(?=.*[a-z])(?=.*[2-9])[A-HJ-NP-Za-kmnp-z2-9]{32}$/);
+    expect(generateValue(16, true)).toMatch(/^(?=.*[A-Z])(?=.*[a-z])(?=.*[2-9])(?=.*[!@#$%^&*\-_=+?])[A-HJ-NP-Za-km-z2-9!@#$%^&*\-_=+?]{16}$/);
+    expect(generateValue(32, false)).toMatch(/^(?=.*[A-Z])(?=.*[a-z])(?=.*[2-9])[A-HJ-NP-Za-km-z2-9]{32}$/);
   }
-  // 224 is the last whole multiple of the 56 letters and digits.
-  const bytes = [255, 224, 0, 24, 48];
+  // 228 is the last whole multiple of the 57 letters and digits.
+  const bytes = [255, 228, 0, 24, 49];
   vi.spyOn(crypto, "getRandomValues").mockImplementation((target) => { (target as Uint8Array)[0] = bytes.shift()!; return target; });
   expect([generateValue(3, false), bytes]).toEqual(["Aa2", []]);
 });
