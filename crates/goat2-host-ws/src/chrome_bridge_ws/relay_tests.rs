@@ -200,9 +200,12 @@ async fn a_paired_browser_comes_over_pen_with_its_own_key_only() {
         Some(4401)
     );
     served.act("pair").await;
-    let mut pairs = Relayed::open(&registered, &browser).await;
-    pairs.send(&[&[0x10][..], &[0; 48]].concat()).await;
-    assert_eq!(pairs.next().await, Err(4400));
+    // A spent code would answer 4403 the second time.
+    for _ in 0..2 {
+        let mut pairs = Relayed::open(&registered, &browser).await;
+        pairs.send(&[&[0x10][..], &[0; 48]].concat()).await;
+        assert_eq!(pairs.next().await, Err(4400));
+    }
 
     // A removal reaches the node and ends the open stream. Without browsers the service is gone.
     let remove =
