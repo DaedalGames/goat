@@ -637,7 +637,10 @@ internal object LiveGoatCoreClientItemParser {
         if (inputAttr.isNotEmpty() && inputAttr !in HUMAN_CREATORS) return false
         if (creationSource.isNotEmpty()) {
             if (creationSource in NON_HUMAN_CREATION_SOURCES || (creationSource !in HUMAN_CREATION_SOURCES && creationSource !in HUMAN_INPUT_FROM_KINDS)) return false
-            if (!checkLegacyFields && creationSource == "provider" && (text.startsWith("<goat_skill") || ThreadInternalDeliveryClassifier.hasHostEnvelopePrefix(text))) return false
+            if (!checkLegacyFields && creationSource == "provider") {
+                if (report) return inheritedHuman == true
+                if (text.startsWith("<goat_skill") || ThreadInternalDeliveryClassifier.hasHostEnvelopePrefix(text)) return false
+            }
         }
         if (checkLegacyFields) {
             val fromKind = obj.optJSONObject("from")?.optNonNullString("kind")?.trim()?.lowercase().orEmpty()
