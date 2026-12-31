@@ -196,26 +196,40 @@ it("answers the main window only, asks for Touch ID where the Mac has it, and st
 it("waits for a one-time code, gives up when the page leaves the site, and uses the name of the step before", async () => {
   const h = setup();
   h.submit({ password: bytes("") });
-  h.submit({ username: bytes("123456"), usernameField: { type: "text", name: "otpCode" } });
+  h.submit({ username: bytes(""), usernameField: null });
   await h.page({ fields: [CODE] });
   h.fire("did-navigate", "https://example.com/done", 200);
   h.fire("did-stop-loading");
   assert.equal(h.events.length, 0);
   await h.page({});
   assert.deepEqual(h.broker.list().map(({ username }) => username), ["ann"]);
+  h.submit({ username: bytes(""), usernameField: null });
+  await h.page({});
+  assert.equal(h.broker.list()[0]!.username, "", "the name was used");
   h.submit();
   await h.page({ fields: [CODE], error: true });
   assert.equal(wiped(), false);
   h.fire("did-navigate", "https://elsewhere.test/", 200);
   assert.ok(wiped());
+  h.submit({ password: bytes("") });
+  h.submit({ username: bytes("eve"), usernameField: { type: "text", label: "Card number or username" } });
+  for (const fields of [Array(101).fill({ type: "text" }), [null], "none"]) await h.page({ fields }, 8_000);
+  assert.deepEqual(h.events.filter(({ type }) => type === "offer").length, 2, "fields main cannot read hold the offer");
+  await h.page({}, 8_000);
+  assert.equal(h.broker.list()[0]!.username, "", "ann belongs to the step before");
+  h.submit();
+  await h.page({ fields: [{ type: "tel", name: "otc", maxLength: 6 }] });
   const before = copies.length;
-  for (const passwordField of [CODE, { type: "password", label: "CVC" }, { type: "tel", maxLength: 6 }, null]) assert.equal(h.submit({ passwordField }), before);
+  assert.equal(h.submit({ password: bytes("482913") }), before, "nothing replaces a login that waits for its code");
+  await h.page({}, 8_000);
+  const after = copies.length;
+  for (const passwordField of [CODE, { type: "password", label: "CVC" }, { type: "tel", maxLength: 6 }, null]) assert.equal(h.submit({ passwordField }), after);
 });
 
 it("tells a login password from codes, PINs, card fields and search boxes", () => {
   const may = (hints: object) => mayHoldLogin(loginFieldOf(hints)!);
-  const login = [PASSWORD, { name: "userPassword" }, { label: "비밀번호" }, { label: "パスワード" }, { name: "pwd", id: "login_pw" }, { autocomplete: "username", label: "Email" }, { label: "Shipping" }];
-  const other = [{ name: "otp_code" }, { id: "securityCode" }, { label: "간편 비밀번호 6자리" }, { label: "결제비밀번호" }, { label: "PIN" }, { label: "인증번호" }, { name: "cardNumber" },
+  const login = [PASSWORD, { name: "userPassword" }, { label: "비밀번호" }, { label: "パスワード" }, { name: "pwd", id: "login_pw" }, { autocomplete: "username", label: "Email" }, { label: "Shipping" }, { name: "password1", maxLength: 64 }];
+  const other = [..."otp1 otpcode userOTPField otc smsCode loginCode twoFactorCode verifyCode mpin pin1".split(" ").map((name) => ({ name })), { label: "Enter the code" }, { label: "출금 비밀번호" }, { type: "password", maxLength: 4 }, { name: "otp_code" }, { id: "securityCode" }, { label: "간편 비밀번호 6자리" }, { label: "결제비밀번호" }, { label: "PIN" }, { label: "인증번호" }, { name: "cardNumber" },
     { autocomplete: "section-a cc-csc" }, { label: "주민등록번호" }, { type: "search" }, { label: "검색" }, { inputMode: "numeric", maxLength: 6 }];
   assert.deepEqual([login.filter((hints) => !may(hints)), other.filter(may)], [[], []]);
 });
@@ -230,6 +244,15 @@ it("unlocks only after the person confirmed, and saves what waited", async () =>
   await h.broker.respond(offerId, { action: "save", username: "ann", updateShownFor: null });
   assert.deepEqual([await h.broker.unlock(async () => false), unlocks, h.broker.list()[0]!.state], ["cancelled", 0, "locked"]);
   assert.deepEqual([await h.broker.unlock(async () => true), unlocks, h.broker.list(), wiped()], ["unlocked", 1, [], true]);
+  const replaced: boolean[] = [];
+  const known = setup({ check: async () => "changed", save: async (_login, replace) => { replaced.push(replace); return "locked"; } });
+  known.submit();
+  await known.page({});
+  for (const updateShownFor of [null, "ann"]) {
+    await known.broker.respond(known.broker.list()[0]!.offerId, { action: "save", username: "ann", updateShownFor });
+    await known.broker.unlock(async () => true);
+  }
+  assert.deepEqual(replaced, [false, false, true, true], "unlocking adds no consent");
 });
 
 it("empties the clipboard after 30 seconds only while it still holds the password", async () => {
@@ -245,4 +268,17 @@ it("empties the clipboard after 30 seconds only while it still holds the passwor
     await flush();
     assert.equal(held, left);
   }
+  await sensitive.copy(Buffer.from("first"));
+  clock.advance(29_000);
+  await Promise.all([sensitive.copy(Buffer.from("second")), clock.advance(1_000)]);
+  await flush();
+  assert.equal(held, "second", "the timer of the first copy leaves the second");
+  await Promise.all([sensitive.copy(Buffer.from("third")), sensitive.clear()]);
+  assert.equal(held, "", "a quit clears a copy that is still being written");
+  clipboard.readText = async () => { throw new Error("busy"); };
+  await sensitive.copy(Buffer.from("fourth"));
+  await sensitive.clear();
+  assert.equal(held, "");
+  clipboard.write = async () => { throw new Error("busy"); };
+  assert.equal(await sensitive.copy(Buffer.from("fifth")), false);
 });

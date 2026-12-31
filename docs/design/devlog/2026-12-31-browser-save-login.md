@@ -35,9 +35,11 @@ Base `c848569e7cc9d16137daf725c993d64546892985`, observed on 2026-12-31.
   numbers and search boxes are refused.
 - While the page asks for a one-time code, the login is held within the same 60 seconds. A move to another site during that step
   discards it.
-- A user name from an earlier step of the same site is kept for 60 seconds and joins the password that follows.
-- Unlock asks for Touch ID where the Mac has it, then opens the Vault and saves the logins that wait. An update that was not shown
-  still needs an answer.
+- A user name from an earlier step of the same site is kept for 60 seconds and joins the password that follows. An offer uses it up, and
+  a later user name field that is empty or refused clears it.
+- A page with more than 100 visible fields, or with a field main cannot read, counts as not finished.
+- Unlock asks for Touch ID where the Mac has it, then opens the Vault and saves the logins that wait. It adds no consent: a password
+  is replaced only if the person had agreed to that update before.
 - A copied password is tagged so clipboard histories skip it. After 30 seconds, or on quit, the clipboard is emptied if it still
   holds that password.
 
@@ -50,8 +52,8 @@ Base `c848569e7cc9d16137daf725c993d64546892985`, observed on 2026-12-31.
 
 ## Verification Proofs
 
-- Desktop typecheck and the touched suites pass. Thirty-four single guards were removed one at a time from the broker, its IPC and the
-  clipboard, and the suite failed each time.
+- Desktop typecheck and the touched suites pass. Fifty single guards were removed one at a time from the broker, its IPC, the
+  field rules and the clipboard, and the suite failed each time.
 - NOT RUN: a real sign-in. It needs the capture and the host command.
 - NOT RUN: a real Touch ID prompt and a real clipboard history. The tests use stand-ins for both.
 
@@ -59,5 +61,6 @@ Base `c848569e7cc9d16137daf725c993d64546892985`, observed on 2026-12-31.
 
 - Zeroing covers the buffers GOAT owns. JavaScript strings, IPC copies and the JSON text sent to the host stay until they are freed.
 - A site that hides its form before it shows an error can lead to a wrong offer. The person decides about every save.
+- A page that keeps a short number field in view after the sign-in, such as a postal code, looks like a code step and gets no offer.
 - A sign-in that moves to another site right after the one-time code is not offered.
 - Page capture and the bar follow.

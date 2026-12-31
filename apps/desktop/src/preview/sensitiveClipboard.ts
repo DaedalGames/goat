@@ -22,18 +22,27 @@ export interface SensitiveClipboardPorts {
 const digestOf = (value: string | Buffer): string => createHash("sha256").update(value).digest("hex");
 
 export const createSensitiveClipboard = (ports: SensitiveClipboardPorts) => {
-  let copied: { readonly digest: string; readonly timer: unknown } | null = null;
-  const clear = async (): Promise<void> => {
+  interface Copied { readonly digest: string; readonly timer: unknown }
+  let copied: Copied | null = null;
+  let last: Promise<unknown> = Promise.resolve();
+  /** One at a time, so a quit clears a copy that is still being written and a clear never takes a newer copy. */
+  const inOrder = <A>(run: () => Promise<A>): Promise<A> => {
+    const done = last.then(run);
+    last = done.catch(() => undefined);
+    return done;
+  };
+  const clearNow = async (): Promise<void> => {
     const due = copied;
     if (!due) return;
     copied = null;
     ports.clearTimeout(due.timer);
+    // Unreadable counts as unchanged: leaving the password there is the worse mistake.
     const current = await ports.clipboard.readText().then(digestOf, () => due.digest);
     if (current === due.digest) ports.clipboard.clear();
   };
   return {
-    clear,
-    copy: async (password: Buffer): Promise<boolean> => {
+    clear: () => inOrder(clearNow),
+    copy: (password: Buffer): Promise<boolean> => inOrder(async () => {
       const marker = new Blob(["secret"], { type: "application/octet-stream" });
       const markers = (HISTORY_MARKERS[ports.platform] ?? []).map((name) => [electronOsClipboardMime(name), marker] as const);
       const digest = digestOf(password);
@@ -43,8 +52,9 @@ export const createSensitiveClipboard = (ports: SensitiveClipboardPorts) => {
         return false;
       }
       if (copied) ports.clearTimeout(copied.timer);
-      copied = { digest, timer: ports.setTimeout(() => void clear(), CLEAR_AFTER_MS) };
+      const now: Copied = { digest, timer: ports.setTimeout(() => void inOrder(async () => { if (copied === now) await clearNow(); }), CLEAR_AFTER_MS) };
+      copied = now;
       return true;
-    },
+    }),
   };
 };

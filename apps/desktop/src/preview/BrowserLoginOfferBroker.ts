@@ -56,7 +56,7 @@ const VERIFY_TTL_MS = 60_000;
 const OFFER_TTL_MS = 5 * 60_000;
 const MAX_USERNAME_BYTES = 1_024;
 const MAX_PASSWORD_BYTES = 4_096;
-const MAX_FIELDS = 40;
+const MAX_FIELDS = 100;
 const MAX_DISMISSED = 200;
 /** Chromium: another navigation took over. */
 const ABORTED = -3;
@@ -80,6 +80,8 @@ interface HeldLogin {
   username: string;
   /** The user name the Vault has another password for. */
   updateFor: string | null;
+  /** The user name the person agreed to replace the password of. */
+  consentFor: string | null;
   state: "verifying" | "checking" | DesktopPreviewLoginOffer["state"];
   expiry: unknown;
 }
@@ -187,9 +189,10 @@ export class BrowserLoginOfferBroker {
       return "dismissed";
     }
     held.username = cleanUsername(response.username);
+    held.consentFor = response.updateShownFor === held.username && held.updateFor === held.username ? held.username : null;
     this.#show(guest, held, "saving");
     try {
-      return await this.#commit(guest, held, this.#writer, response.updateShownFor === held.username && held.updateFor === held.username);
+      return await this.#commit(guest, held, this.#writer, held.consentFor !== null);
     } catch {
       this.#fail(held, "save_failed");
       this.#show(guest, held, "failed");
@@ -202,10 +205,8 @@ export class BrowserLoginOfferBroker {
     if (!this.#writer) return "locked";
     if (!(await confirm())) return "cancelled";
     if (!(await this.#writer.unlock().catch(() => false))) return "locked";
-    const waiting = this.list().filter(({ state }) => state === "locked");
-    for (const { offerId, username, update } of waiting) {
-      await this.respond(offerId, { action: "save", username, updateShownFor: update ? username : null });
-    }
+    const waiting = [...this.#guests.values()].flatMap(({ held }) => (held?.state === "locked" ? [held] : []));
+    for (const { offer, username, consentFor } of waiting) await this.respond(offer.offerId, { action: "save", username, updateShownFor: consentFor });
     return "unlocked";
   }
 
@@ -310,15 +311,17 @@ export class BrowserLoginOfferBroker {
     if (username.length > MAX_USERNAME_BYTES || password.length > MAX_PASSWORD_BYTES) return;
     const usernameField = loginFieldOf(raw["usernameField"]);
     const typed = usernameField && mayHoldLogin(usernameField) ? cleanUsername(new TextDecoder().decode(username)) : "";
+    // This step names someone else, or in a field that cannot be trusted. The name of the step before is not theirs.
+    if (usernameField && typed === "") this.#forgetEarlier(guest);
     if (password.length === 0) return this.#remember(guest, issued.origin, typed);
     const passwordField = loginFieldOf(raw["passwordField"]);
     if (!passwordField || !mayHoldLogin(passwordField)) return;
     const name = typed || (guest.earlier?.origin === issued.origin ? guest.earlier.username : "");
-    if (guest.held?.state === "saving" || this.#dismissed.has(issued.origin + " " + name)) return;
+    if (guest.secondStep || guest.held?.state === "saving" || this.#dismissed.has(issued.origin + " " + name)) return;
     this.#drop(guest, "discarded");
     const held: HeldLogin = {
       offer: { offerId: randomUUID(), webContentsId: guest.contents.id, origin: issued.origin },
-      password: copyOf(password), username: name, updateFor: null, state: "verifying", expiry: undefined,
+      password: copyOf(password), username: name, updateFor: null, consentFor: null, state: "verifying", expiry: undefined,
     };
     guest.held = held;
     guest.probeDelay = FIRST_PROBE_MS;
@@ -337,7 +340,9 @@ export class BrowserLoginOfferBroker {
     if (event.senderFrame !== guest.contents.mainFrame || !isRecord(raw) || held?.state !== "verifying") return;
     if (guest.request === 0 || raw["request"] !== guest.request) return;
     if (raw["loading"] !== false || !Array.isArray(raw["fields"])) return;
-    const fields = raw["fields"].slice(0, MAX_FIELDS).map(loginFieldOf).filter((field) => field !== null);
+    const fields = raw["fields"].slice(0, MAX_FIELDS + 1).map(loginFieldOf).filter((field) => field !== null);
+    // A field main cannot read may be the password or the code.
+    if (fields.length !== raw["fields"].length || fields.length > MAX_FIELDS) return;
     const passwordVisible = fields.some((field) => field.type === "password" && !isOneTimeCodeField(field));
     guest.secondStep = !passwordVisible && fields.some(isOneTimeCodeField);
     if (passwordVisible) {
@@ -349,6 +354,7 @@ export class BrowserLoginOfferBroker {
 
   async #offerIfNew(guest: Guest, held: HeldLogin): Promise<void> {
     this.#stopProbes(guest);
+    this.#forgetEarlier(guest);
     held.state = "checking";
     let answer: Awaited<ReturnType<VaultLoginWriter["check"]>> | undefined;
     try {
