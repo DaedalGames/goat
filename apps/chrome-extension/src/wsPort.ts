@@ -198,7 +198,8 @@ export function connectWsPort(options: WsPortOptions): chrome.runtime.Port {
     line.onRoute = (told) => {
       // Null means not now, and keeps the address. False means that a person took this way away.
       address = told === false ? null : (readRoute(told) ?? undefined);
-      if (hostKey === null && address !== undefined) options.onRoute(address);
+      // A pairing counts only once the host stored it.
+      if ((hostKey === null || typeof trust !== "string") && address !== undefined) options.onRoute(address);
     };
     waiting.forEach(post);
     waiting = [];
@@ -210,7 +211,7 @@ export function connectWsPort(options: WsPortOptions): chrome.runtime.Port {
       // The host answers a pairing only after it stored it.
       if (hostKey !== null) {
         options.onOpen(hostKey);
-        if (address !== undefined) options.onRoute(address);
+        if (typeof trust === "string" && address !== undefined) options.onRoute(address);
       }
       hostKey = null;
       const text = new TextDecoder("utf-8", { fatal: true }).decode(frame);

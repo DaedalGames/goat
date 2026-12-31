@@ -124,6 +124,17 @@ it("pairs with the host by code, then connects by its key", async () => {
   expect(again.seen.messages).toHaveLength(1);
 });
 
+it("forgets the Pen address as soon as the paired host says so", async () => {
+  vi.spyOn(Line.prototype, "open").mockImplementation(function (this: Line) {
+    this.onRoute(false);
+    throw new Error("The host ended the line.");
+  });
+  const again = dial(host.again.map(bytes), bytes(host.hostKey), 0x20);
+  const pairing = dial(host.pairing.map(bytes), host.code, 1);
+  await vi.waitFor(() => expect([again.seen.disconnected, pairing.seen.disconnected]).toEqual([1, 1]));
+  expect([again.seen.routes, again.seen.opened, pairing.seen.routes]).toEqual([[null], [], []]);
+});
+
 it("stores no pairing and passes nothing on unless the host proves the code or its key", async () => {
   const changed = (messages: string[], at: number) =>
     messages.map(bytes).map((message, i) => (i === at ? message.with(-1, message.at(-1)! ^ 1) : message));
