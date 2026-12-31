@@ -128,10 +128,7 @@ describe("preload desktop updater bridge", () => {
       { releaseNotes: [{ version: "1.1.0", items: [42], totalItems: 1 }] }, { pendingUpdate: { version: 123, channel: "latest", downloadedAt: "now" } },
     ]) emit({ ...valid, ...wrong });
 
-    assert.deepEqual(
-      received.map((entry) => entry.status),
-      ["idle", "checking", "available", "downloading", "downloaded", "up-to-date", "error"],
-    );
+    assert.deepEqual(received.map((entry) => entry.status), ["idle", "checking", "available", "downloading", "downloaded", "up-to-date", "error"]);
 
     // Idempotent unsubscribe removes listener and ignores subsequent emissions
     unsubscribe?.();
@@ -151,10 +148,7 @@ describe("preload desktop updater bridge", () => {
     emit({ version: "1.1.0", installerExitCode: "6", folder: null });
     emit({ version: "1.1.0", installerExitCode: null, folder: null, helperExitCode: 2.5 });
     emit({ version: "1.1.0", installerExitCode: null, folder: null, helperExitCode: 2, blocker: 42 });
-    assert.deepEqual(
-      received.map((state) => state.lastInstallFailure?.helperExitCode ?? state.lastInstallFailure?.installerExitCode),
-      [6, 2, 9],
-    );
+    assert.deepEqual(received.map((state) => state.lastInstallFailure?.helperExitCode ?? state.lastInstallFailure?.installerExitCode), [6, 2, 9]);
   });
 
   it("passes the host core state, the app-only choice and Restart host now", async () => {

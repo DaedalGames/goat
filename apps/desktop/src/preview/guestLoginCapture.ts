@@ -41,15 +41,20 @@ export type LoginControl =
 const SIGN_IN = /(?:sign|log)[\s-]?(?:in|on)\b|\b(?:continue|next|submit)\b|로그인|계속|다음|登录|登入|继续|下一步|ログイン|続ける|次へ|anmelden|einloggen|weiter|connexion|connecter|continuer|suivant|iniciar sesi[oó]n|entrar|acceder|continuar|siguiente|avan[cç]ar|войти|далее/iu;
 const LEAVE = /^\s*(?:[×✕✖x]|close|cancel|dismiss|back|닫기|취소|뒤로|关闭|取消|閉じる|キャンセル|schließen|abbrechen|fermer|annuler|cerrar|cancelar|fechar|закрыть|отмена)\s*$/iu;
 const WRONG = /(?:incorrect|invalid|wrong|not (?:match|recogni[sz]ed)|doesn.t match|try again)|(?:일치하지|올바르지|잘못|틀렸|다시 (?:시도|확인))|(?:错误|不正确)|(?:正しくありません|間違|一致しません)|(?:falsch|ungültig|incorrecte?|invalide|incorrect[ao]|inválid[ao]|невер)/iu;
-const USERNAME = /user|login|e-?mail|account|identifier|아이디|이메일/iu;
+/** Shows the password, asks for a new one, or signs in with another account. The typed password is not what counts then. */
+const OTHER_WAY = /forgot|reset|show|hide|reveal|\b(?:with|via|using|mit|avec|con|com)\b(?!.*(?:e-?mail|password))|google|facebook|github|kakao|naver|passkey|찾기|재설정|잊|보기|표시|숨기|카카오|네이버|구글|애플|패스키|忘|重置|显示|隐藏|表示|パスキー|vergessen|anzeigen|oubli|afficher|olvid|mostrar|esquec|забыл|показать/iu;
+const USERNAME = /^user$|user[\s_-]?(?:name|id)|login|e-?mail|account|identifier|아이디|이메일/iu;
 const IGNORED = ["1p-ignore", "lpignore", "bwignore", "bro-ignore"].map((name) => "[data-" + name + ']:not([data-' + name + '="false"])').join();
 const CONTROL = "button, input[type=submit], input[type=image], input[type=button], a[href], [role=button]";
 const ALERTS = "[role=alert], [aria-live=assertive], [class*=error i], [id*=error i]";
 const PRESS_COUNTS_MS = 10_000;
+const MAX_TEXT = 256;
+/** Main refuses more. */
+const MAX_USERNAME = 1_024;
+const MAX_PASSWORD = 4_096;
 const FORGET_AFTER_MS = 10_000;
 /** Enter, the click it makes and the submit are one sign-in. */
 const ONE_SIGN_IN_MS = 500;
-
 
 /** Fields that were masked once. A page that shows the password makes them text fields. */
 const masked = new WeakSet<Element>();
@@ -67,21 +72,33 @@ const labelOf = (element: Element): string => {
   const labels = element instanceof HTMLInputElement ? [...(element.labels ?? [])].map((label) => label.textContent) : [element.textContent];
   const named = ["aria-label", "placeholder", "title", "value"].map((name) =>
     name === "value" && !element.matches("input[type=submit], input[type=button]") ? "" : element.getAttribute(name));
-  return [...labels, ...named].join(" ").replace(/\s+/gu, " ").trim().slice(0, 200);
+  return [...labels, ...named].join(" ").replace(/\s+/gu, " ").trim().slice(0, MAX_TEXT);
 };
+const cut = (text: string | null): string => (text ?? "").slice(0, MAX_TEXT);
 const hintsOf = (field: HTMLInputElement): LoginFieldHints => ({
-  type: isPassword(field) ? "password" : field.type, autocomplete: field.getAttribute("autocomplete") ?? "", name: field.name, id: field.id,
-  label: labelOf(field), inputMode: field.inputMode, maxLength: field.maxLength,
+  type: isPassword(field) ? "password" : field.type, autocomplete: cut(field.getAttribute("autocomplete")), name: cut(field.name), id: cut(field.id),
+  label: labelOf(field), inputMode: cut(field.inputMode), maxLength: field.maxLength,
 });
-const inputsIn = (scope: ParentNode): HTMLInputElement[] => [...scope.querySelectorAll("input")].filter(isText);
+/** A form hands out its fields by name, so an input called querySelectorAll would hide the method. */
+const inputsIn = (scope: ParentNode): HTMLInputElement[] =>
+  [...(scope instanceof HTMLFormElement ? HTMLFormElement.prototype.querySelectorAll.call(scope, "input") : scope.querySelectorAll("input"))]
+    .filter((field): field is HTMLInputElement => field instanceof HTMLInputElement && isText(field));
 const scopeOf = (element: Element): ParentNode =>
   (element as HTMLInputElement).form ?? element.closest("form, dialog, [role=dialog]") ?? (element.getRootNode() as ParentNode);
+const isEmail = (field: HTMLInputElement): boolean => /\bemail\b/u.test(field.autocomplete) || field.type === "email";
+/** Of user[email] only the last part tells what the field is. */
 const namesUser = (field: HTMLInputElement): boolean =>
-  /\b(?:username|email)\b/u.test(field.autocomplete) || field.type === "email" || USERNAME.test(field.name + " " + field.id);
+  /\busername\b/u.test(field.autocomplete) || isEmail(field) || USERNAME.test(field.name.split(/[[\].]+/u).filter(Boolean).at(-1) ?? field.id);
+/** Shadow roots end closest(), so the search goes on at the host. */
+const isIgnored = (element: Element | null | undefined): boolean => {
+  for (let at = element; at; at = (at.getRootNode() as Partial<ShadowRoot>).host) if (at.closest(IGNORED)) return true;
+  return false;
+};
 const usernameFor = (scope: ParentNode, password: HTMLInputElement | null): HTMLInputElement | undefined => {
   const filled = inputsIn(scope).filter((field) => field.value !== "" && !isPassword(field));
   const before = filled.filter((field) => password && field.compareDocumentPosition(password) & Node.DOCUMENT_POSITION_FOLLOWING && visible(field));
-  return filled.find((field) => /\busername\b/u.test(field.autocomplete)) ?? filled.find((field) => namesUser(field) && visible(field)) ?? before.at(-1);
+  return filled.find((field) => /\busername\b/u.test(field.autocomplete)) ?? filled.find((field) => isEmail(field) && visible(field)) ??
+    filled.find((field) => namesUser(field) && visible(field)) ?? before.at(-1);
 };
 /** A form that changes or repeats a password has several. The new one counts. */
 const passwordIn = (scope: ParentNode): HTMLInputElement | undefined => {
@@ -89,11 +106,13 @@ const passwordIn = (scope: ParentNode): HTMLInputElement | undefined => {
   return filled.find((field, index) => filled.slice(index + 1).some((other) => other.value === field.value)) ??
     (filled.length > 1 ? filled.find((field) => /\bnew-password\b/u.test(field.autocomplete)) : undefined) ?? filled[0];
 };
-const errorSigns = (roots: Iterable<ParentNode>, passwordVisible: boolean): string[] => [...roots].flatMap((root) => [
+/** Told apart by a number, so no text of the page is kept. */
+const signOf = (text: string): number => [...text].reduce((sum, char) => (Math.imul(sum, 31) + (char.codePointAt(0) ?? 0)) | 0, 7);
+const errorSigns = (roots: readonly ParentNode[], passwordVisible: boolean): number[] => roots.flatMap((root) => [
   ...inputsIn(root).filter((field) => field.ariaInvalid === "true" && visible(field)).map((field) => "field " + field.name + " " + field.id),
   ...[...root.querySelectorAll(ALERTS)].slice(0, 50).filter(visible).map((alert) => (alert.textContent ?? "").trim().slice(0, 300))
     .filter((message) => message !== "" && (passwordVisible || WRONG.test(message))),
-]);
+].map(signOf));
 
 interface CapturePorts {
   readonly ipc: {
@@ -107,15 +126,15 @@ interface CapturePorts {
 class SignInWatch {
   readonly #ports: CapturePorts;
   readonly #observer = new MutationObserver(() => this.#settleSoon());
-  readonly #roots = new Set<Document | ShadowRoot>([document]);
+  /** Held weakly: a removed sign-in box goes away with what was typed in it. */
+  #shadows: ReadonlyArray<WeakRef<ShadowRoot>> = [];
   /** The password a person typed and that was not sent yet. */
-  #attempt: { readonly field: HTMLInputElement; username: HTMLInputElement | undefined; typedAt: number; pressedAt: number; moved: boolean } | null = null;
+  #attempt: { readonly field: HTMLInputElement; username: HTMLInputElement | undefined; pressedAt: number; answered: boolean; moved: boolean } | null = null;
   #token: string | null = null;
-  #lastResponseAt = -1;
   #sentAt = -Infinity;
   #check: ReturnType<typeof setTimeout> | undefined;
   #forget: ReturnType<typeof setTimeout> | undefined;
-  #signsBefore: ReadonlySet<string> = new Set();
+  #signsBefore: ReadonlySet<number> = new Set();
 
   constructor(ports: CapturePorts) {
     this.#ports = ports;
@@ -126,21 +145,30 @@ class SignInWatch {
     if (token === null) this.#stop();
   }
 
+  #roots(): Array<Document | ShadowRoot> {
+    const live = this.#shadows.map((shadow) => shadow.deref()).filter((shadow) => shadow?.host.isConnected === true);
+    return [document, ...live.filter((shadow) => shadow !== undefined)];
+  }
+
   stateFor(request: number): LoginPageState {
-    const fields = [...this.#roots].flatMap(inputsIn).filter(visible).slice(0, 101).map(hintsOf);
-    const signs = errorSigns(this.#roots, fields.some(({ type }) => type === "password"));
-    return { request, error: signs.some((sign) => !this.#signsBefore.has(sign)), loading: document.readyState === "loading", fields };
+    const roots = this.#roots();
+    const fields = roots.flatMap(inputsIn).filter(visible).slice(0, 101).map(hintsOf);
+    const signs = errorSigns(roots, fields.some(({ type }) => type === "password"));
+    // A page that has not drawn anything yet may still draw its sign-in form.
+    const isEmpty = ![...(document.body?.childNodes ?? [])].some((node) =>
+      node instanceof Element ? node.getBoundingClientRect().height > 0 : node.nodeType === Node.TEXT_NODE && node.textContent?.trim() !== "");
+    return { request, error: signs.some((sign) => !this.#signsBefore.has(sign)), loading: document.readyState === "loading" || isEmpty, fields };
   }
 
   readonly onInput = (event: Event): void => {
     const field = event.composedPath()[0];
     if (!event.isTrusted || this.#token === null || !(field instanceof HTMLInputElement) || !isText(field)) return;
     const root = field.getRootNode();
-    if (root instanceof ShadowRoot) this.#roots.add(root);
+    if (root instanceof ShadowRoot && !this.#roots().includes(root)) this.#shadows = [...this.#shadows, new WeakRef(root)];
     const attempt = this.#attempt;
     if (isPassword(field)) return this.#begin(field);
     if (!attempt || scopeOf(field) !== scopeOf(attempt.field)) return;
-    attempt.typedAt = performance.now();
+    attempt.pressedAt = -Infinity;
     attempt.username = usernameFor(scopeOf(field), attempt.field);
   };
 
@@ -154,23 +182,41 @@ class SignInWatch {
   };
 
   readonly onClick = (event: MouseEvent): void => {
-    const control = event.composedPath().find((node): node is HTMLElement => node instanceof HTMLElement && node.matches(CONTROL));
-    if (!event.isTrusted || !control) return;
+    const path = event.composedPath().filter((node) => node instanceof HTMLElement);
+    const control = path.find((node) => node.matches(CONTROL));
+    if (!event.isTrusted) return;
+    if (!control) return this.#pressed(path[0]);
     const label = labelOf(control);
+    if (OTHER_WAY.test(label)) return this.#setAside();
     const signsIn = SIGN_IN.test(label);
     if (LEAVE.test(label) || (control.matches("a[href]") && !signsIn)) return this.#stop();
     const submits = (control instanceof HTMLButtonElement || control instanceof HTMLInputElement) && control.form && /^(?:submit|image)$/u.test(control.type);
     if (submits || signsIn) return this.#submitted(this.#attempt && !submits ? scopeOf(this.#attempt.field) : scopeOf(control));
-    if (this.#attempt) this.#attempt.pressedAt = performance.now();
+    this.#pressed(control);
   };
 
   readonly onSubmit = (event: Event): void => {
-    if (event.isTrusted && navigator.userActivation.isActive && event.target instanceof HTMLFormElement) this.#submitted(event.target);
+    const { submitter } = event as SubmitEvent;
+    if (!event.isTrusted || !navigator.userActivation.isActive || (submitter && OTHER_WAY.test(labelOf(submitter)))) return;
+    if (event.target instanceof HTMLFormElement) this.#submitted(event.target);
   };
 
   readonly onLeave = (): void => {
     if (this.#attempt && performance.now() - this.#attempt.pressedAt < PRESS_COUNTS_MS) this.#sendAttempt();
   };
+
+  /** Some pages sign in from a button without a name, or from plain text. A click on the space around a box has no short text. */
+  #pressed(target: HTMLElement | undefined): void {
+    const text = target?.textContent?.trim() ?? "";
+    if (!this.#attempt || !target || (!target.matches(CONTROL) && (text === "" || text.length > 40 || OTHER_WAY.test(text)))) return;
+    this.#attempt.pressedAt = performance.now();
+    this.#attempt.answered = false;
+  }
+
+  /** The password stays typed, but what happens next says nothing about it. */
+  #setAside(): void {
+    if (this.#attempt) this.#attempt.pressedAt = -Infinity;
+  }
 
   /** pushState, replaceState and a changed hash. Going back or forward is no sign-in. */
   readonly onAddress = (event: Event & { readonly navigationType?: unknown }): void => {
@@ -180,15 +226,18 @@ class SignInWatch {
   };
 
   onResponses(entries: readonly PerformanceResourceTiming[]): void {
-    const answered = entries.filter(({ initiatorType }) => /^(?:fetch|xmlhttprequest)$/u.test(initiatorType));
-    this.#lastResponseAt = Math.max(this.#lastResponseAt, ...answered.map(({ responseEnd }) => responseEnd));
+    const attempt = this.#attempt;
+    // The browser rounds both times.
+    if (!attempt || !entries.some(({ initiatorType, startTime }) => /^(?:fetch|xmlhttprequest)$/u.test(initiatorType) && startTime >= attempt.pressedAt - 1)) return;
+    attempt.answered = true;
     this.#settleSoon();
   }
 
   #begin(field: HTMLInputElement): void {
     this.#stop();
-    this.#attempt = { field, username: usernameFor(scopeOf(field), field), typedAt: performance.now(), pressedAt: -Infinity, moved: false };
-    for (const root of this.#roots) {
+    masked.add(field);
+    this.#attempt = { field, username: usernameFor(scopeOf(field), field), pressedAt: -Infinity, answered: false, moved: false };
+    for (const root of this.#roots()) {
       this.#observer.observe(root, { subtree: true, childList: true, attributes: true, attributeFilter: ["class", "style", "hidden", "open", "aria-hidden"] });
     }
   }
@@ -202,10 +251,11 @@ class SignInWatch {
   }
 
   #send(username: HTMLInputElement | undefined, password: HTMLInputElement | null): void {
-    if (this.#token === null || [username, password].some((field) => field?.closest(IGNORED))) return this.#stop();
+    if (this.#token === null || [username, password].some(isIgnored)) return this.#stop();
+    if ((username?.value.length ?? 0) > MAX_USERNAME || (password?.value.length ?? 0) > MAX_PASSWORD) return this.#stop();
     const encoder = new TextEncoder();
     const secret = { username: encoder.encode(username?.value ?? ""), password: encoder.encode(password?.value ?? "") };
-    this.#signsBefore = new Set(errorSigns(this.#roots, true));
+    this.#signsBefore = new Set(errorSigns(this.#roots(), true));
     this.#sentAt = performance.now();
     try {
       this.#ports.ipc.send(LOGIN_CAPTURE_CHANNEL, {
@@ -237,12 +287,15 @@ class SignInWatch {
     if (this.#attempt) this.#check ??= setTimeout(() => this.#settle(), 100);
   }
 
-  /** Pages that sign in without a form: the address changes or the field goes away once a request was answered. */
+  /** Pages that sign in without a form: after a press and an answered request the address changes or the field goes away. */
   #settle(): void {
     this.#check = undefined;
     const attempt = this.#attempt;
     if (!attempt || !(attempt.moved || !visible(attempt.field))) return;
-    if (this.#lastResponseAt > attempt.typedAt) return this.#sendAttempt();
+    // "Show password" may swap the field for another one that holds the same text.
+    const twin = visible(attempt.field) ? undefined : this.#roots().flatMap(inputsIn).find((field) => visible(field) && field.value !== "" && field.value === attempt.field.value);
+    if (twin) return this.#begin(twin);
+    if (attempt.answered && performance.now() - attempt.pressedAt < PRESS_COUNTS_MS) return this.#sendAttempt();
     this.#forget ??= setTimeout(() => this.#stop(), FORGET_AFTER_MS);
   }
 }

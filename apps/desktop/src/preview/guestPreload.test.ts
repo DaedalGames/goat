@@ -80,7 +80,7 @@ const makeFakeElement = (tag: string, attrs?: Record<string, string>): FakeDomEl
 const makeLoginPage = () => {
   class HTMLInputElement {
     autocomplete = ""; id = ""; inputMode = ""; maxLength = -1; ariaInvalid = null; labels = null; ignored = false;
-    readonly type: string; readonly name: string; readonly value: string;
+    readonly type: string; readonly name: string; value: string;
     constructor(type: string, name: string, value: string) { this.type = type; this.name = name; this.value = value; }
     checkVisibility() { return true; }
     getClientRects() { return [{}]; }
@@ -88,6 +88,7 @@ const makeLoginPage = () => {
     matches() { return false; }
     closest() { return this.ignored ? this : null; }
     compareDocumentPosition() { return 4; }
+    getRootNode() { return {}; }
   }
   class HTMLFormElement { querySelectorAll(selector: string) { return selector === "input" ? fields : []; } }
   const fields = [new HTMLInputElement("text", "account", "ann"), new HTMLInputElement("password", "password", "hunter2!")];
@@ -97,8 +98,8 @@ const makeLoginPage = () => {
   let nowMs = 0;
   class Observer { observe() {} disconnect() {} }
   const globals = {
-    HTMLInputElement, HTMLFormElement, MutationObserver: Observer, PerformanceObserver: Observer, Node: { DOCUMENT_POSITION_FOLLOWING: 4 }, TextEncoder, setTimeout, clearTimeout,
-    document: form, window: { navigation: new EventTarget() }, navigator: { userActivation }, location: { origin: "https://example.com" }, performance: { now: () => nowMs },
+    HTMLInputElement, HTMLFormElement, MutationObserver: Observer, PerformanceObserver: Observer, Element: class {}, ShadowRoot: class {}, Node: { DOCUMENT_POSITION_FOLLOWING: 4, TEXT_NODE: 3 }, TextEncoder, setTimeout, clearTimeout,
+    document: Object.assign(form, { body: { childNodes: [{ nodeType: 3, textContent: "Sign in" }] } }), window: { navigation: new EventTarget() }, navigator: { userActivation }, location: { origin: "https://example.com" }, performance: { now: () => nowMs },
     getComputedStyle: () => ({ getPropertyValue: () => "none" }), addEventListener: events.on.bind(events),
   };
   return { globals, fields, events, userActivation, handedOver: [] as unknown[], submit: () => { nowMs += 1_000; events.emit("submit", { isTrusted: true, target: form }); } };
@@ -377,9 +378,10 @@ describe("guestPreload", () => {
 
   it("hands main one sign-in of an armed page, wipes its copy, and tells no value when asked about the page", () => {
     const { loginPage: page, sent, dispatchIpc } = loadGuestPreload();
+    page.fields[0]!.id = "x".repeat(300);
     dispatchIpc("preview:login-control", { type: "probe", request: 7 });
     const hints = (type: string, name: string) => ({ type, autocomplete: "", name, id: "", label: "", inputMode: "", maxLength: -1 });
-    const [usernameField, passwordField] = [hints("text", "account"), hints("password", "password")];
+    const [usernameField, passwordField] = [{ ...hints("text", "account"), id: "x".repeat(256) }, hints("password", "password")];
     assert.deepEqual(sent.splice(0), [{ channel: "preview:login-state", payload: { request: 7, error: false, loading: false, fields: [usernameField, passwordField] } }]);
     page.submit();
     assert.deepEqual([page.events.eventNames(), sent], [[], []], "nothing listens before main arms the page");
@@ -391,6 +393,10 @@ describe("guestPreload", () => {
     page.submit();
     assert.deepEqual(sent, [], "a script submitted it, or the page asks password managers to stay away");
     page.fields[1]!.ignored = false;
+    page.fields[1]!.value = "x".repeat(4_097);
+    page.submit();
+    assert.deepEqual(sent, [], "longer than main takes");
+    page.fields[1]!.value = "hunter2!";
     page.submit();
     const bytes = (text: string) => new Uint8Array(Buffer.from(text));
     assert.deepEqual(sent, [{ channel: "preview:login-capture", payload: { token: "t", origin: "https://example.com", username: bytes("ann"), password: bytes("hunter2!"), usernameField, passwordField } }]);
