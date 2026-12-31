@@ -73,3 +73,16 @@ lines 3089–3096 uses React Native, with no Compose capture implementation to l
 - NOT RUN: iOS and web runtime tests. Neither client changed.
 - NOT RUN: physical Galaxy capture. Robolectric reproduces a scroll capture failure. The original
   device exception and whether a regular screenshot triggers it remain unconfirmed.
+
+## 2027-01-01 follow-up
+
+Review of `fe9548700b9` confirmed the command fold and echo fixes and identified another scroll
+target outside the list. In the new approval scenario, resolving the request after the first tile
+left the second callback without a result. The Compose suite also failed the hardware keyboard
+focus assertion in `Beta18DevicePreviewTest.kt:626`. The same assertion failed in isolation.
+
+At `d77f14cfbbd`, `ScrollCaptureComposeView.kt:56–72` checks the selected region before forwarding
+each tile. When the region disappears, Compose gets its end callback and Android receives an empty
+rectangle. `MainActivity.kt:281` reuses the content view when the screen changes. The keyboard
+focus test and the native approval case passed. With the host Rust library the focused suite passed
+26 tests after combining capture search with all 50 updates in the composing-text test.
