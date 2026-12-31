@@ -1,0 +1,31 @@
+import type { AgentTabRef, AutomationPort } from "../preview/automation/AutomationPort.ts";
+import type { Observation } from "../preview/automation/Observation.ts";
+import { findByRoleSelector, parseRoleSelector } from "./ScreenTabRoleMatch.ts";
+
+/**
+ * The one element a selector names for an action, or the reason of a refusal. One that fits several elements is refused,
+ * unless ">> nth=N" names one of them.
+ */
+export async function resolveSelector(
+  port: AutomationPort,
+  tabRef: AgentTabRef,
+  selector: string,
+  observed?: Observation,
+): Promise<{ readonly backendNodeId: number | null; readonly frameId?: string } | string> {
+  const named = />>\s*nth=-?\d{1,6}\s*$/.test(selector);
+  const roleQuery = parseRoleSelector(selector.replace(/\s*>>\s*nth=0\s*$/, ""));
+  if (roleQuery) {
+    const obs = observed ?? (await port.observe(tabRef));
+    if ("kind" in obs) return obs.reason;
+    const match = findByRoleSelector(obs, roleQuery);
+    if (!match) return { backendNodeId: null };
+    const others = { ...obs, elements: obs.elements.filter((el) => el !== match) };
+    return !named && findByRoleSelector(others, roleQuery) ? "target_ambiguous" : match;
+  }
+  const found = await port.querySelector(tabRef, selector);
+  if ("kind" in found) return found.reason;
+  if (found.backendNodeId === null || named) return found;
+  const second = await port.querySelector(tabRef, `${selector} >> nth=1`);
+  if ("kind" in second) return second.reason;
+  return second.backendNodeId === null ? found : "target_ambiguous";
+}

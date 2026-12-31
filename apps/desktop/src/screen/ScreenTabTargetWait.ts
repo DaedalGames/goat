@@ -3,11 +3,11 @@ import type { AgentTabRef, AutomationPort } from "../preview/automation/Automati
 import type { ObservedElement } from "../preview/automation/Observation.ts";
 import { clickTargetBlocked } from "./ScreenTabClickTarget.ts";
 import { quadCenter } from "./ScreenTabInput.ts";
+import { resolveSelector } from "./ScreenTabSelector.ts";
 import {
   findElementForTarget,
   isRefusal,
   refused,
-  resolveSelector,
   resolveTargetNode,
   type ScreenTabOutcome,
   type ScreenTabTarget,
@@ -46,7 +46,7 @@ export async function resolveObservedElementForChecked(
     if (isRefusal(obs)) return refused(obs.reason);
     if (target.kind !== "selector") return { element: findElementForTarget(port, tabRef, obs, target, null) };
     const queried = await resolveSelector(port, tabRef, target.selector, obs);
-    if ("kind" in queried) return queried;
+    if (typeof queried === "string") return refused(queried);
     return { element: findElementForTarget(port, tabRef, obs, target, queried.backendNodeId) };
   };
   return retryOnLadder({ attempt, retry: (found) => !("kind" in found) && found.element === null, until, now });

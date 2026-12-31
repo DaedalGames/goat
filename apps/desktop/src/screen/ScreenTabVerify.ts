@@ -267,34 +267,9 @@ export function parseCondition(raw: unknown): ScreenTabCondition | null {
 
 import { findByRoleSelector, parseRoleSelector } from "./ScreenTabRoleMatch.ts";
 import { NETWORK_RECORD_INCOMPLETE, networkIdleOf } from "./ScreenTabNetworkIdle.ts";
+import { resolveSelector } from "./ScreenTabSelector.ts";
 import { toLayoutCssPoint } from "./ScreenTabShotScale.ts";
 export { findByRoleSelector, parseRoleSelector };
-
-/** The one element a selector names for an action. One that fits several is refused, unless ">> nth=N" names one of them. */
-export async function resolveSelector(
-  port: AutomationPort,
-  tabRef: AgentTabRef,
-  selector: string,
-  observed?: Observation,
-): Promise<{ readonly backendNodeId: number | null; readonly frameId?: string } | ScreenTabOutcome> {
-  const named = />>\s*nth=-?\d{1,6}\s*$/.test(selector);
-  const roleQuery = parseRoleSelector(selector.replace(/\s*>>\s*nth=0\s*$/, ""));
-  if (roleQuery) {
-    const obs = observed ?? (await port.observe(tabRef));
-    if (isRefusal(obs)) return refused(obs.reason);
-    const match = findByRoleSelector(obs, roleQuery);
-    if (!match) return { backendNodeId: null };
-    const others = { ...obs, elements: obs.elements.filter((el) => el !== match) };
-    if (!named && findByRoleSelector(others, roleQuery)) return refused("target_ambiguous");
-    return { backendNodeId: match.backendNodeId, frameId: match.frameId };
-  }
-  const found = await port.querySelector(tabRef, selector);
-  if (isRefusal(found)) return refused(found.reason);
-  if (found.backendNodeId === null || named) return found;
-  const second = await port.querySelector(tabRef, `${selector} >> nth=1`);
-  if (isRefusal(second)) return refused(second.reason);
-  return second.backendNodeId === null ? found : refused("target_ambiguous");
-}
 
 export async function resolveTargetNode(
   port: AutomationPort,
@@ -309,7 +284,7 @@ export async function resolveTargetNode(
   }
   if (target.kind === "selector") {
     const found = await resolveSelector(port, tabRef, target.selector);
-    if ("kind" in found) return found;
+    if (typeof found === "string") return refused(found);
     return found.backendNodeId === null ? refused("field_mismatch") : { ...found, backendNodeId: found.backendNodeId };
   }
   return refused("params_not_allowed");
