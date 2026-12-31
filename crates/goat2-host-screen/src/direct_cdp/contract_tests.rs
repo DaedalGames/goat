@@ -59,6 +59,10 @@ impl CdpTransport for Scripted {
             .lock()
             .unwrap()
             .push((method.to_owned(), params.clone()));
+        // A page answers after its call was queued, and only an input is queued while an op still holds the state.
+        if !method.starts_with("Input.") {
+            tokio::task::yield_now().await;
+        }
         match (self.answer)(method, &params) {
             // A page that stands still.
             Some(Err(CdpError::Connect)) => std::future::pending().await,
@@ -271,11 +275,9 @@ async fn a_document_that_takes_over_before_an_op_acts_gets_nothing() {
         .await;
         assert!(browser.set(fixture.handle.browser.clone()).is_ok());
         let outcome = fixture.op_with(op, args.clone(), &[root.clone()]).await;
-        assert!(
-            outcome["reason"] == reason || reason.is_empty(),
-            "{outcome}"
-        );
+        assert!(outcome == refusal(reason) || reason.is_empty(), "{outcome}");
         assert_ne!(outcome["kind"], "ok", "{op}");
+        assert_eq!(fixture.transport.inputs(), 0, "{op}");
         let calls = fixture.transport.calls.lock().unwrap();
         let mut later = calls
             .iter()
@@ -285,20 +287,31 @@ async fn a_document_that_takes_over_before_an_op_acts_gets_nothing() {
     }
 }
 
-/// Another session may show another page, so an input whose session is gone is not sent again.
+/// Another session may show another page. An input whose session is gone is not sent again, and one that follows a read
+/// that lost its session is not sent at all. The page is compared and the input queued without a gap for an event.
 #[tokio::test]
-async fn an_input_is_not_sent_again_to_a_new_session() {
-    let fixture = Fixture::new(&[], |method, _| match method {
-        "Input.dispatchKeyEvent" => {
-            Some(Err(extension_refusal("Session with given id not found.")))
-        }
-        "Target.attachToTarget" => Some(Ok(json!({"sessionId": "sess-2"}))),
-        _ => None,
-    })
-    .await;
-    let pressed = fixture.op("press_key", json!({"key": "Enter"})).await;
-    assert_eq!(pressed["reason"], "lost_channel");
-    assert_eq!(fixture.transport.inputs(), 1);
+async fn an_input_does_not_follow_the_tab_to_a_new_session() {
+    for (op, lost, sent, reason) in [
+        ("press_key", "Input.dispatchKeyEvent", 1, "lost_channel"),
+        ("scroll", "Page.getLayoutMetrics", 0, "unpainted_tab"),
+    ] {
+        let browser = Arc::new(OnceLock::<Arc<Browser>>::new());
+        let page = browser.clone();
+        let fixture = Fixture::new(&[], move |method, _| match method {
+            "Target.attachToTarget" => Some(Ok(json!({"sessionId": "sess-2"}))),
+            _ if method == lost => {
+                let locked = page.get()?.state.try_lock().is_err();
+                assert_eq!(locked, method.starts_with("Input."));
+                Some(Err(extension_refusal("Session with given id not found.")))
+            }
+            _ => None,
+        })
+        .await;
+        assert!(browser.set(fixture.handle.browser.clone()).is_ok());
+        let args = json!({"key": "Enter", "deltaY": 9});
+        assert_eq!(fixture.op(op, args).await["reason"], reason, "{op}");
+        assert_eq!(fixture.transport.inputs(), sent, "{op}");
+    }
 }
 
 /// A screenshot pixel without a screenshot of the current page is refused before any input is sent.

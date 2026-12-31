@@ -44,7 +44,9 @@ pub(super) async fn dispatch(
     let Some((open, changed)) = handle.with_tab(|t| (t.dialog.is_some(), t.changed.clone())) else {
         return Err(OpError::Closed);
     };
-    handle.still_admitted()?;
+    if !handle.still_admitted() {
+        return Err(OpError::Failed);
+    }
     if open {
         return Ok(());
     }
