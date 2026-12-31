@@ -31,6 +31,5 @@ export function lineageStatusLabel(status: string, t: Translate): string {
 }
 
 export function agentLineageStatus(agent: AgentEntry): string {
-  if (agent.lifecycle === "done" || agent.lifecycle === "failed" || agent.lifecycle === "interrupted") return lineageStatus(agent.lifecycle);
   return agent.needsYou || agent.waiting ? "waiting" : lineageStatus(agent.lifecycle);
 }

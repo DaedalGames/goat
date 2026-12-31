@@ -33,6 +33,11 @@ The approved panel opens with the current thread and active workers. A searchabl
 - Resolve membership by driver and parent task before folding repeated IDs. A known run must match. A child with no run may join only a unique workflow. An inferred parent can supply the grouping and start time but never a Stop target. The sidebar, projection and timeline now agree. Client and web regressions failed before the change, including an ambiguous parent with no run. The focused suites subsequently passed 36 client and 292 web tests.
 - The build report at `a50f3a2dfd2` measured +3,067 gzip bytes for split bots and +2,543 for threads against `82004fa0459`. The panel was already deferred. Keep the synchronous child state for banners, load the relationship tree with expanded Details or Agents, and load the workflow card on its first timeline row. The seven workflow end-to-end checks passed, including Stop, resume, an agent detail, and narrow widths. The dev server also logged ResizeObserver warnings.
 
+### Review of pending work and provider identity
+
+- Independent review of `dde27f272537c43fc1551f7caa61e7fa28bbf4e0` found that a pending child could inherit a historical run, a request could mark two rows sharing a task id and a plain ACP completion could lose the selected registry key. Three assertions in the existing workflow and projection suites reproduced all three. A further test caught a duplicate during subsequent history recovery.
+- Keep Stop scoped to an explicit live run. Use a workflow parent's run for membership only. Consolidated native agents retain their pending requests, while distinct members use the request's run. An unresolved request keeps its member in the waiting group until resolved. Carry a unique registry only across the same task, item and run and discard it on reset. Recovery and current items use the same identity.
+
 ## Right Agents panel
 
 - Stacked on `96e72796410b5b3080ac9f20d6ef0c17086f4748`. The shared thread and bot panel now mounts the active worker graph in the Agents tab, preserving the native full view. Active rows keep their nearest visible ancestor, label any omitted parent and use solid launch or blue dashed subagent connectors. Existing client controls handle keyboard focus and the return to history.

@@ -111,6 +111,7 @@ describe("work whose stored item is still to come", () => {
     expect(currentWork({ liveWork: live(again), lines: [late] })).toHaveLength(1);
     expect(currentWork({ liveWork: live(work("agent", { runId: "r1" })), lines: [late] })).toEqual([]);
     expect(currentWork({ liveWork: live(work("agent", { runId: "r2" })), lines: [late] })).toHaveLength(1);
+    expect(currentWork({ liveWork: live(work("agent", { parentTaskId: "wf" })), lines: [late] })).toHaveLength(1);
   });
 
   it("is live again when the host lists it again", () => {
