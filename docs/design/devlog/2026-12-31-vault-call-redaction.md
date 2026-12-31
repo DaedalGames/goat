@@ -84,3 +84,8 @@ updated stream module passed 4,164 three-part Unicode, JSON and URI cases, a gua
 drop with a complete first line pending, and EOF on a valid GenUI card with the
 guard dropped. The Pi hook passed eight sensitive calls including short dotted
 and long arguments-first forms, distinct keys and the ordinary workspace read.
+
+The independent review at 9a06a3cb0f reported zero P0 and P1 findings, and
+two P2 cases of hiding ordinary reads. The extension now resolves the name,
+tool and resource/verb aliases before scanning an argument. Free-text approvals
+distinguish a tool position from a filename argument such as a search target.

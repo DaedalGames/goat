@@ -749,18 +749,22 @@ fn sensitive_action(text: &str) -> bool {
 }
 
 pub(super) fn vault_text(text: &str) -> bool {
-    let mut read = false;
+    // A bare dotted name can also be a file argument. Only a tool position
+    // identifies it in free text. Structured calls always use is_vault_call.
+    let mut tool = true;
     let tokens =
         text.split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '.' | '-' | '/'));
-    for token in tokens {
-        match token {
-            "acp-mcp-call" | "goat_call" | "surface.call" => read = false,
-            "workspace.read" | "goat_workspace_read" | "cat" | "Read" => read = true,
-            _ if VAULT_TOOL.is_match(token) && !(read && token.starts_with("vault.")) => {
-                return true;
-            }
-            _ => {}
+    for token in tokens.filter(|s| !s.is_empty()) {
+        if (tool || !token.starts_with("vault.") || token == "vault.store")
+            && VAULT_TOOL.is_match(token)
+        {
+            return true;
         }
+        tool = matches!(
+            token,
+            "acp-mcp-call" | "goat_call" | "goat.call" | "surface.call"
+        ) || matches!(token, "path" | "name" | "tool" | "tool_name" | "ToolName")
+            || matches!(token, "Allow" | "Run" | "Running" | "Tool");
     }
     sensitive_action(text)
         || (text.contains("resource")
