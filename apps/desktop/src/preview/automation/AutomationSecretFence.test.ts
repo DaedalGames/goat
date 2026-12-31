@@ -169,6 +169,18 @@ describe("secret fence: a field in a frame of another origin", () => {
     }
   });
 
+  it("treats the origin of a payment gateway that takes the card like the page's own", async () => {
+    const gateway = "https://js.stripe.com";
+    for (const scripted of [true, false]) {
+      using h = browser({ fillCardFields: async (_tab, _node, _card, _origin, _frame, claim) => ((await claim?.(gateway)) ? { delivery: "complete", filledFields: ["number"] } : "redaction_refused") });
+      const [tab, other] = [await h.open(`${PAGE}/pay`), await h.open(`${gateway}/docs`)];
+      if (scripted) assert.equal(await h.evaluate(other), "ok");
+      const filled = await h.fill(tab, { op: "fill_card", number: "4111111111111111" });
+      assert.equal(filled.kind === "ok" ? "ok" : filled.reason, scripted ? "redaction_refused" : "ok");
+      assert.equal(await h.evaluate(other), scripted ? "ok" : "redaction_refused");
+    }
+  });
+
   it("holds back scripts on the page while a frame fill is running", async () => {
     const started = Promise.withResolvers<void>();
     const typed = Promise.withResolvers<void>();

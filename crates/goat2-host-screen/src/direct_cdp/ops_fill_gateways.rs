@@ -125,12 +125,14 @@ pub(super) async fn take_parts(
     Ok(fills)
 }
 
-pub(super) fn has_parts(values: &FillValues) -> bool {
-    PARTS.iter().any(|(key, _)| values.args[*key].is_string())
+/// How many parts of a card there are.
+pub(super) fn part_count(values: &FillValues) -> usize {
+    let given = |(key, _): &&(&str, &str)| values.args[*key].is_string();
+    PARTS.iter().filter(given).count()
 }
 
-/// One answer for the page and its gateway frames.
-pub(super) fn joined(answers: &[Value]) -> Value {
+/// One answer for the page and its gateway frames, for a card of that many parts.
+pub(super) fn joined(answers: &[Value], wanted: usize) -> Value {
     let typed = |name: &&str| {
         let mut fields = answers
             .iter()
@@ -141,7 +143,7 @@ pub(super) fn joined(answers: &[Value]) -> Value {
     let filled: Vec<&str> = PARTS.iter().map(|(_, name)| *name).filter(typed).collect();
     let delivery = match filled.len() {
         0 => "none",
-        n if n == PARTS.len() => "complete",
+        n if n >= wanted => "complete",
         _ => "partial",
     };
     json!({"delivery": delivery, "filledFields": filled})
@@ -165,6 +167,11 @@ mod tests {
         ] {
             let frames: Vec<_> = frames.into_iter().cloned().collect();
             assert_eq!(super::choose(page, &frames), wanted, "{page} {frames:?}");
+        }
+        // A card saved without a name is complete without it.
+        let typed = [serde_json::json!({"filledFields": ["number", "cvc"]})];
+        for (wanted, delivery) in [(2, "complete"), (3, "partial")] {
+            assert_eq!(super::joined(&typed, wanted)["delivery"], delivery);
         }
     }
 }

@@ -37,6 +37,11 @@ Base: c848569e7cc9d16137daf725c993d64546892985.
   voucher card.
 - Five of the listed hosts were visible to agents. They are now on the shared list of hidden frames, so observations leave
   them out on both engines.
+- Desktop follows the same rules with the same page scripts (card_frame.js, fill_frame_proof.js, fill_fields.js). It finds
+  the iframes in a page snapshot, opens a debugger session to each one for the length of the fill, and closes it after.
+- Right before the card is typed, Desktop checks that no agent script or route touched the gateway's origin, and fences
+  that origin together with the page. The direct engine did this already.
+- A card saved without some part, such as the name, counts as complete when every part it has was typed.
 
 ## Limits
 
@@ -53,7 +58,11 @@ Base: c848569e7cc9d16137daf725c993d64546892985.
   the document, is the scroll box. A number field of the page inside a same-origin frame is not counted as a second form.
 - After a card fill the focus stays in the gateway's field, so a key without a target goes there. Fields of the page itself
   behave the same way today.
-- Desktop does not fill gateway frames yet. That is the next change.
+- Desktop does not look for a gateway inside a frame of another site. Nothing is typed there, and the answer is that no field
+  was filled. The direct engine answers top_origin_mismatch for it.
+- Desktop refuses with card_form_unclear on a page with more than 64 iframes.
+- Follow-up: the regional hosts of listed gateways and checkout.shopifycs.com are not on the list. Add one only after it was
+  seen on a live checkout.
 - Desktop checks the documents around a field only when the caller names its frame. Observed references always do.
 
 ## Checks
@@ -64,5 +73,8 @@ Base: c848569e7cc9d16137daf725c993d64546892985.
   were not hidden, and the second a gift card field inside a gateway frame. Both are fixed and tested.
 - a_gateway_frame_gets_only_the_parts_it_shows_and_only_on_the_cards_own_page runs in real Chrome over https pages. It fails
   when one of these checks is taken out: hidden fields, hidden frames, gift cards, a second number field, self-moved frames.
+- On Desktop, DesktopFormsChromium.test.ts does the same in real Chrome with the listed hosts. Each of 13 checks was taken out
+  in turn, and the test failed every time.
+- NOT RUN: a card fill in the packaged Desktop app. Its Electron debugger was not exercised with gateway frames.
 - NOT RUN: the whole workspace Rust build and tests, because the machine lacks the OpenSSL headers.
 - The pull request lists every command and result.

@@ -1,46 +1,12 @@
 //! Sign-in fills through a cell: a login typed in two steps, and fields inside frames of another origin.
 
 use super::*;
-use crate::secrets::{
-    HeldStore, LedgerError, LedgerRequest, SecretRef, SecretRequestLedger, SecretRequests,
-    system_clock,
-};
-use goat2_contracts::{
-    RequestId, SecretRequest, SecretRequestAnswer, SecretRequestAnswerInput, SecretRequestKind,
-    SecretRequestStatus, ThreadId,
-};
+use crate::secrets::SecretRef;
 use std::sync::Mutex;
 
 const USER: &str = "canary-user";
 const PASSWORD: &str = "CANARY-STEP-PW-551";
 const PAGE: &str = "https://app.example/login";
-
-struct OneRequest(Mutex<SecretRequest>);
-
-#[async_trait::async_trait]
-impl SecretRequestLedger for OneRequest {
-    async fn load(
-        &self,
-        _thread_id: &ThreadId,
-        _request_id: &RequestId,
-    ) -> Result<Option<LedgerRequest>, LedgerError> {
-        Ok(Some(LedgerRequest {
-            request: self.0.lock().unwrap().clone(),
-            asker_active: true,
-        }))
-    }
-    async fn scope(&self, _thread_id: &ThreadId) -> Result<String, LedgerError> {
-        Ok("proj-1".into())
-    }
-    async fn record(
-        &self,
-        _thread_id: &ThreadId,
-        request: &SecretRequest,
-    ) -> Result<(), LedgerError> {
-        *self.0.lock().unwrap() = request.clone();
-        Ok(())
-    }
-}
 
 /// A login the person saved for `origin`.
 async fn saved_login(origin: &str) -> (tempfile::TempDir, Arc<SecretRequests>, SecretRef) {
@@ -54,7 +20,7 @@ async fn saved_login_of(
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(HeldStore::open(dir.path()).unwrap());
     let (thread, id) = (ThreadId::new("t"), RequestId::from("req-login"));
-    let ledger = Arc::new(OneRequest(Mutex::new(SecretRequest {
+    let request = SecretRequest {
         request_id: id.clone(),
         kind: SecretRequestKind::Login,
         label: "cred".into(),
@@ -65,7 +31,10 @@ async fn saved_login_of(
         site_origin: Some(origin.into()),
         requested_by: thread.clone(),
         device: None,
-    })));
+    };
+    let ledger = Arc::new(MemLedger(Mutex::new(
+        [("req-login".into(), request)].into(),
+    )));
     let secrets = Arc::new(SecretRequests::new(store, ledger, None, system_clock()).unwrap());
     let answer = SecretRequestAnswer::SaveLogin {
         username: username.into(),

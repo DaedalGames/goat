@@ -492,16 +492,17 @@ const hashSecret = (parts: ReadonlyArray<string>): string =>
   createHash("sha256").update(parts.join("\u0000")).digest("hex");
 
 const TOP_ORIGIN_MSG = "The field is in a frame, and not every page around it uses https and belongs to the frame's site. Nothing was filled.";
-const TARGET_GONE_MSG = "The target is no longer on the page. Observe again and pick the field again.";
 
 function mapFillStatus(
   status: Exclude<FillRefusal, "unknown_after_effect">,
   tabId: string,
   field = "the requested secret control",
 ): AutomationRefusal {
-  if (status === "target_gone") return refusal("params_not_allowed", TARGET_GONE_MSG);
+  if (status === "target_gone") return refusal("params_not_allowed", "The target is no longer on the page. Observe again and pick the field again.");
   if (status === "origin_mismatch") return refusal("origin_mismatch", "The target element's frame origin does not match the secret's bound origin.");
   if (status === "top_origin_mismatch") return refusal(status, TOP_ORIGIN_MSG);
+  if (status === "redaction_refused") return refusal(status, TAINT_REFUSAL_MSG);
+  if (status === "card_form_unclear") return refusal(status, "It is not clear that exactly one visible form takes this card. Nothing was filled.");
   if (status === "field_mismatch") return refusal(status, `The target element does not match ${field}.`);
   if (status === "devtools_open") return refusal("devtools_open", "DevTools holds this tab's debugger.");
   if (status === null) return refusal("tab_closed", `Tab ${tabId} has no live page.`);
@@ -688,20 +689,14 @@ export function createSecretFillActions(
     async fillCard(requestId, ref, target, card): Promise<FillDeliveryResult> {
       const checked = ctx.live(ref);
       if ("kind" in checked) return { receipt: checked };
-      const entries = [card.number, card.expMonth, card.expYear, card.cvc, card.name].filter(
-        (v): v is string => typeof v === "string" && v.length > 0,
-      );
-      if (
-        typeof target.origin !== "string" ||
-        target.origin.length === 0 ||
-        entries.length === 0 ||
-        !isFillTarget(target)
-      ) {
+      const hasPart = [card.number, card.expMonth, card.expYear, card.cvc, card.name].some((v) => typeof v === "string" && v.length > 0);
+      if (typeof target.origin !== "string" || target.origin.length === 0 || !hasPart || !isFillTarget(target)) {
         return { receipt: refusal("params_not_allowed", "fill_card requires an origin and at least one card field.") };
       }
       const pageOrigin = fillPageOrigin(checked.state, checked.tab.url, target);
       if (typeof pageOrigin !== "string") return { receipt: pageOrigin };
-      if (!ctx.tabs.fillCardFields) return { receipt: refusal("unavailable", "fill_card is not wired on this desktop build.") };
+      const fillFn = ctx.tabs.fillCardFields;
+      if (!fillFn) return { receipt: refusal("unavailable", "fill_card is not wired on this desktop build.") };
       const secrets = [card.number, card.cvc].filter((v): v is string => typeof v === "string" && v.length > 0);
       return withFillGates(ctx.fence, ctx.threadKey, pageOrigin, target.origin, async () => {
         if (await ctx.fence.isOriginTainted(ref.tabId, ctx.threadKey, target.origin, readDoc, historyWired)) {
@@ -737,10 +732,14 @@ export function createSecretFillActions(
             secrets,
           });
         };
+        // Also the origin of the payment gateway whose frames take the card, from right before it is typed.
+        const claimOrigin = async (origin: string): Promise<boolean> => {
+          if (await ctx.fence.isOriginTainted(ref.tabId, ctx.threadKey, origin, readDoc, historyWired)) return false;
+          ctx.fence.recordFill({ runtimeTabId: ref.tabId, threadKey: ctx.threadKey, origin, ...combinePrePostDoc(preDoc, preDoc, false, historyWired), secrets });
+          return true;
+        };
         try {
-          const fillFn = ctx.tabs.fillCardFields;
-          if (!fillFn) return { receipt: ctx.ledger().settle(requestId, refusal("unavailable", "fill_card is not wired on this desktop build.")) };
-          const res = await fillFn(ref.tabId, target.backendNodeId, card, target.origin, target.frameId);
+          const res = await fillFn(ref.tabId, target.backendNodeId, card, target.origin, target.frameId, claimOrigin);
           if (res === "unknown_after_effect") throw new Error("fill outcome unknown");
           if (res === null || typeof res === "string") {
             if (res === "unavailable") await recordPost(true);

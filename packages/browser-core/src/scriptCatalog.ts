@@ -3,6 +3,7 @@
 
 /** Files of each script under page-scripts/. observe is a walk with its helper files in one scope around it. */
 export const PAGE_SCRIPT_FILES: Readonly<Record<string, readonly string[]>> = {
+  card_frame: ["card_frame.js"],
   center_by_id: ["center_by_id.js"],
   clear_session_storage: ["clear_session_storage.js"],
   collect_redaction: ["collect_redaction.js"],
