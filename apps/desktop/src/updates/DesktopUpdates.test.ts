@@ -79,9 +79,17 @@ test("a joined manual check answers when the feed did, not after the automatic d
   assert.equal(feed.calls.filter((call) => call === "check").length, 1);
 });
 
-test("Later in the menu never starts a download or restarts a downloaded app", async (t) => {
+test("a menu result checks once and only a deliberate native restart installs", async (t) => {
   const { feed, updates } = setup();
   t.after(() => updates.dispose());
+  const notices: Array<{ title: string; download?: { seq: number } }> = [];
+  await checkForUpdatesFromMenu({
+    displayName: "GOAT", updates,
+    showInAppUpdateWindow: async result => { notices.push(result); return true; },
+    showMessageBox: async () => assert.fail("healthy renderer should own the result"),
+  });
+  assert.deepEqual(notices.map(box => [box.title, box.download?.seq]), [["Update available", updates.getState().seq]]);
+  assert.deepEqual(feed.calls.filter(call => ["check", "download", "install"].includes(call)), ["check"]);
   const later = () => checkForUpdatesFromMenu({
     displayName: "GOAT",
     updates,
@@ -108,20 +116,6 @@ test("Later in the menu never starts a download or restarts a downloaded app", a
   assert.equal(feed.calls.includes("install"), false);
   await restart(500);
   assert.equal(feed.calls.filter((call) => call === "install").length, 1);
-});
-
-test("a healthy renderer owns the menu result without a second check or native dialog", async (t) => {
-  const { feed, updates } = setup();
-  t.after(() => updates.dispose());
-  const notices: Array<{ title: string; download?: { seq: number } }> = [];
-  await checkForUpdatesFromMenu({
-    displayName: "GOAT", updates,
-    showInAppUpdateWindow: async result => { notices.push(result); return true; },
-    showMessageBox: async () => assert.fail("healthy renderer should own the result"),
-  });
-  assert.deepEqual(notices.map(box => [box.title, box.download?.seq]), [["Update available", updates.getState().seq]]);
-  assert.deepEqual(feed.calls.filter(call => ["check", "download", "install"].includes(call)), ["check"]);
-  assert.equal(updates.getState().status, "available");
 });
 
 test("a translocated app blocks menu downloads across locale changes and unsubscribes on dispose", async (t) => {

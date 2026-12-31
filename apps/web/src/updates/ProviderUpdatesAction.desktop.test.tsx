@@ -317,6 +317,7 @@ describe("desktop update rail", () => {
   });
   it("keeps a menu result separate from later ready events and the guarded restart prompt", async () => {
     const state = { enabled: true, status: "available", currentVersion: "1.0.0", availableVersion: "1.1.0", epoch: "app", seq: 1 };
+    vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame"] });
     const checkForUpdate = vi.fn(), installUpdate = vi.fn(), acknowledge = vi.fn(async (_stage: string) => true);
     const downloadUpdate = vi.fn(async () => ({ completed: false, state: { message: "Read only" } }));
     let menu: ((result: import("../env.d.ts").UpdateMenuResult) => void) | undefined;
@@ -330,14 +331,24 @@ describe("desktop update rail", () => {
       await flushMicrotasks();
       const result = () => document.querySelector("[data-update-menu-popover]");
       expect(result()).toBeNull();
-      const message = { title: "Check failed", message: "Latest check failed", detail: "Network unavailable", warning: true, acknowledge };
+      const message = { deadline: Date.now() + 2000, title: "Check failed", message: "Latest check failed", detail: "Network unavailable", warning: true, acknowledge };
       await act(async () => menu?.({ ...message, title: "Update available", message: "Version 1.1.0", warning: false, detail: "Running 1.0.0", download: { epoch: "app", seq: 1 } }));
+      result()!.querySelector("h2")!.checkVisibility = () => true;
       await act(async () => [...document.querySelectorAll("button")].find(b => b.textContent === "Download")?.click());
       expect(downloadUpdate).toHaveBeenCalledOnce();
+      expect(acknowledge.mock.calls).toEqual([["claim"], ["shown"]]);
       expect(result()?.textContent).toContain("Read only");
       acknowledge.mockClear();
       await act(async () => menu?.(message));
       expect(result()?.textContent).toContain("Network unavailable");
+      const title = result()!.querySelector("h2")!;
+      const frame = () => act(() => { vi.advanceTimersToNextFrame(); });
+      for (const visible of [false, true]) {
+        title.checkVisibility = options => visible && !!options?.opacityProperty;
+        frame();
+        expect(acknowledge.mock.calls).toEqual([["claim"]]);
+      }
+      frame();
       expect(acknowledge.mock.calls).toEqual([["claim"], ["shown"]]);
       let seq = 1;
       for (const patch of [{}, { installPolicy: "paused" }, { pendingRestartReason: "running-work" },
@@ -349,9 +360,8 @@ describe("desktop update rail", () => {
       }
       await act(async () => result()?.querySelector("button")?.click());
       expect(result()).toBeNull();
-      const trigger = container.querySelector("[data-fleet-update-trigger]");
-      await act(async () => { await new Promise(requestAnimationFrame); });
-      expect(document.activeElement).toBe(trigger);
+      frame();
+      expect(document.activeElement).toBe(container.querySelector("[data-fleet-update-trigger]"));
       act(() => push({ ...state, status: "ready", seq: ++seq, stagedVersion: "1.1.0" }));
       expect(document.querySelector("[data-update-ready-popover]")).toBeNull();
       await act(async () => menu?.({ ...message, acknowledge: async () => false }));

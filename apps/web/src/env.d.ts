@@ -173,6 +173,7 @@ export interface DesktopUpdateInstallRequest {
 }
 
 export interface UpdateMenuResult {
+  readonly deadline: number;
   readonly title: string;
   readonly message: string;
   readonly detail?: string;

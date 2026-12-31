@@ -18,32 +18,63 @@ function readyVersion(state: ReturnType<DesktopUpdatesStore["getSnapshot"]>, inR
   return state.stagedVersion ?? state.downloadedVersion ?? state.availableVersion;
 }
 
-type Notice = Omit<UpdateMenuResult, "acknowledge"> & { mounted?: (element: HTMLElement | null) => void };
+type Notice = Omit<UpdateMenuResult, "acknowledge" | "deadline"> & {
+  mounted?: (element: HTMLElement | null) => void;
+  seen?: () => void;
+};
+
+function watchPresentation({ acknowledge, deadline, ...content }: UpdateMenuResult, discard: (notice: Notice) => void): Notice {
+  let frame = 0;
+  let reported = false;
+  let title: HTMLElement | null = null;
+  const visible = () => !document.hidden && title?.isConnected &&
+    title.checkVisibility?.({ opacityProperty: true, visibilityProperty: true }) === true;
+  const seen = () => {
+    if (reported || !visible() || Date.now() >= deadline) return;
+    reported = true;
+    cancelAnimationFrame(frame);
+    void acknowledge("shown").catch(() => false).then((accepted) => {
+      if (!accepted) discard(notice);
+    });
+  };
+  const notice: Notice = {
+    ...content,
+    seen,
+    mounted(element) {
+      cancelAnimationFrame(frame);
+      title = element;
+      if (!element || reported) return;
+      // Base UI hides the positioner until layout. Leave a paint between two visible frames.
+      let previous = false;
+      const observe = () => {
+        if (Date.now() >= deadline) { discard(notice); return; }
+        const showing = !!visible();
+        if (previous && showing) { seen(); return; }
+        previous = showing;
+        frame = requestAnimationFrame(observe);
+      };
+      frame = requestAnimationFrame(observe);
+    },
+  };
+  return notice;
+}
 
 function useUpdateNotice(inRail: boolean, store: DesktopUpdatesStore, focus: () => void) {
   const t = useWebT();
   const [menu, setMenu] = useState<Notice | null>(null);
   const attach = (button: HTMLButtonElement | null) => {
     if (!inRail || !button) return;
-    const unsubscribe = window.goat2Desktop?.onUpdateMenu?.(({ acknowledge, ...result }) => {
+    const unsubscribe = window.goat2Desktop?.onUpdateMenu?.((result) => {
       if (!button.isConnected || button.closest("[inert]") || document.hidden || button.checkVisibility?.() === false) return;
-      // A late claim belongs to the native dialog. Main keeps watching the window until the visible result mounts.
-      void acknowledge("claim").then((accepted) => {
+      void result.acknowledge("claim").then((accepted) => {
         if (!accepted || !button.isConnected) return;
-        let reported = false;
-        const notice: Notice = { ...result, mounted(element) {
-          if (!element || reported) return;
-          reported = true;
-          void acknowledge("shown").catch(() => false).then((shown) => {
-            if (!shown) setMenu((current) => current === notice ? null : current);
-          });
-        } };
-        setMenu(notice);
+        setMenu(watchPresentation(result, (notice) => setMenu(current => current === notice ? null : current)));
       }).catch(() => { /* Main still owns delivery. */ });
     });
     return unsubscribe;
   };
   const dismiss = () => {
+    menu?.seen?.();
     setMenu(null);
     requestAnimationFrame(focus);
   };
@@ -60,6 +91,7 @@ function useUpdateNotice(inRail: boolean, store: DesktopUpdatesStore, focus: () 
   };
   const download = async () => {
     if (!menu?.download) return;
+    menu.seen?.();
     const pending = { title: t("desktop.updateDownloading"), message: t("desktop.updates.downloadingAction"), warning: false };
     setMenu(pending);
     const result = await store.downloadUpdate();

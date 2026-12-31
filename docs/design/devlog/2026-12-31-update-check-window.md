@@ -21,7 +21,7 @@ download details on desktop, and for a missing check result in both web projects
 - `apps/desktop/src/updates/menuUpdateCheck.ts` supplies the check's localized result, including
   the version, installation restrictions and failures. A download belongs to its updater snapshot.
 - `apps/web/src/updates/UpdateButton.tsx` uses the existing non-modal popover. Only the mounted
-  rail accepts a menu request. Main grants a live ticket and watches for a visible mount before dropping the fallback.
+  rail accepts a menu request. Main grants a live ticket and watches for a visible frame before dropping the fallback.
   The ready prompt still requires a button press. The existing snooze, half-second guard, active
   work confirmation and main and popout draft checks remain in the restart path.
 - The service version in `apps/desktop/src/hostSupervisor.ts:243-244` belongs to a different owner.
@@ -45,3 +45,8 @@ Closing the window between accepting a request and rendering it must still produ
 The IPC test now closes, navigates and crashes after the claim. The native fallback defaults to Later
 and verifies the same snapshot, deferral and half-second guard before installing. A mock clock checks
 499 and 500 ms without restarting a real app.
+
+
+At `ed5375569a14780793892891482a087ce1a5b6aa`, the title mounted before Base UI finished positioning.
+Check visibility including ancestor opacity across two animation frames before reporting display.
+An explicit action also acknowledges receipt. The native and in-app guards remain independent.
