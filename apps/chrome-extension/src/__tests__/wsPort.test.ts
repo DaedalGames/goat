@@ -1,5 +1,5 @@
 // discipline-allow: test-no-duplicate-sibling-file auth.test.ts covers the handshake inside this connection
-// discipline-allow: test-bloat-ratio the check pairs tests with code in one folder, and this code is in src/
+// discipline-allow: test-bloat-ratio the check pairs tests with code in one folder, and the code they test is in src/
 import { createServer, type AddressInfo } from "node:net";
 import { CipherState } from "@goat2/pen-protocol/client/noise";
 import { generateX25519 } from "@goat2/pen-protocol/client/crypto";
@@ -11,12 +11,11 @@ import { SYSTEM_CLOCK } from "../nativePort.ts";
 import { dialPen, LOCAL_HEAD_START_MS, nearest, readRoute, type Route } from "../near.ts";
 import { MAX_HOST_FRAME_BYTES } from "../protocol.ts";
 import { STORAGE_KEY_WS, WsCarrier } from "../wsCarrier.ts";
-import { connectWsPort, LOCAL_HOST } from "../wsPort.ts";
+import { connectWsPort, LOCAL_HOST, type WsPortOptions } from "../wsPort.ts";
 import { FakeClock, MemoryStorage } from "./testHelpers.ts";
 /** What the Rust host answered to the random values and the hello below: a pairing, then a second connection. */
 import host from "./wsPortHost.json" with { type: "json" };
 
-vi.mock("../wsPort.ts", { spy: true });
 afterEach(() => void vi.restoreAllMocks());
 
 const EXTENSION_ID = "abcdefghijklmnopabcdefghijklmnop";
@@ -184,6 +183,7 @@ async function recordedCarrier(pairing = host.pairing) {
   vi.spyOn(crypto, "getRandomValues").mockImplementation(
     (array) => ((array as unknown as Uint8Array).fill(seeds.shift() ?? 0x50), array),
   );
+  const ports: WsPortOptions[] = [];
   let port: chrome.runtime.Port | null = null;
   const connect = () => {
     port?.disconnect();
@@ -195,6 +195,10 @@ async function recordedCarrier(pairing = host.pairing) {
     getExtensionId: () => EXTENSION_ID,
     reconnect: async () => connect(),
     isIdle: () => true,
+    connectPort(options) {
+      ports.push(options);
+      return connectWsPort(options);
+    },
     createSocket: () => {
       sockets.push(new RecordedHost(answers.shift() ?? []));
       return sockets.at(-1) as unknown as WebSocket;
@@ -202,7 +206,7 @@ async function recordedCarrier(pairing = host.pairing) {
   });
   await carrier.load();
   const saved = async () => (await storage.get([STORAGE_KEY_WS]))[STORAGE_KEY_WS];
-  return { carrier, connect, sockets, saved };
+  return { carrier, connect, sockets, saved, ports };
 }
 const hostKey = Buffer.from(host.hostKey, "base64").toString("base64url");
 
@@ -319,10 +323,10 @@ it("carries messages over a Pen stream and reads why the host ended it", async (
 });
 
 it("keeps the Pen address while remote use lasts, and only that long", async () => {
-  const { carrier, connect, saved } = await recordedCarrier();
+  const { carrier, connect, saved, ports } = await recordedCarrier();
   await carrier.pair(host.code);
   connect();
-  const port = () => vi.mocked(connectWsPort).mock.calls.at(-1)![0];
+  const port = () => ports.at(-1)!;
   expect(port().route).toBeNull();
   port().onOpen(bytes(host.hostKey));
   port().onRoute(ROUTE);

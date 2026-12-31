@@ -44,6 +44,7 @@ export interface WsCarrierDeps {
   readonly reconnect: () => Promise<void>;
   readonly isIdle: () => boolean;
   readonly createSocket?: WsPortOptions["createSocket"];
+  readonly connectPort?: typeof connectWsPort;
 }
 
 interface Attempt {
@@ -95,9 +96,9 @@ export class WsCarrier {
     const trust = attempt?.code ?? (saved?.hostKey === undefined ? null : base64UrlDecode(saved.hostKey));
     if (saved === null || trust === null) return null;
     const privateKey = base64UrlDecode(saved.browserKey);
-    const { createSocket, isIdle } = this.#deps;
+    const { createSocket, isIdle, connectPort = connectWsPort } = this.#deps;
     let opened = false;
-    return connectWsPort({
+    return connectPort({
       ...LOCAL_HOST,
       extensionId: this.#deps.getExtensionId(),
       browserKey: { privateKey, publicKey: x25519PublicKey(privateKey) },
