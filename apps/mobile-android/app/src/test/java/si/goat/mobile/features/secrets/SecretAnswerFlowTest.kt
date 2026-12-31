@@ -678,10 +678,10 @@ class SecretAnswerFlowTest {
         // Cards that nobody can tell apart have to be typed.
         calls.intake = offered.copy(choices = listOf(visa) + named("Home  Visa", "Home Ｖisa", "Travel", "Travel\uFE0E", "x".repeat(129)))
         assertTrue(chosen().cardsLookAlike)
-        for ((one, other) in listOf("업무 카드" to "업무 카드\u2800", "Work Visa" to "Work Visa\u2800", "\u3164" to "\u2800")) {
-            calls.intake = offered.copy(choices = named(one, other))
+        for (names in listOf(arrayOf("업무 카드", "업무 카드\u2800"), arrayOf(visa.name, visa.name + "\u2800"), arrayOf(visa.name, visa.name + "\uDB40\uDC61"), arrayOf("\u3164", "\u2800"), arrayOf("\u2800"))) {
+            calls.intake = offered.copy(choices = named(*names))
             val flow = flow(direct, InboxSecretKind.CARD, value = null).also { it.check() }
-            assertTrue(other, flow.savedCards.isEmpty() && flow.cardsLookAlike)
+            assertTrue(names.last(), flow.savedCards.isEmpty() && flow.cardsLookAlike)
         }
         calls.intake = offered
         answer = { calls.intake = offered.copy(route = SecretRouteTrust(SecretRouteTrustTier.HUB_WEB_RELAYED, "Studio")); BiometricAuthorizationResult.Authorized }

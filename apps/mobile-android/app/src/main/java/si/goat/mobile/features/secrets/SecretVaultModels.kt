@@ -309,8 +309,8 @@ internal fun List<VaultChoiceItem>.distinctOnScreen(): List<VaultChoiceItem> {
     return filter { it.name.length <= MAX_VAULT_NAME_CHARS && it.nameOnScreen.isNotEmpty() && looks[it.nameOnScreen] == 1 }
 }
 
-/** Characters that a font draws as nothing. [displayLabel] takes only the format characters away. */
-private val INVISIBLE = Regex("[\\u034F\\u115F\\u1160\\u17B4\\u17B5\\u180B-\\u180F\\u2800\\u3164\\uFE00-\\uFE0F\\uFFA0\\x{E0100}-\\x{E01EF}]")
+/** Characters that a font draws as nothing. [displayLabel] takes away only the format characters of one UTF-16 unit. */
+private val INVISIBLE = Regex("[\\p{Cf}\\u034F\\u115F\\u1160\\u17B4\\u17B5\\u180B-\\u180F\\u2800\\u3164\\uFE00-\\uFE0F\\uFFA0\\x{E0100}-\\x{E01EF}]")
 
 private val VaultChoiceItem.nameOnScreen
     get() = Normalizer.normalize(name.replace(INVISIBLE, ""), Normalizer.Form.NFKC).replace(Regex("[\\s\\p{Z}]+"), " ").trim()
