@@ -2018,7 +2018,7 @@ fn a_locator_waits_for_its_element_and_refuses_several() {
           ["click", {"selector":".row"}, {"v":{},"c":"confirmed"}],
           ["tab_evaluate", {}, {"v":{"result":{"status":"missing"}}}],
           ["set_value", {"selector":".late"}, {"code":"field_mismatch","effectStarted":false}],
-          ["wait_for", {"selector":".late","state":"attached","timeoutMs":3000}, {"v":{"status":"met"}}],
+          ["wait_for", {"selector":".late","state":"attached","timeoutMs":{"upTo":3000}}, {"v":{"status":"met"}}],
           ["set_value", {"selector":".late"}, {"v":{},"c":"confirmed"}],
           ["click", {"selector":".none","timeoutMs":null}, {"code":"field_mismatch","effectStarted":false}],
           ["tab_evaluate", {}, {"v":{"result":{"status":"ok","selector":"html > li"}}}],
@@ -2663,6 +2663,10 @@ fn answer(p: &mut ChildProcess, cell: &str, call: &Value, answer: Value) {
 /// Plays a JSON list of [method, fields its first argument has, reply]. A reply with a code is a refusal.
 fn play(p: &mut ChildProcess, cell: &str, script: &str) {
     fn has(got: &Value, wanted: &Value) -> bool {
+        // Time that is left of a wait: some of it may be gone already.
+        if let Some(most) = wanted["upTo"].as_u64() {
+            return got.as_u64().is_some_and(|ms| ms <= most && ms > most / 2);
+        }
         match wanted.as_object() {
             Some(fields) => fields.iter().all(|(key, value)| has(&got[key], value)),
             None => got == wanted,
