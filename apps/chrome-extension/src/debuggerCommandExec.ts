@@ -286,16 +286,8 @@ function commandParams(params: Record<string, unknown> | undefined, effect: Comm
   return { ...params, functionDeclaration: passHitTestThroughOverlay(source) };
 }
 
-export async function executeSendCommandLocked(
-  ctx: CommandExecContext,
-  tabId: number,
-  method: string,
-  params?: Record<string, unknown>,
-  sessionId?: string,
-  effectiveBudgetMs?: number,
-  { effect = "act", actor, loaderId }: CallTerms = {},
-  assertWanted: AssertWanted = () => {},
-): Promise<Record<string, unknown>> {
+/** What is refused by the command alone, whatever the tab shows. */
+function assertCommandShape(method: string, params: Record<string, unknown> | undefined, actor: CallTerms["actor"]): void {
   if (!isAllowedCdpMethod(method, params)) {
     throw new BridgeOperationError({
       code: "restricted_cdp_method",
@@ -320,6 +312,19 @@ export async function executeSendCommandLocked(
       nothingSent: true,
     });
   }
+}
+
+export async function executeSendCommandLocked(
+  ctx: CommandExecContext,
+  tabId: number,
+  method: string,
+  params?: Record<string, unknown>,
+  sessionId?: string,
+  effectiveBudgetMs?: number,
+  { effect = "act", actor, loaderId }: CallTerms = {},
+  assertWanted: AssertWanted = () => {},
+): Promise<Record<string, unknown>> {
+  assertCommandShape(method, params, actor);
 
   if (ctx.userCanceledTabs.has(tabId)) {
     throw new BridgeOperationError({
