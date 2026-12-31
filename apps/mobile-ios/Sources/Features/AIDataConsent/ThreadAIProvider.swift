@@ -60,6 +60,41 @@ struct ThreadAIProvider: Equatable, Sendable {
         return match(threadID: threadID, computerID: computerID, in: live.frames.liveThreads()).flatMap(ThreadAIProvider.init)
     }
 
+    /// Who to name in a question about a thread that has not loaded, by the rule its composer uses afterwards. The computer is asked for a
+    /// moment only, because the person has just tapped Send. After that the thread list's word counts.
+    @MainActor static func named(
+        threadID: String, computerID: String?, client: any GoatCoreClientProtocol, within limit: Duration = .seconds(2)
+    ) async -> AIDataRecipient? {
+        let found: AIDataRecipient? = await withCheckedContinuation { continuation in
+            let answer = SingleAnswer<AIDataRecipient?> { continuation.resume(returning: $0) }
+            let asking = Task { @MainActor in answer(await loaded(threadID: threadID, computerID: computerID, client: client)) }
+            Task { @MainActor in
+                try? await Task.sleep(for: limit)
+                asking.cancel()
+                answer(nil)
+            }
+        }
+        if let found { return found }
+        return await listed(threadID: threadID, computerID: computerID, client: client)?.recipient
+    }
+
+    @MainActor private static func loaded(threadID: String, computerID: String?, client: any GoatCoreClientProtocol) async -> AIDataRecipient? {
+        let node = ComposerRemoteThreadIDParser.parse(threadID).remoteNodeID
+        let computer = node ?? HostScopedThreadID.environmentID(from: threadID) ?? computerID
+        guard let detail = try? await client.loadThreadDetail(threadID: HostScopedThreadID.rawThreadID(from: threadID), machineID: computer) else { return nil }
+        while !Task.isCancelled {
+            let recipient = AIDataRecipient(
+                computerID: node ?? Self.computerID(of: detail.summary), computerName: detail.summary.machineName,
+                models: detail.availableModels, config: detail.composerConfig, threadDriver: detail.summary.providerID, client: client
+            )
+            if recipient.namesKnownProvider { return recipient }
+            // The computer's list of accounts can come after the thread. Only a connected client gets one.
+            guard live(client) != nil else { return nil }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        return nil
+    }
+
     /// Asks the computer when the list does not have the thread, falling back to thread-specific detail composer config
     /// and hot-shell composer baseline on cold or quiesced lock-screen wakes (fail-closed: never guesses from project defaults).
     static func find(threadID: String, computerID: String?, client: any GoatCoreClientProtocol) async -> ThreadAIProvider? {

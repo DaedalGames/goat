@@ -2,22 +2,34 @@ import Foundation
 
 // Who gets the messages of each surface, and the question each of them asks before it sends.
 
+extension AIDataRecipient {
+    /// Who answers in a thread whose composer is set to config.
+    init(
+        computerID: String, computerName: String?, models: [ComposerModelOption], config: ComposerConfiguration, threadDriver: String?,
+        client: any GoatCoreClientProtocol
+    ) {
+        let model = models.first {
+            $0.id == config.modelID && (config.providerInstanceID == nil || $0.providerInstanceID == config.providerInstanceID)
+        }
+        let picked = ThreadAIProvider.driver(
+            model?.providerDriver, instanceID: model?.providerInstanceID ?? config.providerInstanceID, computerID: computerID, client: client
+        )
+        self.init(
+            computerID: computerID, computerName: computerName,
+            // The provider the thread had says nothing about a model that was picked since.
+            drivers: model == nil ? [picked, threadDriver] : [picked, model?.providerInstanceID],
+            label: model?.providerLabel
+        )
+    }
+}
+
 extension ThreadDetailViewModel {
     var aiDataRecipient: AIDataRecipient {
-        let model = availableModels.first {
-            $0.id == composerConfig.modelID
-                && (composerConfig.providerInstanceID == nil || $0.providerInstanceID == composerConfig.providerInstanceID)
-        }
         let loaded: ThreadSummary? = if case .loaded(let detail) = loadState { detail.summary } else { nil }
         let computerID = ComposerRemoteThreadIDParser.parse(threadID).remoteNodeID ?? loaded.map(ThreadAIProvider.computerID(of:)) ?? resolvedComposerEnvironmentID
-        let picked = ThreadAIProvider.driver(
-            model?.providerDriver, instanceID: model?.providerInstanceID ?? composerConfig.providerInstanceID, computerID: computerID, client: client
-        )
         return AIDataRecipient(
-            computerID: computerID, computerName: openMachineName,
-            // The provider the thread had says nothing about a model that was picked since.
-            drivers: model == nil ? [picked, resolvedThreadProviderDriver] : [picked, model?.providerInstanceID],
-            label: model?.providerLabel
+            computerID: computerID, computerName: openMachineName, models: availableModels, config: composerConfig,
+            threadDriver: resolvedThreadProviderDriver, client: client
         )
     }
 
@@ -30,9 +42,11 @@ extension ThreadDetailViewModel {
     func agreesToAIData(in scope: String? = nil) async -> Bool {
         let gate = AIDataConsentGate.shared
         var recipient = aiDataRecipient
-        // Before the thread has loaded, the thread list may know its provider already.
-        if recipient.providers.isEmpty, gate.needsQuestion(recipient),
-           let listed = await ThreadAIProvider.listed(threadID: threadID, computerID: machineID, client: client) { recipient = listed.recipient }
+        // An agreement counts for the provider it named, so a question about nobody, or about a bare account id, would come again
+        // under the provider's name once the thread has loaded.
+        if !recipient.namesKnownProvider, gate.needsQuestion(recipient),
+           let found = await ThreadAIProvider.named(threadID: threadID, computerID: machineID, client: client),
+           recipient.providers.isEmpty || found.namesKnownProvider { recipient = found }
         return await gate.confirm(recipient, in: scope ?? draftKey)
     }
 }

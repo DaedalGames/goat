@@ -94,6 +94,22 @@ final class Build33StoreConsentTests: XCTestCase {
 
     // MARK: Nothing leaves before Agree
 
+    func testAThreadThatLoadsAfterTheFirstQuestionAsksOnlyOnce() async {
+        let model = ThreadDetailViewModel(threadID: "thr-ios-scaffold", machineID: "mac-studio", client: PreviewGoatCoreClient())
+        Task { await model.agreesToAIData() }
+        await waitForQuestion(in: model.draftKey)
+        gate.answer(model.draftKey, agrees: true)
+        await model.load()
+        XCTAssertFalse(gate.needsQuestion(model.aiDataRecipient), "Loading the thread asks nothing again")
+    }
+
+    func testANameThatArrivesLateKeepsTheOpenQuestion() {
+        XCTAssertFalse(gate.allows(AIDataRecipient(computerID: "mac", computerName: nil, drivers: ["claudeAgent"]), in: "s") {})
+        let opened = gate.question(in: "s")?.id
+        XCTAssertFalse(gate.allows(claude(), in: "s") {})
+        XCTAssertEqual(gate.question(in: "s")?.id, opened, "The sheet does not close and open again")
+    }
+
     func testAThreadSendsNothingUntilThePersonAgrees() async throws {
         // The sample thread waits for an answer, and then no message goes out at all.
         let client = TestGoatCoreClient(messagesByThreadID: ["thr-ios-scaffold": [

@@ -1,5 +1,9 @@
 package si.goat.mobile.designsystem.components
 
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.composed
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.runtime.Composable
@@ -45,6 +49,37 @@ internal suspend fun PointerInputScope.watchChatTouches(onTap: () -> Unit, onDra
         if (!change.pressed) {
             if (!change.isConsumed) onTap()
             break
+        }
+    }
+}
+
+/**
+ * Ends the focus of a field on a tap outside it, and when a finger drags down into the keyboard, as iOS does (MOB-CRAFT-03). The app root
+ * and every sheet that has a field carry it, because a sheet is a window of its own. It reads the Final pass and consumes nothing: a tap
+ * that a button, a row or another field took is theirs.
+ */
+fun Modifier.clearFocusOnOutsideTouch(): Modifier = composed {
+    // Read here, where the modifier is attached, so a sheet clears the focus of its own window.
+    val focusManager by rememberUpdatedState(LocalFocusManager.current)
+    val keyboard = WindowInsets.ime
+    pointerInput(keyboard) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Final)
+            var moved = false
+            while (true) {
+                val change = awaitPointerEvent(PointerEventPass.Final).changes.firstOrNull { it.id == down.id } ?: break
+                moved = moved || (change.position - down.position).getDistance() > viewConfiguration.touchSlop
+                val keyboardTop = size.height - keyboard.getBottom(this)
+                if (moved && down.position.y < keyboardTop && change.position.y >= keyboardTop && keyboardTop < size.height) {
+                    focusManager.clearFocus()
+                    break
+                }
+                if (!change.pressed) {
+                    val isTap = !moved && change.uptimeMillis - down.uptimeMillis < viewConfiguration.longPressTimeoutMillis
+                    if (isTap && !change.isConsumed) focusManager.clearFocus()
+                    break
+                }
+            }
         }
     }
 }
