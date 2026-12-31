@@ -1,11 +1,15 @@
+// discipline-allow: test-bloat-ratio The rig of the real-host suite. It drives crates/goat2-host and apps/web together, so no one production file is beside it.
 // A real goat2-host on a scratch data folder for the GOAT Apps suite, the built web app in front of it, and an agent whose
 // every tool call the test names. Nothing here is a mock of the host, of an app or of its bridge.
 import { spawn, type ChildProcess } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { createServer as createTcpServer, type AddressInfo } from "node:net";
 import { homedir } from "node:os";
 import { extname, join, normalize, resolve } from "node:path";
+import { createInterface } from "node:readline";
 import { HostSocket } from "../../../../scripts/lib/mobile-e2e/host-client.ts";
 import { assertIsolatedDataDir, hostEnv, replayProviderInstance, scratchProviderInstances } from "../../../../scripts/mobile-paired-e2e.ts";
 
@@ -31,26 +35,17 @@ async function freePort(): Promise<number> {
   return port;
 }
 
-export async function until<T>(what: string, read: () => Promise<T | undefined> | T | undefined, ms = 30_000): Promise<T> {
-  const end = Date.now() + ms;
-  for (;;) {
-    const value = await read();
-    if (value !== undefined) return value;
-    if (Date.now() > end) throw new Error("timed out waiting for " + what);
-    await new Promise(done => setTimeout(done, 50));
-  }
-}
-
 export class AppsRig {
   readonly dir: string;
   readonly dataDir: string;
   readonly log: string;
   webUrl = "";
   ws!: HostSocket;
-  readonly cards = new Map<string, Record<string, any>>();
   private host: ChildProcess | undefined;
   private web: Server | undefined;
   private port = 0;
+  /** The same after a restart: a desktop window is told the new one, and this page is not. */
+  private readonly token = randomUUID();
 
   constructor(name: string) {
     this.dir = join(scratch, "goat-apps-e2e", name);
@@ -70,38 +65,31 @@ export class AppsRig {
   }
 
   get base() { return "http://127.0.0.1:" + this.port; }
-  private get token(): string { return JSON.parse(readFileSync(join(this.dataDir, "host.json"), "utf8")).token; }
 
   async startHost() {
-    rmSync(join(this.dataDir, "host.json"), { force: true });
     this.webUrl = "http://127.0.0.1:" + WEB_PORT;
-    const env = { ...hostEnv(process.env, this.dataDir), GOAT2_HOST_PORT: String(this.port), GOAT2_WEB_URL: this.webUrl, GOAT2_SHELL_PROBE: "0" };
-    const out = openSync(this.log, "a");
-    const host = spawn(process.env.GOAT2_REAL_HOST_BIN ?? join(root, "target/debug/goat2-host"), ["serve"], { env, stdio: ["ignore", out, out] });
-    closeSync(out);
+    const env = { ...hostEnv(process.env, this.dataDir), GOAT2_HOST_PORT: String(this.port), GOAT2_HOST_TOKEN: this.token, GOAT2_WEB_URL: this.webUrl, GOAT2_SHELL_PROBE: "0" };
+    const err = openSync(this.log, "a");
+    const host = spawn(process.env.GOAT2_REAL_HOST_BIN ?? join(root, "target/debug/goat2-host"), ["serve"], { env, stdio: ["ignore", "pipe", err], windowsHide: true });
+    closeSync(err);
     this.host = host;
-    await until("the host", async () => {
-      if (host.exitCode !== null) throw new Error("goat2-host ended early, see " + this.log);
-      if (!existsSync(join(this.dataDir, "host.json"))) return undefined;
-      return (await fetch(this.base + "/health").catch(() => null))?.ok ? true : undefined;
-    }, 90_000);
-    this.ws = await HostSocket.connect(this.port, this.token);
-    this.ws.listen(frame => {
-      const card = frame.card as { id: string } | undefined;
-      if (frame.type === "card_changed" && card) this.cards.set(card.id, card);
+    // The host writes its addresses in one line once it listens.
+    await new Promise<void>((ready, failed) => {
+      createInterface({ input: host.stdout }).on("line", line => { if (line.includes('"wsUrl"')) ready(); });
+      host.once("exit", () => failed(new Error("goat2-host ended early, see " + this.log)));
     });
-    await this.ws.subscribe({ type: "subscribe_cards" }, "cards_caught_up", 60_000);
+    this.ws = await HostSocket.connect(this.port, this.token);
   }
 
-  async stopHost() {
+  /** Ends the host. SIGKILL gives it no time for anything, as a crash does. */
+  async stopHost(signal: "SIGTERM" | "SIGKILL" = "SIGTERM") {
     const host = this.host;
-    this.ws?.close();
     if (!host || host.exitCode !== null || host.signalCode !== null) return;
-    const gone = new Promise<void>(done => host.once("exit", () => done()));
-    host.kill("SIGTERM");
-    const kill = setTimeout(() => host.kill("SIGKILL"), 20_000);
+    const gone = once(host, "exit");
+    if (signal === "SIGTERM") this.ws.close();
+    host.kill(signal);
     await gone;
-    clearTimeout(kill);
+    this.ws.close();
   }
 
   async stop() {
@@ -110,9 +98,12 @@ export class AppsRig {
     await new Promise<void>(done => this.web ? this.web.close(() => done()) : done());
   }
 
-  /** The built app, told where its host is the way the desktop preload tells it. */
+  /** What the desktop preload tells a window about its host. */
+  get windowConfig() { return { wsUrl: "ws://127.0.0.1:" + this.port + "/ws", token: this.token }; }
+
+  /** The built app, with the headers of its frame page. */
   private serveWeb() {
-    const dist = join(root, "apps/web/dist");
+    const dist = join(root, "apps/web/dist"), start = join(dist, "index.html");
     const shellPolicy = /\/artifact-shell\.html\n((?: {2}.*\n)+)/.exec(readFileSync(join(dist, "_headers"), "utf8"))?.[1] ?? "";
     this.web = createServer((request, response) => {
       const path = normalize(new URL(request.url ?? "/", "http://local").pathname);
@@ -125,10 +116,7 @@ export class AppsRig {
           response.setHeader(line.slice(0, at).trim(), line.slice(at + 1).trim());
         }
       }
-      if (known) return void response.end(readFileSync(file));
-      const config = JSON.stringify({ wsUrl: "ws://127.0.0.1:" + this.port + "/ws", token: existsSync(join(this.dataDir, "host.json")) ? this.token : "" });
-      const page = readFileSync(join(dist, "index.html"), "utf8");
-      response.end(page.replace("<head>", "<head><script>window.goat2Host=" + config + "</script>"));
+      response.end(readFileSync(known ? file : start));
     });
     this.web.listen(WEB_PORT, "127.0.0.1");
   }
@@ -148,36 +136,41 @@ export class AppsRig {
   }
 
   async tell(threadId: string, calls: ReadonlyArray<AgentCall>) {
-    const before = (await this.lines(threadId)).length;
+    const before = (await this.answers(threadId, 0)).map(answer => answer.id);
     await this.ws.command({ type: "send_input", threadId, text: prompt(calls), mode: "followup" });
     return this.answers(threadId, calls.length, before);
   }
 
-  async lines(threadId: string): Promise<Array<Record<string, any>>> {
-    const lines: Array<Record<string, any>> = [];
+  /** Waits for the agent's own lines: each call is answered in one message. */
+  private async answers(threadId: string, count: number, before: ReadonlyArray<string> = []) {
+    const text: string[] = [];
+    const found = Promise.withResolvers<void>();
+    const fresh = () => answered(text).filter(answer => !before.includes(answer.id));
+    const read = (lines: ReadonlyArray<unknown>) => {
+      text.push(...lines.map(line => JSON.stringify(line)));
+      if (fresh().length >= count) found.resolve();
+    };
     const stop = this.ws.listen(frame => {
       if (frame.threadId !== threadId) return;
-      if (frame.type === "thread_event") lines.push(frame.line as Record<string, any>);
-      if (frame.type === "thread_event_batch") lines.push(...frame.lines as Array<Record<string, any>>);
+      if (frame.type === "thread_event") read([frame.line]);
+      if (frame.type === "thread_event_batch") read(frame.lines as unknown[]);
     });
     const { subId } = await this.ws.subscribe({ type: "subscribe_thread", threadId, after: null }, "thread_caught_up");
+    read([]);
+    await found.promise;
     stop();
     this.ws.send({ type: "unsubscribe", subId });
-    return lines;
-  }
-
-  private answers(threadId: string, count: number, after = 0) {
-    return until("the answers of the agent in " + threadId, async () => {
-      const text = JSON.stringify((await this.lines(threadId)).slice(after));
-      const found = [...text.matchAll(/E2E_ANSWER ([A-Za-z0-9+/=]+) END/g)].map(match => Buffer.from(match[1] ?? "", "base64").toString("utf8"));
-      const each = [...new Set(found)].map(answer => JSON.parse(answer) as AgentAnswer);
-      return each.length >= count ? each.sort((a, b) => a.n - b.n) : undefined;
-    }, 90_000);
+    return fresh();
   }
 }
 
+function answered(lines: ReadonlyArray<string>): AgentAnswer[] {
+  const found = [...lines.join().matchAll(/E2E_ANSWER ([A-Za-z0-9+/=]+) END/g)].map(match => Buffer.from(match[1] ?? "", "base64").toString("utf8"));
+  return [...new Set(found)].map(answer => JSON.parse(answer) as AgentAnswer).sort((a, b) => a.n - b.n);
+}
+
 export type AgentCall = { readonly path: string; readonly args?: Record<string, unknown> };
-export type AgentAnswer = { readonly n: number; readonly path: string; readonly ok: boolean; readonly text: string };
+export type AgentAnswer = { readonly id: string; readonly n: number; readonly path: string; readonly ok: boolean; readonly text: string };
 
 export function prompt(calls: ReadonlyArray<AgentCall>) {
   return "E2E_CALLS " + Buffer.from(JSON.stringify({ at: Date.now() + Math.random(), calls })).toString("base64") + " END";

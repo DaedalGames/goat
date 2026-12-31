@@ -1,5 +1,7 @@
+// discipline-allow: test-bloat-ratio The agent of the real-host GOAT Apps suite. What it exercises is the MCP server of crates/goat2-host.
 // An ACP agent for the GOAT Apps suite. A prompt names the GOAT tools it calls, as base64 JSON, and it answers with what the host
 // said. The calls take the way of any agent: over the MCP server and the token that the host gave this session.
+import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
 import { callGoatTool, promptText } from "../../../../scripts/lib/mobile-e2e/replay-acp-agent.ts";
 
@@ -18,7 +20,7 @@ async function run(sessionId: string, text: string) {
   for (const [n, call] of calls.entries()) {
     const answer = await callGoatTool(sessions.get(sessionId) ?? [], "goat_call", { path: call.path, args: call.args ?? {} })
       .then(result => ({ ok: true, text: JSON.stringify(result) }), (error: unknown) => ({ ok: false, text: String(error) }));
-    say("E2E_ANSWER " + Buffer.from(JSON.stringify({ n, path: call.path, ...answer })).toString("base64") + " END\n");
+    say("E2E_ANSWER " + Buffer.from(JSON.stringify({ id: randomUUID(), n, path: call.path, ...answer })).toString("base64") + " END\n");
   }
 }
 
