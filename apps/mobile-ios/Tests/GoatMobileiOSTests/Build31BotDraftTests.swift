@@ -255,6 +255,19 @@ final class Build31BotDraftTests: XCTestCase {
         XCTAssertEqual(sent, ["ship it"])
     }
 
+    /// While a queued message is edited the box is not a draft, so nothing there would keep the words.
+    func testDockWordsWaitForTheEndOfAnEdit() async throws {
+        let dock = try dock("ship it")
+        let model = await editing()
+        let taking = Task { await model.takeDockMessage(from: dock) }
+        await settleNotices()
+        XCTAssertEqual([model.composerText, dock[.bots]], ["Queued, changed", "ship it"])
+        model.cancelQueuedEdit()
+        await taking.value
+        XCTAssertTrue(model.composerText.hasSuffix("ship it"))
+        XCTAssertEqual(store.draft(for: try XCTUnwrap(model.draftKey))?.text, model.composerText)
+    }
+
     // MARK: A draft for another bot
 
     private func pick(_ name: String, in model: GoatBotFullViewModel) throws {

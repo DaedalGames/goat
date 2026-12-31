@@ -395,9 +395,10 @@ private fun GoatBotComposerBarContent(
         val hasExtras = slice.hasExtras || triggers.targetBot != null
         DockMessageEffect(
             LocalGoatNavigator.current.state.dockDraft, WorkspaceTab.BOTS,
-            ready = slice.draftKey != null,
+            // A queued message that is being edited is not a draft, so nothing would keep the words.
+            ready = slice.draftKey != null && !slice.editsQueued,
             text = slice.composerText,
-            isFree = !slice.hasExtras && !slice.editsQueued,
+            isFree = !slice.hasExtras,
             choices = listOf(slice.draftKey, slice.target, slice.attachments, slice.quote, slice.selectedModel),
             // With an open approval the words could read as its answer.
             canSend = slice.canSubmit && !typedApproval.isAsked,

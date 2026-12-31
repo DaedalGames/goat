@@ -104,12 +104,15 @@ extension GoatBotFullViewModel {
         while dock.pending?.tab == .bots {
             destination = destination ?? draftKey
             guard chatPicks == picks, draftKey == nil || draftKey == destination else { return dock.keep() }
-            if isChatSettled, draftKey != nil, draftStore != nil { break }
-            guard (try? await Task.sleep(for: .milliseconds(50))) != nil else { return }
+            // A queued message that is being edited is not a draft either.
+            if isChatSettled, draftKey != nil, draftStore != nil, queuedEdit == nil { break }
+            // After the limit the words only fill the composer, so there is no hurry.
+            let pause: Duration = ContinuousClock.now < dock.deadline ? .milliseconds(50) : .seconds(1)
+            guard (try? await Task.sleep(for: pause)) != nil else { return }
         }
         let deadline = dock.deadline
         guard let message = dock.take(for: .bots) else { return }
-        guard !hasDraft, composerQuote == nil, queuedEdit == nil else {
+        guard !hasDraft, composerQuote == nil else {
             composerText = [composerText, message.text].filter { !$0.isEmpty }.joined(separator: "\n")
             return
         }
