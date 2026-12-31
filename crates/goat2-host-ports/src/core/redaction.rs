@@ -45,14 +45,11 @@ pub fn clean_started_item(
 }
 
 fn visible_text(values: &ApprovalValues, text: &str) -> String {
-    let mut clean = values.redact(text);
-    if goat2_secret_redaction::live_secret_count() != 0 {
-        clean = goat2_secret_redaction::redact_live_values(
-            &clean,
-            goat2_secret_redaction::replacement(),
-        );
-    }
-    clean
+    let clean = values.redact(text);
+    let marker = goat2_secret_redaction::replacement().as_bytes();
+    goat2_secret_redaction::live::redact_prefix(&clean, marker, true)
+        .0
+        .unwrap_or(clean)
 }
 
 /// Providers can put the tool identity and its arguments in different display fields.
@@ -539,6 +536,11 @@ pub fn seal_tool_output_with(
 #[test]
 fn vault_approval_scrubs_sibling_fields_and_keeps_the_decision() {
     use goat2_contracts::{LogEvent, RequestKind, RequestOpened};
+    let mut read =
+        serde_json::json!({"name":"workspace.read","args":{"path":"vault.rs"}}).to_string();
+    let values = ApprovalValues::default();
+    redact_approval(&values, None, [&mut read]);
+    assert!(read.contains("vault.rs"));
     let mut opened = RequestOpened::new("req".into(), None, RequestKind::Approval, "ink".into());
     opened.context = Some("ink".into());
     opened.item = Some(serde_json::from_value(serde_json::json!({
@@ -548,7 +550,7 @@ fn vault_approval_scrubs_sibling_fields_and_keeps_the_decision() {
         "options":[{"decision":"decline","label":"ink","warning":"ink"}]
     })).unwrap());
     let mut events = [LogEvent::RequestOpened(opened)];
-    redact_approval_events(&ApprovalValues::default(), &mut events);
+    redact_approval_events(&values, &mut events);
     let event = serde_json::to_value(&events[0]).unwrap();
     assert!(!event.to_string().contains("ink"));
     let LogEvent::RequestOpened(opened) = &events[0] else {

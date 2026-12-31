@@ -501,12 +501,20 @@ pub fn redact_vault_call_text(text: &mut String) -> bool {
     if text == VAULT_STORE_REDACTED {
         return true;
     }
-    if !routing::vault_text(text) {
-        return false;
+    let mut vault = routing::vault_text(text);
+    if text.trim_start().starts_with('{')
+        && let Some(mut call) = parse_string_arguments(text)
+    {
+        if goat_call_target(&call).is_object() {
+            vault = is_vault_call(None, &call);
+        }
+        wipe(&mut call);
     }
-    text.zeroize();
-    text.push_str(VAULT_STORE_REDACTED);
-    true
+    if vault {
+        text.zeroize();
+        text.push_str(VAULT_STORE_REDACTED);
+    }
+    vault
 }
 
 pub(super) fn wipe(value: &mut serde_json::Value) {
@@ -563,9 +571,7 @@ impl TurnItem {
             || is_vault_call(tool_name.as_deref(), input)
         {
             wipe(input);
-            if let Some(value) = output {
-                wipe(value);
-            }
+            output.iter_mut().for_each(wipe);
             self.title.zeroize();
             tool_summary.zeroize();
             self.title = Some("Vault".into());
