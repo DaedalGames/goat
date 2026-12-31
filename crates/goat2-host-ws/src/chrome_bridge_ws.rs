@@ -2,7 +2,7 @@
 //!
 //! The carrier has a loopback port of its own that serves nothing else, so the guard of the host's main port keeps
 //! refusing extension origins. The port is open only while the carrier is on, and closes with the router that owns it.
-//! While it is on, a paired browser can also come over Pen ([relay]).
+//! With a second switch, a paired browser can also come over Pen ([relay]).
 
 use std::future::ready;
 use std::path::PathBuf;
@@ -95,6 +95,8 @@ impl HttpSurfaceGuard for Carrier {
 enum Action {
     Enable,
     Disable,
+    EnableRemote,
+    DisableRemote,
     Pair,
     Remove { id: String },
 }
@@ -188,12 +190,14 @@ impl Carrier {
             .into_iter()
             .map(|b| json!({ "id": b.id, "extensionId": b.extension_id, "pairedAtMs": b.paired_at_ms }))
             .collect();
+        let (remote, unreachable) = bridge.remote();
         json!({
             "enabled": bridge.enabled(),
             "listening": listener.task.is_some() && error.is_none(),
             "port": self.port,
             "error": error,
             "browsers": browsers,
+            "remote": { "enabled": remote, "error": unreachable.filter(|_| remote) },
         })
     }
 
@@ -284,6 +288,8 @@ async fn change(
             let write = move || {
                 let saved = match change {
                     Action::Remove { id } => bridge.remove(&id).map(drop),
+                    Action::EnableRemote => bridge.set_remote(true).map(drop),
+                    Action::DisableRemote => bridge.set_remote(false).map(drop),
                     other => bridge.set_enabled(matches!(other, Action::Enable)),
                 };
                 // Here, so that the port follows even when the caller went away during the write.

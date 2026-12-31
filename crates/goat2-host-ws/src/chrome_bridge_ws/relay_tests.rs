@@ -4,6 +4,7 @@
 use std::path::Path;
 
 use goat2_host_screen::chrome_bridge::broker::ChromeBridgeBroker;
+use goat2_host_screen::chrome_bridge::ws_bridge::Closed;
 use goat2_pen_proto::identity::{PenIdentity, base32_id, encode_b64url};
 use goat2_pen_proto::noise::{
     InitiatorHandshake, KIND_SESSION, NoiseSession, PqMode, SessionPayload,
@@ -32,7 +33,7 @@ fn fake_node(data_dir: &Path, node_key: String) -> mpsc::UnboundedReceiver<Value
             let (seen, node_key) = (seen.clone(), node_key.clone());
             tokio::spawn(async move {
                 let mut stream = BufReader::new(stream);
-                let mut line = String::new();
+                let (mut line, mut registered) = (String::new(), false);
                 while stream.read_line(&mut line).await.unwrap_or(0) > 0 {
                     let op: Value = serde_json::from_str(&line).unwrap();
                     line.clear();
@@ -48,12 +49,15 @@ fn fake_node(data_dir: &Path, node_key: String) -> mpsc::UnboundedReceiver<Value
                         _ => json!({ "t": "clients", "gen": op["gen"] }),
                     };
                     if op["op"] != "watch.snapshot" {
+                        registered = true;
                         seen.send(op).unwrap();
                     }
                     let answer = format!("{answer}\n");
                     stream.get_mut().write_all(answer.as_bytes()).await.unwrap();
                 }
-                let _ = seen.send(Value::Null);
+                if registered {
+                    let _ = seen.send(Value::Null);
+                }
             });
         }
     });
@@ -147,7 +151,7 @@ async fn a_paired_browser_comes_over_pen_with_its_own_key_only() {
         })
     };
     let settings = json!({
-        "enabled": true, "hostKey": encode_b64url(host.noise_priv()),
+        "enabled": true, "remote": true, "hostKey": encode_b64url(host.noise_priv()),
         "browsers": [paired(&browser, "1"), paired(&other, "2")],
     });
     let path = dir.path().join("chrome-bridge/ws.json");
@@ -208,6 +212,41 @@ async fn a_paired_browser_comes_over_pen_with_its_own_key_only() {
         assert_eq!(pairs.next().await, Err(4400));
     }
 
+    // One browser's bad openings lock out itself, and no other.
+    for _ in 0..40 {
+        let mut bad = Relayed::open(&registered, &other).await;
+        bad.send(&[0xff]).await;
+        if bad.next().await == Err(4429) {
+            break;
+        }
+    }
+    let mut locked = Relayed::open(&registered, &other).await;
+    assert_eq!(
+        locked.handshake(*host.noise_pub(), &other).await.err(),
+        Some(4429)
+    );
+    let mut again = Relayed::open(&registered, &browser).await;
+    assert!(again.handshake(*host.noise_pub(), &browser).await.is_ok());
+
+    // Its own switch ends remote use, and only that.
+    assert_eq!(
+        served.act("disableRemote").await["remote"],
+        json!({ "enabled": false, "error": null })
+    );
+    assert_eq!(stream.next().await, Err(4410));
+    assert_eq!(node_sees.recv().await, Some(Value::Null));
+    assert_eq!(served.ask("", "token", None).await.1["listening"], true);
+    served.act("enableRemote").await;
+    let registered = node_sees.recv().await.unwrap();
+    node_sees.recv().await.unwrap();
+    let mut stream = Relayed::open(&registered, &browser).await;
+    let mut session = stream.handshake(*host.noise_pub(), &browser).await.unwrap();
+    stream
+        .send(&session.send.encrypt_record(&hello).unwrap())
+        .await;
+    stream.next().await.unwrap();
+    stream.next().await.unwrap();
+
     // A removal reaches the node and ends the open stream. Without browsers the service is gone.
     let remove =
         |key: &PenIdentity| Some(json!({ "action": "remove", "id": base32_id(key.noise_pub()) }));
@@ -219,4 +258,18 @@ async fn a_paired_browser_comes_over_pen_with_its_own_key_only() {
     );
     served.ask("", "token", remove(&other)).await;
     assert_eq!(node_sees.recv().await, Some(Value::Null));
+}
+
+#[tokio::test]
+async fn a_browser_that_left_during_a_write_ends_quietly() {
+    let (tx, browser) = tokio::io::duplex(8);
+    let mut tx = Box::pin(messages_to(tx));
+    drop(browser);
+    for out in [
+        Outgoing::Message(vec![0; 64]),
+        Outgoing::Message(vec![0]),
+        Outgoing::Close(Closed::Ended),
+    ] {
+        tx.send(out).await.unwrap();
+    }
 }
