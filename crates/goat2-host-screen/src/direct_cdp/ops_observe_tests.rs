@@ -798,10 +798,10 @@ async fn a_challenge_is_named_and_nothing_that_could_act_on_the_page_is_sent() {
         request["tabRef"] = tab.clone();
         send(&port, request).await
     };
+    let named = async |tab: &Value| ok_parts(sent(tab, &look).await).1.unwrap()["challenge"].take();
     let tab = open(&port, &server.url("/wall")).await;
-    let (_, seen) = ok_parts(sent(&tab, &look).await);
-    let named = json!({"vendor": "perimeterx", "kind": "widget"});
-    assert_eq!(seen.unwrap()["challenge"], named);
+    let shown = json!({"vendor": "perimeterx", "kind": "widget"});
+    assert_eq!(named(&tab).await, shown);
     for request in [
         press.clone(),
         json!({"op": "click", "target": {"kind": "point", "point": {"x": 40, "y": 40}}}),
@@ -809,18 +809,20 @@ async fn a_challenge_is_named_and_nothing_that_could_act_on_the_page_is_sent() {
         json!({"op": "hover", "target": press["target"]}),
         json!({"op": "scroll", "deltaY": 40}),
         json!({"op": "select_text", "target": press["target"], "text": "Go"}),
-        json!({"op": "emulate", "emulation": {"reset": true}}),
+        json!({"op": "emulate", "emulation": {"offline": true}}),
         json!({"op": "evaluate", "expression": "b.click()"}),
     ] {
         let answer = refusal(sent(&tab, &request).await);
         assert_eq!(answer, "bot_challenge", "{request}");
     }
     assert!(!server.hits().iter().any(|(path, _)| path == "/pressed"));
+    // The host takes back its own emulation also then.
+    let reset = json!({"op": "emulate", "emulation": {"reset": true}});
+    ok_parts(sent(&tab, &reset).await);
     // Leaving the page stays possible, and an ordinary page is used as before.
     let away = json!({"op": "navigate", "url": server.url("/plain")});
     ok_parts(sent(&tab, &away).await);
-    let (_, seen) = ok_parts(sent(&tab, &look).await);
-    assert!(seen.unwrap().get("challenge").is_none());
+    assert!(named(&tab).await.is_null());
     ok_parts(sent(&tab, &press).await);
     // A click that did not take is not tried again once it brought up a challenge.
     let mut tick = press.clone();

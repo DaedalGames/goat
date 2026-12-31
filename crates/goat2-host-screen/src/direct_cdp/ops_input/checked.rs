@@ -6,7 +6,7 @@ use super::super::outcome::{dispatched_ok, refused};
 use super::super::tab::{Controller, OpError, TabHandle};
 use super::landing::Element;
 use super::{Click, Effect, Target, resolve_element};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -155,7 +155,9 @@ impl Checkable {
         // The first click may have brought up a challenge, and only a person clicks then.
         if unchanged
             && Instant::now() < until
-            && challenge::refusal(&bounded, "click").await.is_none()
+            && challenge::refusal(&bounded, "click", &Map::new())
+                .await
+                .is_none()
             && self.may_click_again(handle)
         {
             let mut effect = Effect::default();

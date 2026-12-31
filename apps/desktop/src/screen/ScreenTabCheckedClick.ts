@@ -99,7 +99,7 @@ export async function settleCheckedClick(input: {
   if (dialogOpened) return withChecked(outcome, firstRead);
 
   // The first click may have brought up a challenge, and only a person clicks then.
-  if (await within(heldBack(port, "click", tabRef, until, now))) return suspectedNoopChecked(outcome, firstRead);
+  if (await within(heldBack(port, { op: "click" }, tabRef, until, now))) return suspectedNoopChecked(outcome, firstRead);
   const retry = input.retry(until);
   const retried = await within(retry.done);
   if (retried === LATE) {

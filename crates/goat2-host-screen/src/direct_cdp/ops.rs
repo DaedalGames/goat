@@ -134,7 +134,7 @@ pub(crate) async fn dispatch(
     {
         return refusal;
     }
-    if let Some(refusal) = challenge::refusal(handle, op).await {
+    if let Some(refusal) = challenge::refusal(handle, op, request).await {
         return refusal;
     }
     let script = match super::ops_fill::admit(handle, op, request).await {

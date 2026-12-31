@@ -10,13 +10,16 @@ const COULD_ACT: ReadonlySet<string> = new Set([
 type Port = Pick<AutomationPort, "visibleChallenge" | "wakeAgentTab">;
 
 /** Gets the tab ready for a step. Answers why nothing may be sent to it now, or null. */
-export async function heldBack(port: Port, op: string, ref: AgentTabRef, deadline: number, now: () => number): Promise<string | null> {
+export async function heldBack(port: Port, request: Record<string, unknown>, ref: AgentTabRef, deadline: number, now: () => number): Promise<string | null> {
+  const op = String(request["op"]);
   // A tab that hibernated for idleness wakes before any step but close (AutomationAgentTabSleep.ts).
   if (op !== "close" && port.wakeAgentTab) {
     await port.wakeAgentTab(ref, deadline);
     if (now() >= deadline) return "expired";
   }
-  const shown = COULD_ACT.has(op) ? await port.visibleChallenge?.(ref) : null;
+  // A reset only takes back what the agent changed. The host sends one after every cell that emulated.
+  const emulation = request["emulation"] as { readonly reset?: unknown } | undefined;
+  const shown = COULD_ACT.has(op) && emulation?.reset !== true ? await port.visibleChallenge?.(ref) : null;
   if (!shown) return null;
   return typeof shown === "string" ? shown : "bot_challenge";
 }

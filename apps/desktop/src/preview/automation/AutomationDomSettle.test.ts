@@ -37,11 +37,11 @@ test("an open dialog is refused before anything runs, and one that opens mid-wai
 test("a page that cannot be looked at for a CAPTCHA says why, and is never taken for one without", async () => {
   for (const [tabs, found] of [
     [{ hasOpenDialog: () => true, runInPage: never }, "dialog_open"], [{ runInPage: async () => "devtools_open" }, "devtools_open"],
-    [{ runInPage: async () => null }, "unavailable"], [{ runInPage: async () => ({ value: null }) }, null],
+    [{ runInPage: async () => null }, "unavailable"], [{ runInPage: async () => ({ value: {} }) }, "unavailable"], [{ runInPage: async () => ({ value: null }) }, null],
   ] as const) {
     const port = createWitnessActions({ tabs, live: () => ({ tab: {}, state: {} }) } as unknown as ActionContext);
-    assert.equal(await heldBack(port, "click", REF, Infinity, () => 0), found);
-    assert.equal(await heldBack(port, "observe", REF, Infinity, () => 0), null);
+    assert.equal(await heldBack(port, { op: "click" }, REF, Infinity, () => 0), found);
+    assert.equal(await heldBack(port, { op: "emulate", emulation: { reset: true } }, REF, Infinity, () => 0), null);
   }
 });
 

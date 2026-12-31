@@ -289,7 +289,7 @@ export async function serveRequest(
       }
     }
     if (!isTabRef(tabRef)) return refused("params_not_allowed");
-    const held = await heldBack(port, op, tabRef, deadline, now);
+    const held = await heldBack(port, request, tabRef, deadline, now);
     if (held) return refused(held);
     switch (op) {
       case "close": {

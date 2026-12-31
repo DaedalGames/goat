@@ -272,7 +272,9 @@ pub(super) fn may_navigate(method: TabMethod) -> bool {
 /// Whether this call must know the tab's current page before it goes out: it could act on the page, or the tab was
 /// last seen on a tier A page.
 pub(super) fn needs_current_page(method: TabMethod, last_url: Option<&str>) -> bool {
-    !reads_or_leaves(method) || last_url.is_some_and(super::agent_url::is_tier_a)
+    !reads_or_leaves(method)
+        || reaches_the_page(method)
+        || last_url.is_some_and(super::agent_url::is_tier_a)
 }
 
 /// When the tab's URL is stale, asks the browser where the tab is now and records it; None when the stored URL is

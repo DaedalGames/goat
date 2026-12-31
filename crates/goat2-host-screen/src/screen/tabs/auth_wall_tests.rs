@@ -133,6 +133,7 @@ fn refuses_calls_that_act_on_the_page_and_annotates_replies() {
     for method in [Hover, Scroll, SelectText, Emulate] {
         assert_eq!(refusal(method, idp), None, "{method:?} stays allowed");
         assert!(refusal(method, captcha).is_some(), "{method:?}");
+        assert!(needs_current_page(method, None), "{method:?}");
     }
     assert_eq!(refusal(Observe, captcha), None);
     let vault = "https://vault.bitwarden.com/";
@@ -148,8 +149,7 @@ fn refuses_calls_that_act_on_the_page_and_annotates_replies() {
         annotate(method, &mut reply);
         reply["authWall"].take()
     };
-    let challenge = "https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/b";
-    let wall = note(TabMethod::Observe, challenge);
+    let wall = note(Observe, captcha.unwrap());
     assert!(wall["kind"] == "bot_challenge" && wall["needsHuman"] == true);
     // A fetch reply names the resource, not the tab.
     assert!(note(TabMethod::Fetch, "https://accounts.google.com/").is_null());
@@ -163,13 +163,11 @@ fn a_challenge_goes_to_the_person_with_the_lan_warning_whatever_the_page_address
     // The browser found one inside an ordinary page.
     let outcome = json!({"kind": "refused", "reason": "bot_challenge"});
     let outcome = serde_json::from_value(outcome).unwrap();
-    let (in_page, landed) = relay_send::unwrap_tab_outcome(outcome, true).err().unwrap();
-    assert!(!landed);
-    assert_eq!(in_page, by_address);
-    let error = &in_page["error"];
+    let refused = relay_send::unwrap_tab_outcome(outcome, true).err();
+    assert_eq!(refused, Some((by_address.clone(), false)));
+    let error = &by_address["error"];
     assert_eq!(error["code"], "auth_wall");
-    assert_eq!(error["needsHuman"], true);
-    assert_eq!(error["nothingSent"], true);
+    assert!(error["needsHuman"] == true && error["nothingSent"] == true);
     assert_eq!(error["effectStarted"], false);
     let warning = error["warning"].as_str().unwrap();
     let next_step = error["nextStep"].as_str().unwrap();
@@ -183,10 +181,7 @@ fn a_challenge_goes_to_the_person_with_the_lan_warning_whatever_the_page_address
     assert_eq!(observed["authWall"]["warning"], error["warning"]);
 
     // Other pages for the person carry no CAPTCHA warning.
-    for page in [
-        "accounts.google.com/v3/signin",
-        "checkout.stripe.com/c/pay/x",
-    ] {
+    for page in ["github.com/login", "www.paypal.com/checkoutnow"] {
         let refused = refusal(TabMethod::Click, Some(&format!("https://{page}"))).unwrap();
         assert!(refused["error"].get("warning").is_none(), "{page}");
     }

@@ -24,7 +24,8 @@ GOAT detects a challenge and hands it to the person. It never clicks, answers, a
   time (three seconds on Desktop). The dialog call itself still works, because it is how the page gets readable again.
 - A checked click that did not take is tried once more. The engine looks again before that second click.
 - Hover, scroll, text selection and emulation press nothing, but a challenge watches the pointer and the browser. They are
-  refused on a page whose address is a challenge as well. On sign-in and payment pages they stay possible.
+  refused on a page whose address is a challenge as well. On sign-in and payment pages they stay possible. Taking an emulation
+  back is always allowed, because the host does it after every cell and otherwise could not clean up.
 - An observation names the challenge as authWall, kind bot_challenge, like a page whose address is a challenge.
 - The script is on the list of reads that the host declares to the Chrome extension, so an attached tab does not take it for
   an action.
@@ -53,6 +54,8 @@ GOAT detects a challenge and hands it to the person. It never clicks, answers, a
   the real widgets then showed that Turnstile rendered by script was not found at all.
 - The script was run beside the real Turnstile, hCaptcha and reCAPTCHA widgets with the vendors' test keys, in 10 setups and
   without any input. It was right in 9. It missed the Turnstile widget rendered by script without a field (see Limits).
+- The third review found that the host used an old address for those four calls after a redirect, and that its own emulation
+  reset was refused. Both are fixed.
 - NOT RUN: DataDome, PerimeterX, Arkose and a full Cloudflare page as the vendors serve them, the packaged Desktop app and an
   attached Chrome tab.
 - NOT RUN: the whole workspace Rust build and tests, because the machine lacks the OpenSSL headers.

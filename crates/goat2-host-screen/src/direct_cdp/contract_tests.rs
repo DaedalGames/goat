@@ -67,6 +67,9 @@ impl CdpTransport for Scripted {
         Ok(match method {
             "Storage.getCookies" => json!({"cookies": []}),
             "Page.createIsolatedWorld" => json!({"executionContextId": 9}),
+            "Runtime.callFunctionOn" if params.to_string().contains("px-captcha") => {
+                json!({"result": {"value": null}})
+            }
             "Runtime.callFunctionOn" => {
                 json!({"result": {"value": {"values": [], "complete": true}}})
             }

@@ -72,7 +72,8 @@ async function lookForChallenge(ctx: ActionContext, ref: AgentTabRef): Promise<C
   if (dialogOpen()) return "dialog_open";
   const looked = await ctx.tabs.runInPage(ref.tabId, challengeExpression(), CHALLENGE_READ_MS).catch(() => null);
   if (!looked || typeof looked === "string") return dialogOpen() ? "dialog_open" : (looked ?? "unavailable");
-  return typeof looked.value === "object" ? looked.value : null;
+  const shown = looked.value;
+  return shown === null || (typeof shown === "object" && "vendor" in shown) ? shown : "unavailable";
 }
 
 export function createWitnessActions(ctx: ActionContext): {
