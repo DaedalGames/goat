@@ -140,9 +140,7 @@ internal fun ThreadFeedList(
     val navigator = LocalGoatNavigator.current
     val richScope = LocalRichContentScope.current
     val hasRichScopeThreadId = !richScope?.threadId.isNullOrBlank()
-    val visibleRows = remember(rows, hasRichScopeThreadId) {
-        filterVisibleFeedRows(rows, hasRichScopeThreadId = hasRichScopeThreadId)
-    }
+    val visibleRows = rememberVisibleFeedRows(listState, rows, hasRichScopeThreadId)
     val terminalIds = remember(visibleRows) {
         visibleRows.filterIsInstance<ThreadFeedRow.Message>().filter { it.showsAssistantMeta }.map { it.message.item.id }
     }

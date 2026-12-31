@@ -201,12 +201,12 @@ class Beta29ScrollComposerStabilityTest : Beta23BranchingHarness() {
     fun onlyFilesForThePersonShowInTheThread() {
         val summary = "Checked the release branches and their latest builds."
         val report = "<remote_reports>\nReport 1 from thread \"Build review\" on \"Studio\" [\"review\"]: progress\n> $summary\n</remote_reports>"
-        fun input(seq: Int, source: String, name: String, body: String) =
-            accepted(seq, name, "", from = source, extra = ""","attachments":[{"id":"$name","name":"$name.json","mimeType":"application/json","sizeBytes":79872}]""")
+        fun input(seq: Int, source: String, name: String, body: String, mime: String = "application/json") =
+            accepted(seq, name, "", from = source, extra = ""","attachments":[{"id":"$name","name":"$name","mimeType":"$mime","sizeBytes":79872}]""")
                 .let { JSONObject(it).put("text", body).toString() }
         val page = load(listOf(
-            input(1, "user", "branches", "Check these branches and send me the results."), started(2, "review", "branches"),
-            input(3, "child", "internal-checks", report),
+            input(1, "user", "branches.json", "Check these branches and send me the results."), started(2, "review", "branches.json"),
+            input(3, "child", "internal-checks.json", report),
             """{"seq":4,"type":"item.completed","runId":"review","item":{"id":"answer","type":"assistant_message","text":"Here are the checks for the release.","attachments":[{"id":"results","name":"results.json","mimeType":"application/json","sizeBytes":79872}]}}""",
         ), "review", streaming = true).copy(threadId = "review", title = "Release review")
         for (dark in listOf(false, true)) stage({
@@ -214,12 +214,14 @@ class Beta29ScrollComposerStabilityTest : Beta23BranchingHarness() {
                 ThreadDetailScreen("review", remember { RunningClient(page) }, onNavigateBack = {}, threadRef = GoatThreadRef(env, "review"))
             }
         }) {
-            capture(if (dark) "dark" else "light")
-            assertTrue(has(summary))
-            assertTrue(has("branches.json") && has("results.json"))
+            val theme = if (dark) "dark" else "light"
+            val file = File("build/outputs/thread-reports").apply { mkdirs() }.resolve("android-headless-$theme.png")
+            file.outputStream().use { check(window.drawToBitmap().compress(Bitmap.CompressFormat.PNG, 100, it)) }
+            assertTrue(has(summary) && has("branches.json") && has("results.json"))
             assertTrue("Internal report attachments must stay off the timeline", !has("internal-checks.json"))
         }
-        val pasted = load(listOf(input(1, "user", "pasted", report)))
+        val pasted = load(listOf(input(1, "user", "pasted.json", report), input(2, "user", "shot.png", "", "image/png")))
+        assertTrue("A photo needs no caption", pasted.items.any { it.kind == ThreadMessageKind.USER && it.attachments.singleOrNull()?.kind == AttachmentKind.IMAGE })
         screen(RunningClient(pasted)) { assertTrue("A pasted report keeps the person's upload", has("pasted.json")) }
     }
 
@@ -246,23 +248,25 @@ class Beta29ScrollComposerStabilityTest : Beta23BranchingHarness() {
             val target = captureTarget()
             val bounds = target.scrollBounds!!
             val tile = Rect(0, 0, bounds.width(), 80)
-            ImageReader.newInstance(tile.width(), tile.height(), PixelFormat.RGBA_8888, 2).use { reader ->
+            ImageReader.newInstance(tile.width(), tile.height(), PixelFormat.RGBA_8888, 3).use { reader ->
                 val session = ScrollCaptureSession(reader.surface, bounds, target.positionInWindow)
                 target.callback.onScrollCaptureStart(session, CancellationSignal()) {}
                 try {
-                    for (open in listOf(true, false)) {
-                        expanded = open
+                    for (top in listOf(0, tile.height(), -tile.height())) {
+                        expanded = top == 0
+                        tile.offsetTo(0, top)
                         frames(4)
                         var result: Rect? = null
                         target.callback.onScrollCaptureImageRequest(session, CancellationSignal(), tile) { result = it }
                         frames(6)
-                        assertEquals("Tile with output expanded=$open", tile, result)
-                        tile.offset(0, tile.height())
+                        assertEquals("Tile at $top", tile, result)
+                        assertTrue(has(command.detail!!.trimEnd()))
                     }
                 } finally {
                     target.callback.onScrollCaptureEnd {}
                     frames(3)
                 }
+                assertTrue("The pending fold takes effect when capture ends", !has(command.detail!!.trimEnd()))
             }
         }
     }
@@ -381,18 +385,13 @@ class Beta29ScrollComposerStabilityTest : Beta23BranchingHarness() {
 
     @OptIn(ExperimentalComposeUiApi::class)
     private class Stage(private val root: RootForTest, private val scope: CoroutineScope) {
+        val window: View get() = (root as View).rootView
         fun captureTarget(): ScrollCaptureTarget {
-            val view = (root as View).rootView
             val targets = mutableListOf<ScrollCaptureTarget>()
-            view.dispatchScrollCaptureSearch(Rect(0, 0, view.width, view.height), Point()) { targets += it }
+            window.dispatchScrollCaptureSearch(Rect(0, 0, window.width, window.height), Point()) { targets += it }
             return targets.single().apply {
                 callback.onScrollCaptureSearch(CancellationSignal()) { scrollBounds = requireNotNull(it).also { r -> check(!r.isEmpty) } }
             }
-        }
-
-        fun capture(theme: String) {
-            val file = File("build/outputs/thread-reports").apply { mkdirs() }.resolve("android-headless-$theme.png")
-            file.outputStream().use { check((root as View).rootView.drawToBitmap().compress(Bitmap.CompressFormat.PNG, 100, it)) }
         }
 
         fun frames(count: Int) { sample(count) {} }
