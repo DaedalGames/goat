@@ -684,6 +684,9 @@ async fn run_cli_turn(
         if result.as_ref().is_ok_and(|r| r.stop_confirmed) {
             let _ = ctx.state.clear_active_session(&sid);
         }
+        if let Some(usage) = crate::status::context_usage(&ctx.config, &sid).await {
+            ctx.send_session_update(&snap.acp_session_id, usage);
+        }
         if let Some(artifacts) = artifacts {
             let updates = tokio::task::spawn_blocking(move || artifacts.updates(&sid)).await;
             for update in updates.unwrap_or_default() {
