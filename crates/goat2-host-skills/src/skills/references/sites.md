@@ -19,9 +19,10 @@ Runtime patterns for driving web pages and web apps through GOAT's browser in `g
 
 ## Observing and reading
 
-- For page text use `await tab.read()` (or `await tab.fetch(url, { format, maxChars })` for bounded text retrieval).
+- For page text use `await tab.read()` (or `await tab.fetch(url, { format, maxChars })` for bounded text retrieval). The headless browser and attached Chrome tabs answer with Markdown: links stay in their sentence, and lists, tables and code keep their form. A page with a main part answers that part (`part: "main"`) plus alerts and dialogs; read navigation, a footer or one section with `await tab.read({ scope: "footer" })`. Tabs inside the GOAT desktop app still answer line by line.
+- An answer over your engine's limit (8 KiB for Antigravity, 32 KiB for others) is cut to a preview. Its `value` still says which cell ran and which calls may have landed, so observe before repeating an action. Return the fields you need instead of a whole page.
 - Inline PDFs: `await tab.read()` extracts PDF text when available or returns a structured PDF fallback/metadata; use `await tab.fetch(url, { format, maxChars })` or inspect the download if binary/scanned pages require external handling.
-- For interactive actions start with `await tab.observe({ interactiveOnly: true })`; expand to `await tab.observe()` for full context, narrow with `scope` (or its alias `selector`), or capture full scrollable height with `fullPage: true`.
+- For interactive actions start with `await tab.observe({ interactiveOnly: true })`; expand to `await tab.observe()` for full context, use `await tab.observe({ compact: true })` for only the controls in view, narrow with `scope` (or its alias `selector`), or capture full scrollable height with `fullPage: true`.
 - A `confirmed` `tab.type` on an `interactiveOnly` ref has been seen to leave the field empty (a government form where only the full observation's ref worked). Never take `confirmed` alone as proof the value landed: if the screenshot or the next step shows no change, take a full `await tab.observe({ diff: false })` and use its ref.
 - **Tab diff mode**: after the first observation, `await tab.observe()` **defaults to `diff: true`** (`mode: "diff"`, `baseObservationId`), emitting `+` added, `~` changed, and `-` removed rows (and falling back to a full snapshot with `resetReason` when an unsafe diff occurs). Pass `await tab.observe({ diff: false })` whenever you want a fresh full snapshot. After any action that changes the page, call `await tab.observe(...)` again and act on the fresh numbers rather than reusing stale refs.
 - Always inspect `truncated`, `omitted`, and any warnings: a tab receipt is `confirmed` even when the observation is truncated.
@@ -131,6 +132,16 @@ Runtime patterns for driving web pages and web apps through GOAT's browser in `g
   (`tab.locator("form").getByTestId("submit")`) and act with `click`, `type`, `fill`, `press`, `hover`, `select`,
   `text()` and `count()`; `.first()`, `.nth(i)` and `.filter({ hasText })` narrow a match. `getByText` picks the
   innermost element holding the text.
+- `tab.locator` and the string targets of `click`, `hover`, `type`, `press`, `setValue` and `select` also take
+  `text=Save` (part of the text), `text="Save"` (the whole text) and `>>` chains such as `li >> nth=-1`.
+- A locator action waits up to 3 seconds for its element. Pass `{ timeoutMs }` (0 to 30000) to change that; `0` looks
+  once. `count()` never waits, and the cell's own deadline still ends a longer wait.
+- A role, text, label, placeholder or test id locator, or a chain with one, that fits several elements is refused as
+  `target_ambiguous` with up to five of them, and nothing is sent. Add `.first()` when the first one is meant. Plain CSS,
+  also as `tr >> button.delete`, still takes the first match: check `count()` before an action you cannot undo.
+- Before a login or secret fill, use `getByRole`, plain CSS with or without `.first()`, or observed numbers. Any other
+  locator, `count()` and `text()` of a CSS locator, and `getByRole` with `includeHidden` or on a page too large to observe
+  whole run a read-only script in the page. GOAT refuses to fill a secret there until the page has loaded a new document.
 - `await tab.waitFor({ load: "networkIdle" })` waits until the page has loaded and its main frame and own origin had no
   open request for half a second. Workers, event streams, media and pings do not count. A page that keeps polling never
   gets there: wait for its text or an element instead.
