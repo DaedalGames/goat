@@ -28,3 +28,32 @@ no marker from the cached cursor, lines kept without a cursor, a lost machine, b
 that was kept.
 
 NOT RUN: a live host that removes a secret, because none does yet. Rust checks, because no Rust file changed.
+
+## 2. A pasted key waits for a decision
+
+2026-12-31, on top of `a3ccab19cadf2cb2e1f31841718e125d87f6a9a6`, which has part 1 (#8067).
+
+**Before.** A pasted key became `[secret:NAME]` in the message, and so did any `NAME=value` line. Text such as `d=...` turned into a
+secret. The agent could not use the placeholder without asking.
+
+**Now.** Text with a key does not enter the editor. A bar above it offers four choices: save to the Vault, hold for one use, paste with
+the key replaced, or paste as it is. An open card for one value adds a fifth.
+
+- Only known key shapes count. A `NAME=value` line without one is ordinary text.
+- A saved key stands in the message as `vault:NAME`, a held one as the host's own `secret-ref:` id, sent without a wrapper. Both are
+  one chip. The same text typed by hand stays text.
+- The waiting text and its keys live only in the memory of `composerSecretShield.ts`. They end with the editor.
+- Holding is offered only for a local thread that exists. A host without it answers `not_available`, and the choice disappears.
+- A held reference leaves a restored draft once its time is over, or when its end is not known.
+
+`secretPendingKeys.ts`, the chip strip and its popover are deleted. Their placeholders have no production consumer left in the composer.
+
+**Known limits.** A key that a person types by hand is not stopped before sending yet. Prompt history still keeps what was sent. Both
+come next. An undecided paste is lost when the person opens another thread. The start check for cloud agents still looks for the old
+placeholder, and its golden vector is shared with Rust.
+
+**Proof.** The composer suite through the real editor. Breaks that made a test fail: a key that enters without a choice, a new request
+id for each try, a hold for a new thread, a second save on retry, a chip that is not drawn, an expired reference that stays, the old
+`NAME=value` guess, and a value in the snapshot.
+
+NOT RUN: a live host that holds a key, because that command is not on this base.
