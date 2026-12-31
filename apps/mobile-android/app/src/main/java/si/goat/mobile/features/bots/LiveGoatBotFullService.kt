@@ -70,12 +70,7 @@ import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
 import si.goat.mobile.core.ffi.LivePenHttp
 import si.goat.mobile.features.settings.LiveSettingsSuiteService
 
-/**
- * Live [GoatBotFullService] backed by canonical GOAT 2 host RPCs for directly-paired hub bots and
- * remote Pool Hub bots (`machine` + `expectedPoolOwner` routing, signed attachment upload,
- * optimistic reconciliation, zero-RPC live thread updates, >32 `chatTabs`, scroll-up `read_page`
- * pagination, proposals, proactive actions, approvals/questions, and Pen-cached custom avatars).
- */
+/** A bot chat keeps the owner's identity even when a different paired computer carries its RPCs. */
 internal class LiveGoatBotFullService(
     private val botId: String?,
     private val rosterEnvironmentId: String?,
@@ -491,7 +486,9 @@ internal class LiveGoatBotFullService(
     private suspend fun uploadInternal(attachments: List<GoatBotDraftAttachment>, context: GoatBotSendContext?): M4CResult<List<GoatBotDraftAttachment>> {
         val route = resolveRoute()
         val rawTid = activeRawThreadId(route, resolveProfile(route, refreshRemote = false))
-        return LiveGoatBotSendAndProactive.uploadAttachments(attachments, route, rawTid, runtime, uploader, uploadedAttachments, context)
+        return LiveGoatBotSendAndProactive.uploadAttachments(
+            attachments, route, rawTid, runtime, uploader, uploadedAttachments, settingsService.contextProvider()?.resources, context,
+        )
     }
 
     override suspend fun sendMessageWithAttachments(text: String, attachments: List<GoatBotDraftAttachment>) = sendMessageInternal(text, attachments)

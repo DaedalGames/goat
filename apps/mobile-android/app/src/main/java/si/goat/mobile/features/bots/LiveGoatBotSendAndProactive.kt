@@ -1,5 +1,6 @@
 package si.goat.mobile.features.bots
 
+import android.content.res.Resources
 import si.goat.mobile.features.threads.answeredWith
 import si.goat.mobile.core.rpc.LiveRequestWire
 import si.goat.mobile.features.threads.asRequest
@@ -30,6 +31,8 @@ import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.settings.M4CServiceError
 import si.goat.mobile.features.threads.AttachmentKind
 import si.goat.mobile.features.threads.ComposerAttachment
+import si.goat.mobile.features.threads.attach.providerAttachmentLimitError
+import si.goat.mobile.features.threads.attach.resolve
 import si.goat.mobile.features.usage.LiveGoatCoreClientUsageAndCatalog
 import java.util.concurrent.ConcurrentHashMap
 import si.goat.mobile.core.rpc.OutboxAttachmentUploadHelper
@@ -67,13 +70,21 @@ internal object LiveGoatBotSendAndProactive {
         runtime: LiveGoatCoreClientRuntime,
         uploader: ((String) -> LiveAttachmentUpload)?,
         uploadedAttachments: ConcurrentHashMap<String, UploadedAttachment>,
+        resources: Resources?,
         context: GoatBotSendContext? = null,
     ): M4CResult<List<GoatBotDraftAttachment>> {
         if (attachments.isEmpty()) return M4CResult.Success(emptyList())
         chatMoved(rawTid, context)?.let { return it }
+        val inputs = attachments.map { it.toComposerAttachment() }
+        providerAttachmentLimitError(inputs)?.let { limit ->
+            val message = resources?.let { limit.resolve(it) } ?: "Attachments exceed the per-message limit."
+            return M4CResult.Failure(M4CServiceError.ValidationFailed(message))
+        }
         val targetEnv = route.deliveryHost(runtime)
             ?: return M4CResult.Failure(M4CServiceError.Offline(LiveGoatBotHostRefusals.text(LiveGoatBotHostRefusals.Kind.UNREACHABLE)))
         if (rawTid != null && uploader != null && !route.isRemoteHub && !runtime.isDirectlyConnected(targetEnv)) {
+            // A fresh offline attempt queues the local file, even if an earlier relay stored a draft.
+            for (draft in attachments) if (!draft.uriString.isNullOrBlank()) uploadedAttachments.remove(draft.id)
             return M4CResult.Success(attachments)
         }
         if (rawTid.isNullOrBlank()) return M4CResult.Failure(M4CServiceError.ValidationFailed("Bot session thread is not ready yet."))
@@ -86,13 +97,12 @@ internal object LiveGoatBotSendAndProactive {
         val scope = UploadScope(targetEnv, rawTid, context?.isRouted == true, owner)
         val remoteMachine = owner?.let { it.nodeId to LiveGoatBotRouting.hubDisplayName(route, runtime) }
         val tid = if (scope.addressed) "" else rawTid
-        for (draft in attachments) {
-            val composerAtt = draft.toComposerAttachment()
-            val wire = if (!draft.uriString.isNullOrBlank()) {
+        for (input in inputs) {
+            val wire = if (!input.uriString.isNullOrBlank()) {
                 val factory = uploader
                     ?: return M4CResult.Failure(M4CServiceError.ValidationFailed("Attachment upload is unavailable on this host."))
                 try {
-                    factory(socket.socketId).upload(targetEnv, tid, composerAtt, remoteMachine)
+                    factory(socket.socketId).upload(targetEnv, tid, input, remoteMachine)
                 } catch (c: CancellationException) {
                     throw c
                 } catch (_: Exception) {
@@ -100,10 +110,10 @@ internal object LiveGoatBotSendAndProactive {
                 }
             } else {
                 if (owner != null) return M4CResult.Failure(M4CServiceError.ValidationFailed("Choose the file again before sending."))
-                LiveGoatCoreClientUsageAndCatalog.encodeAttachmentWire(composerAtt)
-                    ?: return M4CResult.Failure(M4CServiceError.ValidationFailed("Attachment '${draft.name}' is missing required metadata."))
+                LiveGoatCoreClientUsageAndCatalog.encodeAttachmentWire(input)
+                    ?: return M4CResult.Failure(M4CServiceError.ValidationFailed("Attachment '${input.name}' is missing required metadata."))
             }
-            uploadedAttachments[draft.id] = UploadedAttachment(scope, wire)
+            uploadedAttachments[input.id] = UploadedAttachment(scope, wire)
         }
         return M4CResult.Success(attachments)
     }

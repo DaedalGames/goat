@@ -21,6 +21,9 @@ on `ebfcb0ba2d80` (same mobile sources) showed only the routine and two reset ac
 - Review of `311983103d0` found an offline delivery problem. The new disconnect assertion failed on that
   revision because `LiveGoatBotRouting.kt:97–103` treated an unpaired node as a direct outbox destination.
   Offline delivery now requires a paired environment. An unavailable relay keeps the attachment in the draft.
+- Two probes failed on `cf96b55dcdd`. A batch of nine 9 MiB images requested upload URLs and a retry on
+  a paired offline owner kept the previous relay's draft. The Android upload step now checks the existing
+  composer limits first and queues local files again when a fresh attempt goes to a paired offline computer.
 
 ## Verification
 
@@ -36,6 +39,8 @@ on `ebfcb0ba2d80` (same mobile sources) showed only the routine and two reset ac
 - On the disconnect correction, the Android relay regression and paired offline control passed in separate
   Gradle invocations. Together their test fixtures had conflicted over a process-wide vault. A SwiftPM probe
   also verified that a staged photo survives an owner transition and can be sent after recovery.
+- With the last Android correction, both probes and the retained routing regression passed together
+  in `:app:testPreviewDebugUnitTest` (3 passed, no failures, errors or skips).
 - Final head, native captures and Stage 1 checks are recorded on the PR.
 
 NOT RUN: physical phone to two live desktops, camera hardware, full workspace tests or release builds.

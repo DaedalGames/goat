@@ -159,10 +159,8 @@ class BotThreadRoutingLiveTest {
                 else -> JSONObject().put("status", 404)
             }
         }
-        fun request(method: String) = bridge.sentRpcs.single { it.method == method }.let {
-            assertEquals(ENV, it.environmentId)
-            JSONObject(it.paramsJson)
-        }
+        fun request(method: String) = JSONObject(bridge.sentRpcs.single { it.method == method }
+            .also { assertEquals(ENV, it.environmentId) }.paramsJson)
         val chat = remoteChat()
         val state = GoatBotFullUiState(GoatBotLoadState.Loaded(chat.loadSnapshot().shown()))
         val composer = buildGoatBotComposerRenderSlice(renderGoatBotUiState(state, 0, java.time.ZoneOffset.UTC, java.util.Locale.US), "GOAT")
@@ -174,6 +172,8 @@ class BotThreadRoutingLiveTest {
             file.writeBytes(bytes)
             val photo = GoatBotDraftAttachment("local", "photo.png", "image/png", 4, android.net.Uri.fromFile(file).toString())
             val staged = listOf(photo)
+            val tooLarge = List(9) { photo.copy(id = "photo-$it", sizeBytes = 9L * 1024 * 1024) }
+            assertTrue(chat.uploadAttachments(tooLarge) is M4CResult.Failure)
             assertTrue(chat.uploadAttachments(listOf(photo.copy(uriString = null))) is M4CResult.Failure)
             assertTrue(chat.uploadAttachments(staged) is M4CResult.Success)
             assertEquals(setOf("attachment"), request("create_attachment_upload_url").keys().asSequence().toSet())
