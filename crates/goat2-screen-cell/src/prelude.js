@@ -574,6 +574,7 @@ const __tabExtras = (tab, call, aim, act, seen, preflight) => ({
   },
   network: (options = {}) => __readNetwork(tab, call, options),
   waitForResponse: (options) => __waitForResponse(tab, call, options),
+  extract: (options) => __extractRows(tab, call, options),
   wsFrames: (options = {}) => {
     if (!tab) throw new ScreenError('unsupported', 'WebSocket inspection is only available on tabs.', true);
     return call('tab_ws_frames', __only('wsFrames options', options, ['url', 'direction', 'limit']));
