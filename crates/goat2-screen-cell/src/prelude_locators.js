@@ -189,6 +189,31 @@ const __findLocator = async (page, steps, mode, waitMs) => {
     await __sleep(Math.min(left, __LOCATOR_DELAYS_MS[Math.min(turn, __LOCATOR_DELAYS_MS.length - 1)]));
   }
 };
+// tab.network() with a cursor: the number of the newest request in the answer.
+const __readNetwork = async (call, query) => {
+  const answer = await call('tab_network', query);
+  const entries = answer && Array.isArray(answer.entries) ? answer.entries : [];
+  return { ...answer, cursor: entries.reduce((newest, entry) => Math.max(newest, Number.isSafeInteger(entry.seq) ? entry.seq : 0), 0) };
+};
+// Waits for a request recorded after the cursor to be answered or to fail. The cursor is asked for, because a
+// request that ended before the wait began would otherwise be missed without a word.
+const __waitForResponse = async (call, given) => {
+  const { after, timeoutMs = 10000, ...query } = __only('waitForResponse options', given, ['url', 'method', 'status', 'resourceType', 'failedOnly', 'after', 'timeoutMs']);
+  if (!Number.isSafeInteger(after) || after < 0)
+    throw __locatorProblem('waitForResponse needs after: read const { cursor } = await tab.network() before the action, then pass after: cursor');
+  if (!Number.isInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > __LOCATOR_MAX_WAIT_MS)
+    throw __locatorProblem('timeoutMs is a whole number from 0 to ' + __LOCATOR_MAX_WAIT_MS + '; 0 looks once');
+  const end = __locatorNow() + timeoutMs;
+  for (let turn = 0; ; turn += 1) {
+    const { entries = [] } = await __readNetwork(call, query);
+    const response = entries.filter((entry) => entry.seq > after && (entry.status !== undefined || entry.failed !== undefined))
+      .reduce((first, entry) => (first === undefined || entry.seq < first.seq ? entry : first), undefined);
+    if (response !== undefined) return { met: true, response, cursor: response.seq };
+    const left = end - __locatorNow();
+    if (left <= 0) return { met: false, reason: 'timeout', cursor: after };
+    await __sleep(Math.min(left, __LOCATOR_DELAYS_MS[Math.min(turn, __LOCATOR_DELAYS_MS.length - 1)]));
+  }
+};
 const __NO_ELEMENT = new Set(['target_missing', 'field_mismatch']);
 const __foundNone = (answer, code) => Boolean(answer) && answer.nothingSent === true && __NO_ELEMENT.has(code);
 // Runs an action on a selector. While the host finds no element and has sent nothing, the action waits

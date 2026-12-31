@@ -571,7 +571,11 @@ const __tabExtras = (tab, call, aim, act, seen, preflight) => ({
   },
   network: (options = {}) => {
     if (!tab) throw new ScreenError('unsupported', 'Network inspection is only available on tabs.', true);
-    return call('tab_network', __only('network options', options, ['url', 'method', 'status', 'resourceType', 'failedOnly', 'limit']));
+    return __readNetwork(call, __only('network options', options, ['url', 'method', 'status', 'resourceType', 'failedOnly', 'limit']));
+  },
+  waitForResponse: (options) => {
+    if (!tab) throw new ScreenError('unsupported', 'Network inspection is only available on tabs.', true);
+    return __waitForResponse(call, options);
   },
   wsFrames: (options = {}) => {
     if (!tab) throw new ScreenError('unsupported', 'WebSocket inspection is only available on tabs.', true);

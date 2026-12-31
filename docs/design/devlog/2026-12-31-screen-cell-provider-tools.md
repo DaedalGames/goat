@@ -38,7 +38,13 @@ Locators (second pull request):
   gives its label, never what it holds.
 - The page script is a file of its own. The pattern matcher is left out unless a step has a pattern, because the host
   checks every byte of an expression.
-- The refusal of several CSS matches, held keys, held mouse buttons, the request wait, paste and pacing need host changes and follow separately.
+- The refusal of several CSS matches, held keys, held mouse buttons, paste and pacing need host changes and follow separately.
+
+Request wait (third pull request):
+
+- `tab.waitForResponse` needs only the cell, because each recorded request already has a rising number. It asks for the cursor. A
+  default would have to guess whether a request that ended just before the wait belongs to the action.
+- It takes the first request that ended. One that started earlier and never ends, such as a stream, would block it otherwise.
 
 ## Verification Proofs
 The pull request lists the commands and results for its final head. Pi 1.12.0 loaded the two files in RPC mode, and refused
@@ -53,7 +59,6 @@ same origin, patterns and typed text all did what the guide says.
 - Rows of Pi and OpenCode, and answers between 16 and 32 KiB, reach the recovery without a cell id. Such a row still takes the
   oldest finished cell of its run, as before. The id would have to be read before the row is redacted.
 - The Pi prompt text repeats the host's text by hand. No test compares them.
-- `SCREEN_TARGET_API_TAB` in the catalog does not mention the new selectors and waits yet.
 - The page script of a locator counts as a call that may have landed, also when the locator is then refused. An uncaught
   refusal can so say that nothing was sent while the cell answer lists the call.
 - A role locator on a cut observation uses its one match, although the page may hold more.
