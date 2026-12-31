@@ -31,6 +31,15 @@ fn refused(error: AppValueError) -> Box<SurfaceError> {
     refusal(code, error.code(), &error.to_string())
 }
 
+/// What a slot with this target is used for. `origin` is the one of the app's server.
+fn usage(target: GoatAppSecretTarget, origin: Option<&str>) -> AppUse<'_> {
+    match target {
+        GoatAppSecretTarget::RemoteMcpBearer => AppUse::Bearer(origin),
+        GoatAppSecretTarget::SidecarEnv => AppUse::Program,
+        GoatAppSecretTarget::WebhookHmac => AppUse::Signature,
+    }
+}
+
 impl AppVault {
     pub fn new(data_dir: &Path, settings: Arc<SettingsStore>) -> Self {
         Self {
@@ -76,13 +85,9 @@ impl AppVault {
         key: &str,
     ) -> Result<String, Box<SurfaceError>> {
         let origin = app.bridge().remote_mcp.and_then(|server| server.origin());
-        let usage = match app.manifest.secret_target(slot) {
-            Some(GoatAppSecretTarget::RemoteMcpBearer) => AppUse::Bearer(origin.as_deref()),
-            Some(GoatAppSecretTarget::SidecarEnv) => AppUse::Program,
-            Some(GoatAppSecretTarget::WebhookHmac) => AppUse::Signature,
-            None => return Err(invalid("the app has no secret slot of this name")),
-        };
-        Ok(self.value(key, usage)?.entry)
+        let target = app.manifest.secret_target(slot);
+        let target = target.ok_or_else(|| invalid("the app has no secret slot of this name"))?;
+        Ok(self.value(key, usage(target, origin.as_deref()))?.entry)
     }
 
     /// The name of the entry with the id or name `key`, for a person to read.
@@ -103,6 +108,21 @@ impl AppVault {
             Ok((slot.clone(), self.value(key, AppUse::Program)?.value))
         };
         bound.map(value).collect()
+    }
+
+    /// Takes everything the owner bound for `app` out of what its server sends. An entry that cannot be read now is
+    /// left out: a missing one must not keep a webhook from working.
+    pub(super) fn scrubs(&self, app: &AppRecord) -> Result<Scrubs, Box<SurfaceError>> {
+        let origin = app.bridge().remote_mcp.and_then(|server| server.origin());
+        let slots = app.manifest.secrets.iter();
+        let bound = slots.filter_map(|secret| {
+            let key = app.vault_key(&secret.slot)?;
+            let value = self.value(key, usage(secret.target, origin.as_deref()));
+            value.ok().map(|value| value.value)
+        });
+        let bound: Vec<_> = bound.collect();
+        self.refuse_fenced()?;
+        Ok(Scrubs::of(&bound))
     }
 }
 
@@ -161,6 +181,7 @@ mod tests {
     use serde_json::json;
 
     use super::super::manage::tests::*;
+    use super::super::sidecar::SidecarSpec;
     use super::*;
 
     #[test]
@@ -207,12 +228,33 @@ mod tests {
         assert_eq!(run().await, (true, vec![with_key]));
 
         r.fence(true);
-        let start = Instant::now();
-        while !r.programs().contains(&"stop all".to_owned()) {
-            assert!(start.elapsed() < Duration::from_secs(20), "it still runs");
-            tokio::time::sleep(Duration::from_millis(10)).await; // discipline-allow: test-fixed-sleep bounded poll of a condition, never a fixed wait
-        }
+        let ends = async |app: &str| {
+            let (start, ended) = (Instant::now(), format!("fence stops {app}"));
+            while !r.programs().contains(&ended) {
+                assert!(start.elapsed() < Duration::from_secs(20), "it still runs");
+                tokio::time::sleep(Duration::from_millis(10)).await; // discipline-allow: test-fixed-sleep bounded poll of a condition, never a fixed wait
+            }
+        };
+        ends("sheets").await;
         assert_eq!(run().await, (false, vec![]));
+        // One that started while the fence was off for a moment, before the end of the others was done. The next change
+        // of the settings finds it. A program without a secret may go on.
+        for (app_id, names) in [("late", &["API_KEY"][..]), ("plain", &[])] {
+            let value = |name: &&str| ((*name).to_owned(), SecretPlaintext::new(KEY));
+            r.programs.running.lock().unwrap().push(SidecarSpec {
+                app_id: app_id.into(),
+                bundle_id: String::new(),
+                command: String::new(),
+                args: Vec::new(),
+                idle_timeout: Duration::ZERO,
+                env: names.iter().map(value).collect(),
+            });
+        }
+        let settings = &r.hub.parts.vault.settings;
+        let other = settings.update(|s| s.new_worktrees_start_from_origin ^= true);
+        other.unwrap();
+        ends("late").await;
+        assert_eq!(r.programs.running.lock().unwrap().len(), 1);
         r.rpc("bind_secret", bind(Value::Null)).await.unwrap();
         assert_eq!(run().await, (true, vec!["open node".into()]));
     }

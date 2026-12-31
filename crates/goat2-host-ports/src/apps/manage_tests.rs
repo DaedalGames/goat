@@ -10,7 +10,7 @@ use goat2_host_store::apps::storage_id;
 use goat2_host_store::artifacts::{ArtifactStore, ArtifactStoreConfig};
 
 use super::super::remote::tests::Servers;
-use super::super::sidecar::{Sidecar, SidecarError, SidecarSpec, Unpack};
+use super::super::sidecar::{Sidecar, SidecarError, SidecarSpec, Unpack, Which};
 use super::super::webhooks::tests::Wakes;
 use super::super::*;
 
@@ -33,7 +33,10 @@ impl AppSource for Commits {
 
 /// Programs that answer with the code they were started with.
 #[derive(Default)]
-pub(in crate::apps) struct Programs(Mutex<Vec<String>>);
+pub(in crate::apps) struct Programs {
+    log: Mutex<Vec<String>>,
+    pub(in crate::apps) running: Mutex<Vec<SidecarSpec>>,
+}
 
 struct Program(Unpack);
 
@@ -48,14 +51,21 @@ impl SidecarRunner for Programs {
         for (name, value) in &spec.env {
             log.push_str(&format!(" {name}={}", value.as_str()));
         }
-        self.0.lock().unwrap().push(log);
+        self.log.lock().unwrap().push(log);
+        self.running.lock().unwrap().push(spec);
         Ok(Arc::new(Program(unpack)))
     }
     async fn stop(&self, app_id: &str) {
-        self.0.lock().unwrap().push(format!("stop {app_id}"));
+        self.log.lock().unwrap().push(format!("stop {app_id}"));
+        let mut running = self.running.lock().unwrap();
+        running.retain(|spec| spec.app_id != app_id);
     }
-    async fn stop_all(&self) {
-        self.0.lock().unwrap().push("stop all".into());
+    async fn stop_where(&self, ends: Which) {
+        let mut running = self.running.lock().unwrap();
+        for ended in running.extract_if(.., |spec| ends(spec)) {
+            let ended = format!("fence stops {}", ended.app_id);
+            self.log.lock().unwrap().push(ended);
+        }
     }
 }
 
@@ -181,7 +191,7 @@ impl Rig {
     }
 
     pub(in crate::apps) fn programs(&self) -> Vec<String> {
-        std::mem::take(&mut self.programs.0.lock().unwrap())
+        std::mem::take(&mut self.programs.log.lock().unwrap())
     }
 }
 
@@ -193,7 +203,9 @@ async fn publishing_exports_the_code_and_none_of_the_storage() {
     let id = storage_id("goat-canvas");
     let private = "a private drawing";
     r.hub.store.kv().set(&id, "doc-of-jun", private).unwrap();
-    let ready = r.rpc("publish_prepare", json!({"appId": "goat-canvas"}));
+    // As a window sends it.
+    let publish = json!({"appId": "goat-canvas", "visibility": "private", "confirmCodeOnly": true});
+    let ready = r.rpc("publish_prepare", publish);
     let ready = ready.await.unwrap()["publish"].clone();
     assert_eq!(ready["files"], json!(["goat-app.json", "dist/index.html"]));
     assert_eq!(ready["excludedUserDataKeys"], 1);

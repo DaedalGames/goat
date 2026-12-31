@@ -49,18 +49,17 @@ CREATE INDEX idx_app_files_sha ON app_files(sha256);
 PRAGMA user_version = 1;
 ";
 
-/// Added without a new version, because an older GOAT works with the file as before. Its removal of an app takes these
-/// rows with it.
+/// Added without a new version, because an older GOAT works with the file as before. Its removal of an app takes the
+/// settings with it. A delivery stays until its time is over, so removing an app does not open the way for it again.
 const SETTINGS_SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS app_settings (
   app_id TEXT PRIMARY KEY NOT NULL REFERENCES apps(app_id) ON DELETE CASCADE,
   settings TEXT NOT NULL
 ) STRICT;
 CREATE TABLE IF NOT EXISTS app_deliveries (
-  app_id TEXT NOT NULL REFERENCES apps(app_id) ON DELETE CASCADE,
-  delivery TEXT NOT NULL,
-  until_ms INTEGER NOT NULL,
-  PRIMARY KEY (app_id, delivery)
+  delivery TEXT PRIMARY KEY NOT NULL,
+  webhook TEXT NOT NULL,
+  until_ms INTEGER NOT NULL
 ) STRICT;
 ";
 
@@ -225,8 +224,6 @@ impl AppStore {
             }
             let mut new = old.clone();
             new.manifest = manifest.clone();
-            // The rows belong to the version that sent them.
-            new.settings.sidebar_items = None;
             let same_reach = new.bridge().is_within(&old.bridge());
             let grants = old.permissions;
             let grants = grants.after_update(&old.manifest, manifest, same_reach);
@@ -234,7 +231,6 @@ impl AppStore {
                 "UPDATE apps SET manifest = ?2, source = ?3, permissions = ?4, updated_at_ms = ?5 WHERE app_id = ?1",
                 params![manifest.id, manifest_text, json(source)?, json(&grants)?, self.now()],
             )?;
-            save_settings(tx, &new)?;
             tx.execute(
                 "DELETE FROM app_files WHERE app_id = ?1 AND layer = 'base'",
                 [&manifest.id],
@@ -244,7 +240,8 @@ impl AppStore {
         })
     }
 
-    /// One change of what the owner decides about an app: its grants and its settings.
+    /// One change of what the owner decides about an app: its grants and its settings. One that changes nothing writes
+    /// nothing.
     pub fn configure(
         &self,
         app_id: &str,
@@ -254,6 +251,9 @@ impl AppStore {
             let before = load(tx, app_id)?;
             let mut app = before.clone();
             change(&mut app)?;
+            if app == before {
+                return Ok(app);
+            }
             let decided = |app: &AppRecord| (app.permissions, app.consented_bundle.clone());
             let updated_at = if decided(&app) == decided(&before) {
                 before.updated_at_ms as i64
@@ -332,18 +332,21 @@ impl AppStore {
         self.files.read(file)
     }
 
-    /// Whether the webhook request `delivery` of an app was taken before and could still be sent again.
-    pub fn took_delivery(&self, app_id: &str, delivery: &str) -> Result<bool, AppStoreError> {
-        let taken = "SELECT EXISTS (SELECT 1 FROM app_deliveries WHERE app_id = ?1 AND delivery = ?2 AND until_ms > ?3)";
-        let of = params![app_id, delivery, self.now()];
-        Ok(self.db().query_row(taken, of, |row| row.get(0))?)
+    /// The webhook that took the request `delivery` before, while the request could still be sent again.
+    pub fn taken_by(&self, delivery: &str) -> Result<Option<String>, AppStoreError> {
+        let taken = "SELECT webhook FROM app_deliveries WHERE delivery = ?1 AND until_ms > ?2";
+        let of = params![delivery, self.now()];
+        Ok(self
+            .db()
+            .query_row(taken, of, |row| row.get(0))
+            .optional()?)
     }
 
-    /// Remembers that `delivery` was taken for as long as it could be sent again, and forgets the older ones.
+    /// Remembers that `webhook` took `delivery` for as long as it could be sent again, and forgets the older ones.
     pub fn keep_delivery(
         &self,
-        app_id: &str,
         delivery: &str,
+        webhook: &str,
         repeatable_for: Duration,
     ) -> Result<(), AppStoreError> {
         let now = self.now();
@@ -352,7 +355,7 @@ impl AppStore {
         db.execute("DELETE FROM app_deliveries WHERE until_ms <= ?1", [now])?;
         db.execute(
             "INSERT OR REPLACE INTO app_deliveries VALUES (?1, ?2, ?3)",
-            params![app_id, delivery, now.saturating_add(until)],
+            params![delivery, webhook, now.saturating_add(until)],
         )?;
         Ok(())
     }

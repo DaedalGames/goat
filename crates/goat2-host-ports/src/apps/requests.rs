@@ -1,4 +1,5 @@
-//! The bodies of `/api/apps/rpc/{op}`.
+//! The bodies of `/api/apps/rpc/{op}`. A field that is not known is refused: an agent that means another machine or
+//! misspells a list would else change something it did not mean.
 
 use base64::Engine as _;
 use goat2_contracts::ArtifactRenderShell;
@@ -14,13 +15,13 @@ use super::invalid;
 use crate::api::SurfaceError;
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct AppRef {
     pub app_id: String,
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct GitHubRef {
     repo_url: String,
     commit_sha: String,
@@ -33,7 +34,7 @@ impl GitHubRef {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct FolderRef {
     pub path: String,
     /// The bundle the person was shown.
@@ -42,14 +43,14 @@ pub(super) struct FolderRef {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct UpdateSha {
     pub app_id: String,
     pub commit_sha: String,
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct SetPermissions {
     pub app_id: String,
     #[serde(default)]
@@ -127,7 +128,7 @@ impl PermissionsPatch {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct PinRail {
     pub app_id: String,
     #[serde(default)]
@@ -136,13 +137,20 @@ pub(super) struct PinRail {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct SetBridge {
     pub app_id: String,
     #[serde(default)]
     pub remote_mcp: Option<GoatAppRemoteMcp>,
     #[serde(default)]
-    pub network: Option<GoatAppNetwork>,
+    pub network: Option<Network>,
+}
+
+/// The whole list. One that is misspelled is no empty one, which would disconnect the app.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Network {
+    allowlist: Vec<String>,
 }
 
 impl SetBridge {
@@ -152,15 +160,18 @@ impl SetBridge {
                 "name remoteMcp, network or both. An empty network.allowlist alone disconnects the app",
             ));
         }
+        let allowlist = self
+            .network
+            .map_or_else(Vec::new, |network| network.allowlist);
         Ok(GoatAppBridge {
             remote_mcp: self.remote_mcp,
-            network: self.network.unwrap_or_default(),
+            network: GoatAppNetwork { allowlist },
         })
     }
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct BindSecret {
     pub app_id: String,
     pub slot: String,
@@ -169,7 +180,7 @@ pub(super) struct BindSecret {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct BindWebhook {
     pub app_id: String,
     pub hook_id: String,
@@ -185,7 +196,7 @@ fn null_unbinds<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct RemixLocal {
     pub app_id: String,
     /// `enable` starts a copy of one's own, `reset` drops every change of this machine.
@@ -239,13 +250,16 @@ impl RemixLocal {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct PublishPrepare {
     pub app_id: String,
     #[serde(default)]
     pub visibility: Visibility,
     #[serde(default)]
     pub repo_name: Option<String>,
+    /// A window says with it that the person read that only code is published. It decides nothing: only code ever is.
+    #[serde(default)]
+    _confirm_code_only: Option<bool>,
     /// A folder that is not there yet, to write the code into. An agent cannot read archiveUrl.
     #[serde(default)]
     pub folder: Option<String>,
@@ -260,7 +274,7 @@ pub(super) enum Visibility {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Open {
     pub app_id: String,
     pub shell: ArtifactRenderShell,
@@ -269,7 +283,7 @@ pub(super) struct Open {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Close {
     pub app_id: String,
     pub frame_generation: u64,
@@ -277,7 +291,7 @@ pub(super) struct Close {
 
 /// An agent asks for the window of an app.
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct AskWindow {
     pub app_id: String,
     #[serde(default)]
@@ -285,7 +299,7 @@ pub(super) struct AskWindow {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct CallTool {
     pub app_id: String,
     pub tool: String,
@@ -294,7 +308,7 @@ pub(super) struct CallTool {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct ToolResult {
     pub call_id: String,
     pub ok: bool,

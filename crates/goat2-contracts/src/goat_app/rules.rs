@@ -165,9 +165,11 @@ impl GoatAppManifest {
         match (self.level, &runtime.sidecar) {
             (1, Some(_)) => invalid("only a level 2 app may have runtime.sidecar"),
             (2, Some(sidecar)) => sidecar.validate(),
-            (1 | 2, None) if self.is_bridge() => Ok(()),
-            (1, None) if runtime.entry.is_some() => Ok(()),
-            (1, None) => invalid("a level 1 app needs runtime.entry or runtime.remoteMcp"),
+            (2, None) if runtime.remote_mcp.is_some() => Ok(()),
+            (1, None) if runtime.entry.is_some() || self.is_bridge() => Ok(()),
+            (1, None) => invalid(
+                "a level 1 app needs runtime.entry, runtime.remoteMcp, a remote_mcp_bearer secret or a webhook",
+            ),
             (2, None) => invalid("a level 2 app needs runtime.sidecar or runtime.remoteMcp"),
             _ => invalid("level must be 1 or 2"),
         }

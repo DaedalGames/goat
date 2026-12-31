@@ -4,9 +4,9 @@
 use std::sync::Arc;
 
 use goat2_contracts::goat_app::{
-    GoatAppBridge, GoatAppSecretTarget, GoatAppWebhookTarget, GoatAppWindowEvent,
+    GoatAppBridge, GoatAppManifest, GoatAppSecretTarget, GoatAppWebhookTarget, GoatAppWindowEvent,
 };
-use goat2_host_store::apps::{AppRecord, PinSlot};
+use goat2_host_store::apps::{AppRecord, AppStoreError, PinSlot};
 use serde_json::{Value, json};
 
 use super::requests::*;
@@ -14,8 +14,15 @@ use super::{AppsHub, invalid, read, refusal, store_refusal};
 use crate::api::{ErrorCode, SurfaceError};
 use crate::mcp::goat_apps::{ACTIONS, ListArgs, ManageArgs};
 
-/// Most origins or files that a question names one by one.
+/// Most changed files that a question names one by one.
 const NAMED: usize = 8;
+const KEEPS: &str = "It keeps what it stored and what it was allowed.";
+
+/// A change of an agent, in the words that somebody agreed to.
+pub(super) struct Agreed {
+    pub call: ManageArgs,
+    pub change: String,
+}
 
 /// The parts of an app that a change is about. `goat_apps.list` with its appId has all of it.
 fn brief(mut app: Value) -> Value {
@@ -43,45 +50,50 @@ fn brief(mut app: Value) -> Value {
     app
 }
 
-/// `items` as quoted text, so that none of them passes for words of GOAT.
+/// `items` as quoted text, so that none of them passes for words of GOAT. All of them: what is left out here is what
+/// nobody agreed to.
 fn quoted<T: AsRef<str>>(items: &[T]) -> String {
-    let shown = items.iter().take(NAMED);
-    let shown: Vec<_> = shown.map(|item| format!("{:?}", item.as_ref())).collect();
-    match items.len().saturating_sub(NAMED) {
-        0 => shown.join(", "),
-        more => format!("{} and {more} more", shown.join(", ")),
-    }
+    let items = items.iter().map(|item| format!("{:?}", item.as_ref()));
+    items.collect::<Vec<_>>().join(", ")
+}
+
+fn named(manifest: &GoatAppManifest) -> String {
+    format!("the GOAT app {:?} ({})", manifest.name, manifest.id)
 }
 
 fn name(app: &AppRecord) -> String {
-    format!("the GOAT app {:?} ({})", app.manifest.name, app.app_id())
+    named(&app.manifest)
 }
 
-/// Where `app` will connect with `bridge`, and which secret goes along.
+/// Where `app` connects once its network is on, and which secret goes along.
+fn reach(app: &AppRecord) -> String {
+    let bridge = app.bridge();
+    let mut reach = String::new();
+    if let Some(server) = &bridge.remote_mcp {
+        reach.push_str(&format!(" Its server is {:?}.", server.url));
+    }
+    let origins = &bridge.network.allowlist;
+    if !origins.is_empty() {
+        reach.push_str(&format!(" Its pages may reach {}.", quoted(origins)));
+    }
+    let slot = (bridge.remote_mcp.as_ref()).and_then(|s| app.manifest.bearer_slot(s));
+    if let Some(slot) = slot.filter(|slot| app.vault_key(slot).is_some()) {
+        reach.push_str(&format!(
+            " The secret of its slot {slot:?} goes to that server."
+        ));
+    }
+    reach
+}
+
+/// What `bridge` changes for `app`.
 fn connection(app: &AppRecord, bridge: GoatAppBridge) -> Result<String, Box<SurfaceError>> {
     let mut then = app.clone();
     then.set_bridge(bridge).map_err(store_refusal)?;
-    let bridge = then.bridge();
     let name = name(app);
-    if bridge.is_empty() {
+    if then.bridge().is_empty() {
         return Ok(format!("disconnect {name} from everything outside."));
     }
-    let origins = &bridge.network.allowlist;
-    let mut change = match &bridge.remote_mcp {
-        Some(server) => format!("connect {name} to the server {:?}.", server.url),
-        None => format!("let {name} reach other places without a server."),
-    };
-    if !origins.is_empty() {
-        change.push_str(&format!(" Its pages may reach {}.", quoted(origins)));
-    }
-    let slot = bridge
-        .remote_mcp
-        .as_ref()
-        .and_then(|s| then.manifest.bearer_slot(s));
-    if let Some(slot) = slot.filter(|slot| then.vault_key(slot).is_some()) {
-        change.push_str(&format!(" The secret of its slot {slot:?} goes there."));
-    }
-    Ok(change)
+    Ok(format!("connect {name}.{}", reach(&then)))
 }
 
 impl AppsHub {
@@ -98,12 +110,25 @@ impl AppsHub {
         Ok(listed)
     }
 
-    pub async fn manage(self: &Arc<Self>, call: ManageArgs) -> Result<Value, Box<SurfaceError>> {
+    /// Carries `call` out. `change` is what [Self::describe] said about it when it was allowed.
+    pub async fn manage(
+        self: &Arc<Self>,
+        call: ManageArgs,
+        change: Option<String>,
+    ) -> Result<Value, Box<SurfaceError>> {
         let ManageArgs { action, args, .. } = call;
+        let agreed = change.map(|change| {
+            let call = ManageArgs {
+                action: action.clone(),
+                args: args.clone(),
+                client_request_id: String::new(),
+            };
+            Agreed { call, change }
+        });
         let mut done = match action.as_str() {
             "open" => self.ask_windows(read(args)?, true).await?,
             "close" => self.ask_windows(read(args)?, false).await?,
-            action if ACTIONS.contains(&action) => self.rpc(action, args).await?,
+            action if ACTIONS.contains(&action) => self.run(action, args, agreed.as_ref()).await?,
             _ => return Err(unknown_action()),
         };
         if !done["app"].is_null() {
@@ -146,10 +171,11 @@ impl AppsHub {
             .await
     }
 
-    /// What `call` changes, in words for the person who may be asked first. None: it changes nothing.
+    /// What `call` changes, in words for the person who may be asked first. None: it changes nothing. A folder that is
+    /// installed without a bundleId counts as it is now, and `call` gets the id: whoever agrees agrees to that version.
     pub async fn describe(
         self: &Arc<Self>,
-        call: &ManageArgs,
+        call: &mut ManageArgs,
     ) -> Result<Option<String>, Box<SurfaceError>> {
         let args = call.args.clone();
         Ok(Some(match call.action.as_str() {
@@ -171,14 +197,31 @@ impl AppsHub {
             }
             "install_local" => {
                 let FolderRef { path, bundle_id } = read(args)?;
-                let version = bundle_id.map(|id| format!(" in the version {id:?}"));
-                let version = version.unwrap_or_default();
-                format!("install the GOAT app in the folder {path:?}{version}.")
+                let new = self.read_folder(path.clone()).await?;
+                new.is_shown(bundle_id.as_deref())?;
+                if let Some(args) = call.args.as_object_mut() {
+                    args.insert("bundleId".into(), json!(new.bundle_id));
+                }
+                let version = format!(
+                    "from the folder {path:?}, in the version {}.",
+                    new.bundle_id
+                );
+                let find = move |hub: &Self| match hub.store.get(&new.app.manifest.id) {
+                    Ok(old) if old.source.is_same_place(&new.source) => Ok(format!(
+                        "replace {} by the code {version} {KEEPS}",
+                        name(&old)
+                    )),
+                    Ok(_) | Err(AppStoreError::NotFound) => {
+                        Ok(format!("install {} {version}", named(&new.app.manifest)))
+                    }
+                    Err(error) => Err(store_refusal(error)),
+                };
+                self.blocking(find).await?
             }
             "update_sha" => {
                 let UpdateSha { app_id, commit_sha } = read(args)?;
                 let name = name(&self.record(&app_id).await?);
-                format!("update {name} to the commit {commit_sha:?}.")
+                format!("update {name} to the commit {commit_sha:?}. {KEEPS}")
             }
             "uninstall" => {
                 let AppRef { app_id } = read(args)?;
@@ -190,8 +233,12 @@ impl AppsHub {
                 let app = self.record(&request.app_id).await?;
                 let mut change = format!("change what {} may do.", name(&app));
                 for (permission, on) in request.permissions.named() {
+                    let connects = (permission, on) == ("network", true);
                     let on = if on { "on" } else { "off" };
                     change.push_str(&format!(" {permission} goes {on}."));
+                    if connects {
+                        change.push_str(&reach(&app));
+                    }
                 }
                 match (request.sidecar_consent, &app.manifest.runtime.sidecar) {
                     (Some(true), Some(program)) => {
@@ -279,7 +326,12 @@ impl AppsHub {
                     RemixStep::Reset => format!("drop every change of this computer to {name}."),
                     RemixStep::Change(files) => {
                         let paths: Vec<_> = files.keys().collect();
-                        format!("change the code of {name} in {}.", quoted(&paths))
+                        let shown = quoted(&paths[..paths.len().min(NAMED)]);
+                        let more = match paths.len().saturating_sub(NAMED) {
+                            0 => String::new(),
+                            more => format!(" and {more} more files"),
+                        };
+                        format!("change the code of {name} in {shown}{more}.")
                     }
                 }
             }

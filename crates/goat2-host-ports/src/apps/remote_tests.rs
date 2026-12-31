@@ -49,7 +49,7 @@ async fn an_app_calls_its_server_with_the_secret_bound_for_it() {
     let schema = json!({"type": "object", "required": ["text"]});
     let send_tool = json!({"name": "send", "description": "Send it", "inputSchema": schema});
     let listed = json!({"tools": [{"name": "wipe"}, send_tool]});
-    (r.servers.answers.lock().unwrap()).extend([sent, bad, listed]);
+    (r.servers.answers.lock().unwrap()).extend([sent, bad, listed, json!([])]);
     assert_eq!(send().await, Ok(json!({"content": [], "_meta": {}})));
     let shown = async || {
         let app = r.rpc("get", json!({"appId": "bridge"})).await.unwrap();
@@ -63,11 +63,16 @@ async fn an_app_calls_its_server_with_the_secret_bound_for_it() {
         (&said["inputSchema"], &said["description"]),
         (&schema, &json!("Send it"))
     );
+    let odd = r.seen(LocalAgent, SEND).await[0]["tools"][0]["note"].clone();
+    assert_eq!(odd, "The app's server does not offer this now.");
     let asked = std::mem::take(&mut *r.servers.asked.lock().unwrap());
     let to = format!("https://a.example.com/mcp {BEARER}");
     let call = format!("tools/call \"send\" {to}");
     let list = format!("tools/list null {to}");
-    assert_eq!(asked, [call.clone(), call.clone(), call, list]);
+    assert_eq!(
+        asked,
+        [call.clone(), call.clone(), call, list.clone(), list]
+    );
 
     // The button of a window, which shows whether the tool did it.
     let failed = json!({"content": [], "isError": true});

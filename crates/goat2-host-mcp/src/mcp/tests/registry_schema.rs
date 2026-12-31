@@ -39,7 +39,7 @@ fn a_theme_with_marks_passes_the_schema_an_agent_is_shown() {
 
 #[test]
 fn registry_schema_fields_match_structs() {
-    use goat2_host_ports::mcp::{goat_apps, provider_lifecycle};
+    use goat2_host_ports::mcp::{goat_apps, provider_lifecycle, remote_vault};
     /// Property names and required keys match the contract's generated schema (the catalog schema adds
     /// hand-written bounds and descriptions, so the two are not equal as values).
     fn contract_fields(e: &Value, generated: Value) {
@@ -642,9 +642,7 @@ fn registry_schema_fields_match_structs() {
             "skill.set_enabled" => fields::<control_extended::SkillSetEnabledArgs>(e),
             "secret.list" => fields::<control_extended::SecretListArgs>(e),
             "secret.fetch" => fields::<control_extended::SecretFetchArgs>(e),
-            "secret.locate_peer_vault" => {
-                fields::<goat2_host_ports::mcp::remote_vault::LocatePeerVaultArgs>(e)
-            }
+            "secret.locate_peer_vault" => fields::<remote_vault::LocatePeerVaultArgs>(e),
             "channel.list" => fields::<control_extended::ChannelListArgs>(e),
             "channel.status" => fields::<control_extended::ChannelStatusArgs>(e),
             "control.find" => fields::<goat2_host_ports::mcp::control_plane::ControlFindArgs>(e),

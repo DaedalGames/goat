@@ -57,6 +57,7 @@ async fn handle(State(fake): State<Arc<Fake>>, headers: HeaderMap, body: String)
         }
         (_, "forget") if session != "s-1" => axum::Json(answer(json!({}))).into_response(),
         (_, "forget" | "gone") => StatusCode::NOT_FOUND.into_response(),
+        (_, "forgotten") => StatusCode::BAD_REQUEST.into_response(),
         (_, "lost") => stream("data: {}\n\n".into()).into_response(),
         (_, "away") => {
             let to = [("location", fake.away.clone())];
@@ -121,8 +122,15 @@ async fn an_app_talks_to_its_server_in_one_session() {
     }
     assert_eq!(elsewhere.asked(), "");
 
-    assert!(call("canary-after-it", "echo").await.is_ok());
+    // Not every server says 404 about a session it has forgotten. The call is not repeated, but the next one works.
+    let refused = Err(RemoteError::Protocol("HTTP 400".into()));
+    assert_eq!(call(BEARER, "forgotten").await, refused);
+    assert_eq!(fake.asked(), "forgotten s-3");
+    assert!(call(BEARER, "echo").await.is_ok());
     assert_eq!(fake.asked(), format!("{}, echo s-4", opened(4)));
+
+    assert!(call("canary-after-it", "echo").await.is_ok());
+    assert_eq!(fake.asked(), format!("{}, echo s-5", opened(5)));
     let refused = call("another", "echo").await;
     assert_eq!(refused, Err(RemoteError::Unauthorized));
 }

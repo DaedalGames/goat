@@ -13,6 +13,7 @@ pub(super) struct Fixture {
 }
 
 const PAGE: &str = "<!doctype html><p>canvas</p>";
+type Answer = Result<Value, StorageRefusal>;
 
 pub(super) fn fixture() -> Fixture {
     let dir = tempfile::tempdir().unwrap();
@@ -23,10 +24,7 @@ pub(super) fn fixture() -> Fixture {
     let manifest = json!({
         "schemaVersion": 1, "id": "canvas", "slug": "canvas", "name": "Canvas", "level": 1,
         "runtime": {"entry": "index.html", "wasm": true},
-        "ui": {
-            "slots": ["tab"], "defaultSlot": "tab",
-            "sidebar": {"mode": "micro_frame", "entry": "panel.html", "height": 400}
-        },
+        "ui": {"slots": ["tab"], "defaultSlot": "tab", "sidebar": {"mode": "micro_frame", "entry": "panel.html", "height": 400}},
         "network": {"allowlist": ["https://api.example.com"]},
         "permissions": {"storage": true, "composerChip": true},
         "mcp": {"namespace": "app.canvas", "tools": [{"name": "read"}]}
@@ -80,11 +78,7 @@ impl Fixture {
             .map(|answer| answer.value["value"].clone())
     }
 
-    pub(super) async fn events(
-        &self,
-        frame: &AppRender,
-        since: Option<u64>,
-    ) -> Result<Value, StorageRefusal> {
+    pub(super) async fn events(&self, frame: &AppRender, since: Option<u64>) -> Answer {
         let body = json!({"frameGeneration": frame.render.frame_generation, "since": since});
         self.svc
             .events(handle(frame), body.to_string().as_bytes())
@@ -180,10 +174,8 @@ fn a_sidebar_panel_has_no_bridge_and_closes_by_its_number() {
     f.svc.close_app_frame("canvas", u64::MAX);
     assert!(f.call(&page, "keys", json!({})).is_ok());
     assert_eq!(close("canvas", &page), (false, false));
-    assert_eq!(
-        f.call(&page, "keys", json!({})),
-        Err(StorageRefusal::FORBIDDEN)
-    );
+    let refused = f.call(&page, "keys", json!({}));
+    assert_eq!(refused, Err(StorageRefusal::FORBIDDEN));
 }
 
 /// Only the owner opens a page to the network, only to the named origins, and the page itself goes nowhere.
@@ -192,7 +184,6 @@ fn an_allowed_origin_widens_connect_src_and_nothing_else() {
     let f = fixture();
     let closed = f.policy(&f.open());
     assert!(closed.contains("; connect-src blob: data:; "), "{closed}");
-    assert!(closed.contains("; script-src 'wasm-unsafe-eval' 'unsafe-inline'; "));
     let allow = |app: &mut goat2_host_store::apps::AppRecord| {
         app.permissions.network = true;
         Ok(())

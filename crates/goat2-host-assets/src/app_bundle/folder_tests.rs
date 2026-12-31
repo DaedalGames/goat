@@ -89,6 +89,13 @@ fn links_pipes_and_oversized_apps_are_refused() {
     std::fs::rename(linked.join("dist"), linked.join("real")).unwrap();
     symlink("real", linked.join("dist")).unwrap();
     assert!(read(&linked).unwrap_err().contains("missing"));
+    // The folder itself may be reached through a link, but not through one that leads nowhere.
+    let way = dir.path().join("way");
+    symlink(dir.path(), &way).unwrap();
+    std::fs::remove_file(app.join("dist/big.js")).unwrap();
+    assert!(read(&way.join("app")).is_ok());
+    symlink("round", dir.path().join("round")).unwrap();
+    assert!(read(&dir.path().join("round")).is_err());
     for bad in ["app", "../app", "//host/share/app", "/no/such/folder"] {
         assert!(read(Path::new(bad)).is_err(), "{bad}");
     }

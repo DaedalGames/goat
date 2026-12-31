@@ -331,3 +331,7 @@ impl GoatAppManifest {
         self.bridge().map(drop)
     }
 }
+
+#[cfg(test)]
+#[path = "bridge_tests.rs"]
+mod tests;

@@ -198,6 +198,7 @@ async fn webhook(
         Err(WebhookRefusal::Unknown) => (StatusCode::NOT_FOUND, "unknown_webhook", None),
         Err(WebhookRefusal::TooLarge) => (StatusCode::PAYLOAD_TOO_LARGE, "too_large", None),
         Err(WebhookRefusal::Unproven(code)) => (StatusCode::UNAUTHORIZED, code, None),
+        Err(WebhookRefusal::UsedElsewhere) => (StatusCode::CONFLICT, "used_elsewhere", None),
         Err(WebhookRefusal::TooOften(wait)) => {
             (StatusCode::TOO_MANY_REQUESTS, "too_often", Some(wait))
         }

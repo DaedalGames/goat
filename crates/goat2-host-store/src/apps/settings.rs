@@ -20,14 +20,21 @@ pub struct AppSettings {
     pub sidebar_pinned: bool,
     /// The owner makes this copy their own, also before the first changed file.
     pub remixing: bool,
-    /// The rows the app sent. None: the ones of its manifest.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub sidebar_items: Option<Vec<GoatAppSidebarItem>>,
+    rows: Option<SentRows>,
     /// The owner's connections. None: the author's.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) bridge: Option<GoatAppBridge>,
     secrets: BTreeMap<String, SecretBinding>,
     webhooks: BTreeMap<String, GoatAppWebhookTarget>,
+}
+
+/// Rows for the sidebar, and the version of the app that sent them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SentRows {
+    bundle_id: String,
+    items: Vec<GoatAppSidebarItem>,
 }
 
 /// A Vault key bound to a slot, and what the owner bound it for.
@@ -124,6 +131,21 @@ impl AppRecord {
             .collect()
     }
 
+    /// The rows the app sent. None: the ones of its manifest.
+    pub fn sidebar_items(&self) -> Option<&Vec<GoatAppSidebarItem>> {
+        let rows = self.settings.rows.as_ref();
+        rows.filter(|rows| rows.bundle_id == self.bundle_id)
+            .map(|rows| &rows.items)
+    }
+
+    /// Keeps the rows that the version `sent_by` sent, unless another one has taken its place since.
+    pub fn show_rows(&mut self, sent_by: String, items: Vec<GoatAppSidebarItem>) {
+        if sent_by == self.bundle_id {
+            let bundle_id = sent_by;
+            self.settings.rows = Some(SentRows { bundle_id, items });
+        }
+    }
+
     /// Allows or forbids the program of exactly the bundle that is installed.
     pub fn consent(&mut self, allowed: bool) {
         self.consented_bundle = allowed.then(|| self.bundle_id.clone());
@@ -205,3 +227,7 @@ impl AppRecord {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "settings_tests.rs"]
+mod tests;

@@ -11,15 +11,15 @@ use goat2_host_store::apps::{
 use serde_json::{Value, json};
 
 use super::requests::*;
-use super::{AppsHub, invalid, refusal, store_refusal};
+use super::{Agreed, AppsHub, invalid, refusal, store_refusal};
 use crate::api::{ErrorCode, SurfaceError};
 
 /// The code of an app, checked and ready to install.
-struct Fetched {
-    source: GoatAppOrigin,
-    app: Unpacked,
+pub(super) struct Fetched {
+    pub source: GoatAppOrigin,
+    pub app: Unpacked,
     /// The bundle id the app will have.
-    bundle_id: String,
+    pub bundle_id: String,
 }
 
 impl Fetched {
@@ -41,6 +41,15 @@ impl Fetched {
             app,
             bundle_id,
         })
+    }
+
+    /// Refused when somebody was shown another version than this one.
+    pub fn is_shown(&self, bundle_id: Option<&str>) -> Result<(), Box<SurfaceError>> {
+        if bundle_id.is_none_or(|shown| shown == self.bundle_id) {
+            return Ok(());
+        }
+        let message = "The folder has changed since it was previewed. Preview it again.";
+        Err(refusal(ErrorCode::Conflict, "bundle_changed", message))
     }
 
     /// What a person reads before they install it.
@@ -70,7 +79,10 @@ impl AppsHub {
         .await
     }
 
-    async fn read_folder(self: &Arc<Self>, path: String) -> Result<Fetched, Box<SurfaceError>> {
+    pub(super) async fn read_folder(
+        self: &Arc<Self>,
+        path: String,
+    ) -> Result<Fetched, Box<SurfaceError>> {
         self.blocking(move |_| {
             let (source, app) = app_bundle::read_folder(&path).map_err(invalid)?;
             Fetched::new(source, app)
@@ -111,22 +123,17 @@ impl AppsHub {
             let installed = (hub.store).install(&app.manifest_text, &source, &app.files);
             installed.map_err(store_refusal)
         };
-        Ok(self.changed(&self.change(&app_id, install).await?))
+        Ok(self.changed(&self.change(&app_id, None, install).await?))
     }
 
     /// Installs the app in a folder. The same folder again is its next version.
     pub(super) async fn install_local(
         self: &Arc<Self>,
         request: FolderRef,
+        agreed: Option<&Agreed>,
     ) -> Result<Value, Box<SurfaceError>> {
         let new = self.read_folder(request.path).await?;
-        if request
-            .bundle_id
-            .is_some_and(|shown| shown != new.bundle_id)
-        {
-            let message = "The folder has changed since it was previewed. Preview it again.";
-            return Err(refusal(ErrorCode::Conflict, "bundle_changed", message));
-        }
+        new.is_shown(request.bundle_id.as_deref())?;
         let Fetched { source, app, .. } = new;
         let app_id = app.manifest.id.clone();
         let install = move |hub: &Self| {
@@ -144,7 +151,7 @@ impl AppsHub {
             };
             installed.map_err(store_refusal)
         };
-        Ok(self.changed(&self.change(&app_id, install).await?))
+        Ok(self.changed(&self.change(&app_id, agreed, install).await?))
     }
 
     /// One change of an installed app. The windows and the program of the app as it was end with it, and
@@ -152,10 +159,10 @@ impl AppsHub {
     async fn change(
         self: &Arc<Self>,
         app_id: &str,
+        agreed: Option<&Agreed>,
         change: impl FnOnce(&Self) -> Result<AppRecord, Box<SurfaceError>> + Send + 'static,
     ) -> Result<AppRecord, Box<SurfaceError>> {
-        let lock = self.lock(app_id);
-        let _alone = lock.write().await;
+        let _alone = self.alone(app_id, agreed).await?;
         let app = self.blocking(change).await?;
         self.end(app_id).await;
         Ok(app)
@@ -171,6 +178,7 @@ impl AppsHub {
     pub(super) async fn update(
         self: &Arc<Self>,
         request: UpdateSha,
+        agreed: Option<&Agreed>,
     ) -> Result<Value, Box<SurfaceError>> {
         let UpdateSha { app_id, commit_sha } = request;
         let id = app_id.clone();
@@ -199,12 +207,13 @@ impl AppsHub {
             (hub.store).update(&app.manifest_text, &source, &app.files)
         };
         let update = move |hub: &Self| update(hub).map_err(store_refusal);
-        Ok(self.changed(&self.change(&app_id, update).await?))
+        Ok(self.changed(&self.change(&app_id, agreed, update).await?))
     }
 
     pub(super) async fn remix(
         self: &Arc<Self>,
         request: RemixLocal,
+        agreed: Option<&Agreed>,
     ) -> Result<Value, Box<SurfaceError>> {
         let app_id = request.app_id.clone();
         let app = match request.step()? {
@@ -237,7 +246,7 @@ impl AppsHub {
                     hub.store.remix(&app_id, Some(&remix))
                 };
                 let change = move |hub: &Self| change(hub).map_err(store_refusal);
-                self.change(&request.app_id, change).await?
+                self.change(&request.app_id, agreed, change).await?
             }
         };
         let mut answer = self.changed(&app);
@@ -256,10 +265,10 @@ impl AppsHub {
     pub(super) async fn uninstall(
         self: &Arc<Self>,
         request: AppRef,
+        agreed: Option<&Agreed>,
     ) -> Result<Value, Box<SurfaceError>> {
         let AppRef { app_id } = request;
-        let lock = self.lock(&app_id);
-        let _alone = lock.write().await;
+        let _alone = self.alone(&app_id, agreed).await?;
         // First, because a window that still writes would bring the storage back.
         self.end(&app_id).await;
         let id = app_id.clone();

@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::provider_lifecycle::ProviderGateSpec;
+use crate::api::{ErrorCode, SurfaceResult};
 
 pub const DISCOVER: &str = "goat_apps.discover";
 pub const LIST: &str = "goat_apps.list";
@@ -90,6 +91,18 @@ pub fn one_path(path: &str, mut args: Value) -> (&str, Value) {
 pub fn gate_target(call: &ManageArgs, change: &str) -> String {
     let digest = sha256_hex(json!([call, change]).to_string().as_bytes());
     format!("{digest}\n{change}")
+}
+
+/// Whether a call of [MANAGE] that did not succeed changed nothing, so that the same call may come again once the person
+/// answered or the cause is gone. Everything is decided before the first change. Only a failure inside GOAT can come later.
+pub fn may_come_again(result: &SurfaceResult) -> bool {
+    match result {
+        SurfaceResult::Ok { .. } => false,
+        SurfaceResult::NeedsHuman { .. } => true,
+        SurfaceResult::Error { error } => {
+            !matches!(error.code, ErrorCode::Internal | ErrorCode::UnknownOutcome)
+        }
+    }
 }
 
 pub(super) fn gate_spec(target: Option<&str>) -> Result<ProviderGateSpec, &'static str> {

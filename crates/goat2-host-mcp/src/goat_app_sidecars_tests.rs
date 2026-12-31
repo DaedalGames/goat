@@ -82,7 +82,9 @@ async fn a_program_starts_with_the_first_call_and_ends_when_nobody_uses_it() {
         );
         before = last.call("sum", json!({})).await.unwrap();
     }
-    sidecars.stop("sheets").await;
+    sidecars.stop_where(|spec| spec.env.is_empty()).await;
+    assert!(alive(&before["pid"]), "it was given a secret");
+    sidecars.stop_where(|spec| !spec.env.is_empty()).await;
     assert!(
         !alive(&before["pid"]),
         "stop returns once the program is gone"

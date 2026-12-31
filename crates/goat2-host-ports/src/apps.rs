@@ -27,9 +27,10 @@ use goat2_host_kit::primitives::now_ms;
 use goat2_host_store::apps::{AppRecord, AppStore, AppStoreError};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use tokio::sync::{RwLock, Semaphore, broadcast};
+use tokio::sync::{OwnedRwLockWriteGuard, RwLock, Semaphore, broadcast};
 
 use crate::api::{ErrorCode, SurfaceError};
+use agents::Agreed;
 use remote::RemoteMcp;
 use requests::*;
 use secrets::AppVault;
@@ -123,21 +124,21 @@ impl AppsHub {
         Some(hub)
     }
 
-    /// Ends every program as soon as the Vault fence comes on, because one may hold a secret it was started with.
+    /// Ends the programs that hold a secret as soon as the Vault fence comes on. While it is on, every change of the
+    /// settings looks again: the fence can have been off for a moment while the programs before were still ending.
     fn watch_fence(self: &Arc<Self>) {
         let mut settings = self.parts.vault.settings.watch();
         let hub = Arc::downgrade(self);
         tokio::spawn(async move {
-            let mut was_on = settings.borrow_and_update().vault_fence_enabled;
             while settings.changed().await.is_ok() {
                 let on = settings.borrow_and_update().vault_fence_enabled;
                 let Some(hub) = hub.upgrade() else {
                     return;
                 };
-                if on && !was_on {
-                    hub.parts.sidecars.stop_all().await;
+                if on {
+                    let sidecars = &hub.parts.sidecars;
+                    sidecars.stop_where(|spec| !spec.env.is_empty()).await;
                 }
-                was_on = on;
             }
         });
     }
@@ -156,7 +157,7 @@ impl AppsHub {
     /// Ends every program of the hub of `data_dir`, before the host itself ends.
     pub async fn stop(data_dir: &Path) {
         if let Some(hub) = Self::of(data_dir) {
-            hub.parts.sidecars.stop_all().await;
+            hub.parts.sidecars.stop_where(|_| true).await;
         }
     }
 
@@ -182,6 +183,24 @@ impl AppsHub {
         locks.entry(app_id.to_owned()).or_default().clone()
     }
 
+    /// The lock of an app for one change. What somebody agreed to has to be true still, because another change may have
+    /// come in between.
+    async fn alone(
+        self: &Arc<Self>,
+        app_id: &str,
+        agreed: Option<&Agreed>,
+    ) -> Result<OwnedRwLockWriteGuard<()>, Box<SurfaceError>> {
+        let alone = self.lock(app_id).write_owned().await;
+        if let Some(Agreed { call, change }) = agreed
+            && self.describe(&mut call.clone()).await?.as_ref() != Some(change)
+        {
+            let message =
+                "The app has changed since this was allowed, so nothing was done. Call again.";
+            return Err(refusal(ErrorCode::Conflict, "app_changed", message));
+        }
+        Ok(alone)
+    }
+
     /// Runs `work` where it may block: SQLite, files and archives.
     async fn blocking<T: Send + 'static>(
         self: &Arc<Self>,
@@ -194,6 +213,15 @@ impl AppsHub {
 
     /// One request of a GOAT window. The caller has checked that it comes from the person.
     pub async fn rpc(self: &Arc<Self>, op: &str, body: Value) -> Result<Value, Box<SurfaceError>> {
+        self.run(op, body, None).await
+    }
+
+    async fn run(
+        self: &Arc<Self>,
+        op: &str,
+        body: Value,
+        agreed: Option<&Agreed>,
+    ) -> Result<Value, Box<SurfaceError>> {
         match op {
             "list" => {
                 let apps = |hub: &Self| hub.store.list().map_err(store_refusal);
@@ -209,15 +237,15 @@ impl AppsHub {
             "preview_github" => self.preview_github(read(body)?).await,
             "install_github" => self.install_github(read(body)?).await,
             "preview_local" => self.preview_local(read(body)?).await,
-            "install_local" => self.install_local(read(body)?).await,
-            "update_sha" => self.update(read(body)?).await,
-            "set_permissions" => self.set_permissions(read(body)?).await,
-            "pin_rail" => self.pin(read(body)?).await,
-            "set_bridge" => self.set_bridge(read(body)?).await,
-            "bind_secret" => self.bind_secret(read(body)?).await,
-            "bind_webhook" => self.bind_webhook(read(body)?).await,
-            "remix_local" => self.remix(read(body)?).await,
-            "uninstall" => self.uninstall(read(body)?).await,
+            "install_local" => self.install_local(read(body)?, agreed).await,
+            "update_sha" => self.update(read(body)?, agreed).await,
+            "set_permissions" => self.set_permissions(read(body)?, agreed).await,
+            "pin_rail" => self.pin(read(body)?, agreed).await,
+            "set_bridge" => self.set_bridge(read(body)?, agreed).await,
+            "bind_secret" => self.bind_secret(read(body)?, agreed).await,
+            "bind_webhook" => self.bind_webhook(read(body)?, agreed).await,
+            "remix_local" => self.remix(read(body)?, agreed).await,
+            "uninstall" => self.uninstall(read(body)?, agreed).await,
             "publish_prepare" => self.publish_prepare(read(body)?).await,
             "open" => self.open(read(body)?).await,
             "close" => {

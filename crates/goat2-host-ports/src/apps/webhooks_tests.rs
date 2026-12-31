@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 
 use super::super::manage::tests::*;
-use super::WebhookRefusal::{TooLarge, TooOften, Unavailable, Unknown, Unproven};
+use super::WebhookRefusal::{TooLarge, TooOften, Unavailable, Unknown, Unproven, UsedElsewhere};
 use super::WebhookTaken::{Before, Now};
 use super::*;
 
@@ -88,8 +88,8 @@ impl Rig {
     }
 }
 
-/// Each signed request wakes whom the owner chose, once, also over a restart and when its sender hangs up. Everything
-/// else wakes nobody.
+/// Each signed request wakes whom the owner chose, once and at one webhook, also over a restart and when its sender
+/// hangs up. Everything else wakes nobody. What the server repeats of its secrets reaches nobody either.
 #[tokio::test]
 async fn a_signed_webhook_wakes_whom_the_owner_chose_once() {
     let r = rig(&[]);
@@ -130,12 +130,17 @@ async fn a_signed_webhook_wakes_whom_the_owner_chose_once() {
     bind(json!({"botId": "bot_1"})).await;
     assert!(r.heard().is_empty());
 
-    // One key and one body, but two webhooks.
-    assert_eq!(ask(of("bridge", "also")).await, Ok(Now));
+    let careless = json!({"id": "m1", "mine": BEARER, "yours": KEY}).to_string();
+    let careless = signed("also", KEY, now, &careless);
+    assert_eq!(ask(careless).await, Ok(Now));
     assert_eq!(ask(of("bridge", "in")).await, Ok(Now));
+    // Both webhooks have one key. What was sent to one of them does not count at the other.
+    assert_eq!(ask(of("bridge", "also")).await, Err(UsedElsewhere));
     let heard = r.heard();
     let to: Vec<_> = heard.iter().map(|(to, _)| to.as_str()).collect();
     assert_eq!(to, [r#"{"botId":"bot_1"}"#, r#"{"threadId":"thr_1"}"#]);
+    let scrubbed = r#""mine":"[REDACTED]","yours":"[REDACTED]""#;
+    assert!(heard[0].1.contains(scrubbed), "{}", heard[0].1);
     let text = &heard[1].1;
     let marker = crate::untrusted::UNTRUSTED_EXTERNAL_APP_MARKER;
     assert!(
@@ -158,11 +163,12 @@ async fn a_signed_webhook_wakes_whom_the_owner_chose_once() {
     *r.wakes.refuses.lock().unwrap() = false;
     assert_eq!(ask(next()).await, Ok(Now));
 
-    // The sender hangs up while the thread wakes up, and tries again.
+    // The sender sends it twice at once, hangs up while the thread wakes up, and tries again.
     let last = || signed("in", KEY, now, r#"{"id":"m3"}"#);
     let permits = r.wakes.go.available_permits();
     r.wakes.go.forget_permits(permits);
-    let hung_up = tokio::time::timeout(Duration::from_millis(300), ask(last())).await;
+    let twice = async { tokio::join!(ask(last()), ask(last())) };
+    let hung_up = tokio::time::timeout(Duration::from_millis(300), twice).await;
     assert!(hung_up.is_err());
     r.wakes.go.add_permits(permits);
     assert_eq!(ask(last()).await, Ok(Before));

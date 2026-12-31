@@ -1,5 +1,5 @@
 // discipline-allow: test-no-duplicate-sibling-file apps have no other test on the whole host to extend
-// discipline-allow: test-bloat-ratio only this crate sees the MCP router, the HTTP routes and the frame feed together
+// discipline-allow: test-bloat-ratio only this crate sees the MCP router, the HTTP routes, the frames and a whole bridge
 //! GOAT apps on the live host: the person's HTTP routes and their token, and a tool call from the MCP
 //! router through an open frame and back, for each kind of caller. And a bridge from end to end: an app without a page,
 //! its server, and a webhook that wakes a bot.
@@ -592,7 +592,8 @@ async fn bridge_server() -> (String, Arc<Mutex<Vec<String>>>) {
 
 /// The owner's agent sets a bridge up without a window: an app from a folder, its secrets from the Vault, its server and
 /// its webhook. A message wakes the owner's bot, which reads and answers through the server. A wrong signature, the
-/// Vault fence, a worker and a client from outside get nowhere, and the secrets are in nothing GOAT says or keeps.
+/// Vault fence, a worker, a client from outside and the thread it starts get nowhere, and the secrets are in nothing GOAT
+/// says or keeps.
 #[tokio::test]
 async fn a_bridge_wakes_the_owners_bot_which_answers_through_it() {
     const READ: &str = "app.bridge.receive_messages";
@@ -601,7 +602,7 @@ async fn a_bridge_wakes_the_owners_bot_which_answers_through_it() {
     let (server, sent) = bridge_server().await;
     let data = r.host.options().data_dir.clone();
     let vault = ManagedSecretsVault::open(data.join("secrets"), system_clock()).unwrap();
-    for (name, value) in [("BRIDGE_TOKEN", BEARER), ("BRIDGE_KEY", KEY)] {
+    let save = |name: &str, value: &str| {
         let entry = CreateManagedSecretInput {
             name: name.into(),
             scope: SecretScope::Global,
@@ -610,10 +611,11 @@ async fn a_bridge_wakes_the_owners_bot_which_answers_through_it() {
             value: value.into(),
         };
         vault.create(entry).unwrap();
-    }
+    };
+    save("BRIDGE_KEY", KEY);
     let folder = tempfile::tempdir().unwrap();
     let manifest = json!({
-        "schemaVersion": 1, "id": "bridge", "slug": "bridge", "name": "Bridge", "level": 2,
+        "schemaVersion": 1, "id": "bridge", "slug": "bridge", "name": "Bridge", "level": 1,
         "secrets": [
             {"slot": "token", "target": "remote_mcp_bearer"}, {"slot": "key", "target": "webhook_hmac"}
         ],
@@ -638,9 +640,17 @@ async fn a_bridge_wakes_the_owners_bot_which_answers_through_it() {
     });
     let bind = |slot: &str, key: &str| json!({"appId": "bridge", "slot": slot, "vaultKeyRef": key});
     let wake = |target: Value| json!({"appId": "bridge", "hookId": "messages", "target": target});
+    let install = json!({"path": folder.path()});
+    manage(&r.grant, "install_local", install).await.unwrap();
+    // The same call with the same key, before the secret is there and after.
+    let mut token = bind("token", "BRIDGE_TOKEN");
+    token["clientRequestId"] = json!("token");
+    let token = || r.mcp(&r.grant, "goat_apps.bind_secret", token.clone());
+    assert_eq!(token().await, Err("secret_not_found".into()));
+    save("BRIDGE_TOKEN", BEARER);
+    let bound = token().await.unwrap();
+    said.lock().unwrap().push(bound);
     for (action, args) in [
-        ("install_local", json!({"path": folder.path()})),
-        ("bind_secret", bind("token", "BRIDGE_TOKEN")),
         ("set_bridge", connect),
         ("bind_secret", bind("key", "BRIDGE_KEY")),
         ("bind_webhook", wake(json!({"botId": bot.bot_id}))),
@@ -661,8 +671,8 @@ async fn a_bridge_wakes_the_owners_bot_which_answers_through_it() {
         let answer = sent.body(body.to_owned()).send().await.unwrap();
         let wait = answer.headers().get("retry-after").cloned();
         let status = answer.status();
-        said.lock().unwrap().push(answer.json().await.unwrap());
-        let answer = said.lock().unwrap().last().unwrap().clone();
+        let answer: Value = answer.json().await.unwrap();
+        said.lock().unwrap().push(answer.clone());
         (status, answer["repeated"].as_bool(), wait)
     };
     let fence = |on| {
@@ -719,7 +729,12 @@ async fn a_bridge_wakes_the_owners_bot_which_answers_through_it() {
         start_thread_with_parent_and_mode(host, codex, "worker", &cwd, parent, "go", mode).await;
     let worker = r.agent_of(&worker.0).await;
     let outside = r.outside("full-access");
-    for other in [&worker, &outside] {
+    let launch =
+        json!({"title": "theirs", "message": "go", "cwd": cwd, "clientRequestId": "launch"});
+    let theirs = r.mcp(&outside, "thread.launch", launch).await.unwrap();
+    let theirs = ThreadId::new(theirs["threadId"].as_str().unwrap());
+    let theirs = r.agent_of(&theirs).await;
+    for other in [&worker, &outside, &theirs] {
         assert!(manage(other, "uninstall", remove()).await.is_err());
         let listed = r.mcp(other, "goat_apps.list", json!({})).await;
         assert!(listed.is_err(), "{listed:?}");
@@ -744,7 +759,8 @@ async fn a_bridge_wakes_the_owners_bot_which_answers_through_it() {
     let app = app.await.unwrap()["app"].clone();
     assert_eq!(app["secretBindings"].as_object().unwrap().len(), 2);
     said.lock().unwrap().push(app);
-    said.lock().unwrap().push(r.rpc("list", json!({})).await);
+    let listed = r.rpc("list", json!({})).await;
+    said.lock().unwrap().push(listed);
     let said = json!(*said.lock().unwrap()).to_string();
     assert!(!said.contains("canary"), "{said}");
     let mut folders = vec![data];
@@ -765,4 +781,11 @@ async fn a_bridge_wakes_the_owners_bot_which_answers_through_it() {
         }
     }
     assert!(files > 10, "{files}");
+
+    // A removal that comes again is not a second one.
+    let again = json!({"appId": "bridge", "clientRequestId": "gone"});
+    let again = || r.mcp(&r.grant, "goat_apps.uninstall", again.clone());
+    let removed = again().await;
+    assert!(removed.is_ok(), "{removed:?}");
+    assert_eq!(again().await, removed);
 }

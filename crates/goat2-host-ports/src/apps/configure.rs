@@ -4,23 +4,23 @@
 use std::sync::Arc;
 
 use goat2_host_store::apps::{AppRecord, AppStoreError};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::requests::*;
-use super::{AppsHub, invalid, store_refusal};
+use super::{Agreed, AppsHub, invalid, store_refusal};
 use crate::api::SurfaceError;
 
 impl AppsHub {
     /// One change of an app's grants or settings. A window and a program that were opened with other rights than the app
     /// has now lose their handles with it. A page that is on screen keeps the policy it came with until its window
-    /// loads it again.
+    /// loads it again. What changes nothing ends nothing, and no window hears of it.
     pub(super) async fn configure(
         self: &Arc<Self>,
         app_id: String,
+        agreed: Option<&Agreed>,
         change: impl FnOnce(&mut AppRecord) -> Result<(), AppStoreError> + Send + 'static,
     ) -> Result<Value, Box<SurfaceError>> {
-        let lock = self.lock(&app_id);
-        let _alone = lock.write().await;
+        let _alone = self.alone(&app_id, agreed).await?;
         let id = app_id.clone();
         let configured = self.blocking(move |hub| {
             let before = hub.store.get(&id).map_err(store_refusal)?;
@@ -28,6 +28,9 @@ impl AppsHub {
             Ok((before, after))
         });
         let (before, after) = configured.await?;
+        if before == after {
+            return Ok(json!({ "app": after.info() }));
+        }
         let of_window = |app: &AppRecord| {
             let granted = &app.permissions;
             let bridges = (granted.storage, granted.composer_chip, app.runner());
@@ -48,6 +51,7 @@ impl AppsHub {
     pub(super) async fn set_permissions(
         self: &Arc<Self>,
         request: SetPermissions,
+        agreed: Option<&Agreed>,
     ) -> Result<Value, Box<SurfaceError>> {
         let app_id = request.app_id.clone();
         let change = move |app: &mut AppRecord| {
@@ -58,34 +62,38 @@ impl AppsHub {
             }
             Ok(())
         };
-        self.configure(app_id, change).await
+        self.configure(app_id, agreed, change).await
     }
 
     pub(super) async fn pin(
         self: &Arc<Self>,
         request: PinRail,
+        agreed: Option<&Agreed>,
     ) -> Result<Value, Box<SurfaceError>> {
         let PinRail {
             app_id,
             slot,
             pinned,
         } = request;
-        self.configure(app_id, move |app| app.pin(slot, pinned))
-            .await
+        let change = move |app: &mut AppRecord| app.pin(slot, pinned);
+        self.configure(app_id, agreed, change).await
     }
 
     pub(super) async fn set_bridge(
         self: &Arc<Self>,
         request: SetBridge,
+        agreed: Option<&Agreed>,
     ) -> Result<Value, Box<SurfaceError>> {
         let app_id = request.app_id.clone();
         let bridge = request.bridge()?;
-        self.configure(app_id, |app| app.set_bridge(bridge)).await
+        let change = |app: &mut AppRecord| app.set_bridge(bridge);
+        self.configure(app_id, agreed, change).await
     }
 
     pub(super) async fn bind_secret(
         self: &Arc<Self>,
         request: BindSecret,
+        agreed: Option<&Agreed>,
     ) -> Result<Value, Box<SurfaceError>> {
         let BindSecret {
             app_id,
@@ -104,12 +112,13 @@ impl AppsHub {
             }
         };
         let change = move |app: &mut AppRecord| app.bind_secret(&slot, entry);
-        self.configure(app_id, change).await
+        self.configure(app_id, agreed, change).await
     }
 
     pub(super) async fn bind_webhook(
         self: &Arc<Self>,
         request: BindWebhook,
+        agreed: Option<&Agreed>,
     ) -> Result<Value, Box<SurfaceError>> {
         let BindWebhook {
             app_id,
@@ -122,7 +131,7 @@ impl AppsHub {
             return Err(invalid("this machine has no such bot or thread to wake"));
         }
         let change = move |app: &mut AppRecord| app.bind_webhook(&hook_id, target);
-        self.configure(app_id, change).await
+        self.configure(app_id, agreed, change).await
     }
 }
 

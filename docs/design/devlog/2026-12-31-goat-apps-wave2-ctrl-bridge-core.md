@@ -41,26 +41,38 @@ The plan was audited three times by a reviewer who did not write it (3 P1, then 
   keeps neither. The signed text is `<timestamp>.<body>` when the sender sends a timestamp, else the body, which then
   has to be a JSON object. A delivery that was accepted is remembered only after the thread took it, in the store of the
   apps, so a restart does not forget it.
+- **A signed request counts at one webhook.** The signature does not say which one it was made for. Where two webhooks
+  share a key, a request that one of them took is refused at the other with 409. GOAT cannot tell a server that means
+  both from somebody who passes on what they saw, and this way the server hears of it.
 - **A sender that hangs up changes nothing.** The part from the look at the remembered deliveries to the new entry runs
-  in a task of its own, one delivery of a webhook at a time.
+  in a task of its own, one delivery of a Vault entry at a time.
 - **A webhook speaks for nobody.** Its text reaches the thread in the frame for outside data, as a run of its own that
   no rule counts as a person's. Managing an app from such a run asks with a card, also in full access.
 - **One owner.** Bots of the owner and agents of the owner have the same rights (CTRL-1). A thread whose lineage the
-  owner does not own is outside, also when it is a bot's.
+  owner does not own is outside, also when it is a bot's. So is a thread that a client from outside GOAT started, or
+  another machine: that machine does not say whether such a client stands behind it there. These threads see an app only
+  with `externalAcp` and manage none.
 - **Window events are not part of the mobile contract.** `goat_apps.changed` and `goat_apps.window` go only to the
   windows of this machine, as a type of their own.
 - **A Vault value is read for one use.** `resolve_for_app` is the only function that gives one to an app, and
   `scripts/secret-access.tsv` pins its one caller. It refuses entries that ask before a use or are never shared, logins and
   cards, values under 8 bytes, and an entry saved for a site when the use does not provably go there. The site of an
   entry is authenticated with its ciphertext.
-- **What an app answers is scrubbed.** The values it was given are taken out of results, errors and sidebar rows, raw,
-  escaped, URL-encoded, hex and base64, before anything is cut to length, stored or shown.
+- **What an app says is scrubbed.** The values it was given are taken out of results, errors, sidebar rows and the bodies
+  of webhooks, raw, escaped, URL-encoded, hex and base64, before anything is cut to length, stored or shown.
 - **One session for each app.** The client keeps the MCP session of a server until the server ends it or the address or
-  the secret changes. It sends a request twice only when the server says the session is gone, because then nobody looked
-  at it. A call whose answer got lost may have run and is not repeated.
+  the secret changes. It sends a request twice only when the server says with 404 that the session is gone, because then
+  nobody looked at it. After a 400 the next call opens a new session. A call whose answer got lost may have run and is
+  not repeated.
 - **One tool to manage apps.** `goat_apps.manage` has one action for each request of the window, and
   `goat_apps.<action>` is the same call. The gate runs before the key of the call is taken, so the same call can come
-  again once a person answered.
+  again once a person answered. A refused call gives its key back, because everything is decided before the first change.
+- **What was agreed to is what happens.** The change is described again under the lock of the app. When the words are not
+  the same any more, nothing changes and the call is refused with `app_changed`. A folder counts in the version it has
+  when it is described. The words name the server, every origin, the slot whose secret goes there and the whole command of
+  a program.
+- **An unknown field is refused.** An agent that names another machine or misspells a list would else change something it
+  did not mean.
 
 ## The wire
 
@@ -87,11 +99,13 @@ The plan was audited three times by a reviewer who did not write it (3 P1, then 
 - A webhook is `POST /api/apps/webhooks/{appId}/{hookId}` with at most 64 KiB and 60 times a minute. `<name>-Signature`
   holds the HMAC-SHA256 in hex, with or without `sha256=`. The key is the text of the secret as it is shown, a
   `whsec_` included.
-- Send `<name>-Timestamp` in Unix seconds and sign `<timestamp>.<body>`. It may be five minutes off. Without it the body is
-  signed alone and has to be a JSON object with an id of its own, because the same body counts as a repetition for 72
-  hours.
-- 200 means taken, with `repeated: true` when it was taken before. 401 and 404 will not change by trying again. 429 and
-  503 say in `Retry-After` when to try again.
+- Send `<name>-Timestamp` in Unix seconds and sign `<timestamp>.<body>`. It may be five minutes old and one minute
+  ahead. Without it the body is signed alone and has to be a JSON object with an id of its own, because the same body
+  counts as a repetition for 72 hours.
+- Send one event to one webhook. The address is not signed, so a second webhook with the same key refuses the same time
+  and body with 409 `used_elsewhere`. A name of the webhook in the body makes it another request.
+- 200 means taken, with `repeated: true` when it was taken before. 401, 404 and 409 will not change by trying again. 429
+  and 503 say in `Retry-After` when to try again.
 
 ## Active Branches/SHAs
 
@@ -122,3 +136,9 @@ NOT RUN: everything, the work has just started.
    loses storage and tools at once.
 10. `goat2` writes a history of the uses of Vault entries since 2026-12-31 (`vault/audit.rs`). The baseline of this branch
     has none, so `resolve_for_app` has to write its line there when the branches meet.
+11. The window takes public https addresses only (`BridgeSettings.tsx`). It shows an app that an agent connected to a
+    server on this computer as blocked, although it works.
+12. A thread that a client from outside starts is known by the mark `thread.launch` writes on it. When the store of
+    external jobs does not open, the mark is missing (`external_jobs.rs`) and the thread counts as the owner's. The check
+    that other tools of this machine use alone, `authorize_local_owner`, does not look at the mark at all. Both are so in
+    `goat2` and are not changed here.

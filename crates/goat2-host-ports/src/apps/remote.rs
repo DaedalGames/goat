@@ -159,7 +159,7 @@ impl AppsHub {
         for _ in 0..MAX_PAGES {
             let listed = self.parts.servers.request(server, "tools/list", params);
             let mut page = listed.await?;
-            let tools = page["tools"].as_array_mut();
+            let tools = page.get_mut("tools").and_then(Value::as_array_mut);
             let mut tools = tools.into_iter().flatten();
             if let Some(found) = tools.find(|found| found["name"] == tool) {
                 return Ok(serde_json::from_value(found.take()).ok());

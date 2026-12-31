@@ -38,6 +38,9 @@ pub enum SidecarError {
 /// Writes the program's files and answers their folder. It may block.
 pub type Unpack = Arc<dyn Fn() -> Result<PathBuf, SidecarError> + Send + Sync>;
 
+/// Which programs are meant.
+pub type Which = fn(&SidecarSpec) -> bool;
+
 #[async_trait]
 pub trait SidecarRunner: Send + Sync {
     /// The program of `spec`, which starts with its first call. After [Self::stop] what this answered
@@ -49,7 +52,7 @@ pub trait SidecarRunner: Send + Sync {
     ) -> Result<Arc<dyn Sidecar>, SidecarError>;
     /// Ends the program of an app and returns once it is gone.
     async fn stop(&self, app_id: &str);
-    async fn stop_all(&self);
+    async fn stop_where(&self, ends: Which);
 }
 
 #[async_trait]

@@ -54,8 +54,8 @@ pub struct GoatAppManifest {
     pub description: String,
     #[serde(default)]
     pub version: String,
-    /// 1: a sandboxed web page. 2: a local MCP program, with or without a page. An app that only talks to a
-    /// server or takes webhooks may be either.
+    /// 1: nothing of the app runs outside a sandboxed page. It may also only talk to a server or take webhooks.
+    /// 2: a local MCP program, with or without a page. An app that names its server may call itself either.
     pub level: u8,
     /// The oldest GOAT it runs on, `major.minor.patch`.
     #[serde(default, skip_serializing_if = "Option::is_none")]

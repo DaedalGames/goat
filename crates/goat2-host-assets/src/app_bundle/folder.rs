@@ -11,22 +11,39 @@ use goat2_host_kit::anchored::{EntryKind, HeldFolder};
 use goat2_host_store::apps::AppFile;
 
 use super::collect::{MAX_ENTRIES, Place, Unpacked, collect, invalid};
+use crate::files::file_io::is_network_path;
 
 /// No path of an app is longer, so nothing below a longer one belongs to it.
 const MAX_PATH_BYTES: usize = 256;
+/// As many as a system follows.
+const MAX_LINKS: u32 = 40;
 
 fn unreadable(error: io::Error) -> GoatAppInvalid {
     invalid(format!("the folder cannot be read: {}", error.kind()))
+}
+
+fn elsewhere() -> GoatAppInvalid {
+    invalid("path must be the absolute path of a folder on this machine")
+}
+
+/// Whether a link on the way to `path` leads to another computer. It is read here, not followed.
+fn leads_away(path: &Path, links: &mut u32) -> bool {
+    path.ancestors().any(|at| {
+        let Ok(to) = std::fs::read_link(at) else {
+            return false;
+        };
+        *links += 1;
+        let to = at.parent().unwrap_or(at).join(to);
+        *links > MAX_LINKS || is_network_path(&to) || leads_away(&to, links)
+    })
 }
 
 /// `path` when it is absolute and on this machine. On Windows one of another computer would send this person's sign-in
 /// there.
 fn here(path: &str) -> Result<&Path, GoatAppInvalid> {
     let path = Path::new(path);
-    if !path.is_absolute() || crate::files::file_io::is_network_path(path) {
-        return Err(invalid(
-            "path must be the absolute path of a folder on this machine",
-        ));
+    if !path.is_absolute() || is_network_path(path) || leads_away(path, &mut 0) {
+        return Err(elsewhere());
     }
     Ok(path)
 }
@@ -34,6 +51,10 @@ fn here(path: &str) -> Result<&Path, GoatAppInvalid> {
 /// The app in the folder at the absolute `path`, and where that folder really is.
 pub fn read_folder(path: &str) -> Result<(GoatAppOrigin, Unpacked), GoatAppInvalid> {
     let real = std::fs::canonicalize(here(path)?).map_err(unreadable)?;
+    // A drive letter can stand for a folder of another computer.
+    if is_network_path(&real) {
+        return Err(elsewhere());
+    }
     let root = HeldFolder::at(&real).map_err(unreadable)?;
     let real = plain_path(&real).to_str().map(str::to_owned);
     let path = real.ok_or_else(|| invalid("the path of the folder is not UTF-8 text"))?;

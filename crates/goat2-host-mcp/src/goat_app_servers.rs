@@ -116,19 +116,20 @@ impl GoatAppServers {
             let body = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
             let answer = post(&client, url, bearer.as_str(), Some(&session), &body).await;
             let answer = answer.map_err(|_| RemoteError::Unreachable)?;
+            // Another call may have opened a new one already.
+            let forget = async || {
+                let mut kept = kept.lock().await;
+                if (kept.as_ref()).is_some_and(|open| open.session.id == session.id) {
+                    *kept = None;
+                }
+            };
             match answer.status().as_u16() {
                 200..=299 => {}
                 // The server has ended the session, so it did not look at the request. Nothing else is sent twice: a
                 // tool may have run although its answer got lost.
                 404 if session.id.is_some() && !is_retry => {
                     is_retry = true;
-                    let mut kept = kept.lock().await;
-                    if kept
-                        .as_ref()
-                        .is_some_and(|open| open.session.id == session.id)
-                    {
-                        *kept = None;
-                    }
+                    forget().await;
                     continue;
                 }
                 401 | 403 => return Err(RemoteError::Unauthorized),
@@ -136,7 +137,13 @@ impl GoatAppServers {
                     let why = "it sends GOAT to another address, which is not followed";
                     return Err(RemoteError::Protocol(why.into()));
                 }
-                status => return Err(RemoteError::Protocol(format!("HTTP {status}"))),
+                status => {
+                    // Many servers say 400 about a session they have forgotten. The next call opens another one.
+                    if status == 400 {
+                        forget().await;
+                    }
+                    return Err(RemoteError::Protocol(format!("HTTP {status}")));
+                }
             }
             let answer = read_answer(answer, &id).await;
             let mut answer = answer.map_err(RemoteError::Protocol)?;

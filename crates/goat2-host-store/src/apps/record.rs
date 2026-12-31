@@ -88,7 +88,7 @@ impl AppRecord {
             not_granted: self.not_granted(),
             rail_pinned: self.settings.rail_pinned,
             sidebar_pinned: self.settings.sidebar_pinned,
-            sidebar_items: self.settings.sidebar_items.clone(),
+            sidebar_items: self.sidebar_items().cloned(),
             secret_bindings: self.secret_bindings(),
             webhook_bindings: self.webhook_bindings(),
             remix: (changed > 0 || self.settings.remixing).then(|| GoatAppRemix {

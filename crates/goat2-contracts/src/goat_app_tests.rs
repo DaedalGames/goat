@@ -1,7 +1,7 @@
 use super::*;
 use serde_json::json;
 
-fn canvas() -> Value {
+pub(super) fn canvas() -> Value {
     json!({
         "schemaVersion": 1, "id": "goat-canvas", "slug": "goat_canvas", "name": "GOAT Canvas",
         "description": "Design canvas", "version": "0.1.0", "level": 1,
@@ -12,29 +12,8 @@ fn canvas() -> Value {
     })
 }
 
-fn parse(value: &Value) -> Result<GoatAppManifest, GoatAppInvalid> {
+pub(super) fn parse(value: &Value) -> Result<GoatAppManifest, GoatAppInvalid> {
     GoatAppManifest::parse(value.to_string().as_bytes())
-}
-
-/// An app without a page or a program: a server, a webhook and rows in the sidebar.
-fn bridge() -> Value {
-    json!({
-        "schemaVersion": 1, "id": "chat-bridge", "slug": "chat_bridge", "name": "Chat Bridge", "level": 2,
-        "runtime": {"remoteMcp": {
-            "url": "https://bridge.example.com/mcp", "auth": "bearer_secret", "secretSlot": "token"
-        }},
-        "network": {"allowlist": ["https://API.example.com/"]},
-        "secrets": [
-            {"slot": "token", "label": "Token", "target": "remote_mcp_bearer"},
-            {"slot": "hook_key", "label": "Webhook key", "target": "webhook_hmac"}
-        ],
-        "webhooks": [{"id": "incoming", "secretSlot": "hook_key"}],
-        "ui": {"slots": ["sidebar"], "defaultSlot": "sidebar", "sidebar": {
-            "items": [{"id": "room", "title": "Room", "badgeCount": 2, "dotColor": "accent"}],
-            "action": {"tool": "refresh", "label": "Refresh"}
-        }},
-        "mcp": {"namespace": "app.chat_bridge", "tools": [{"name": "refresh"}]}
-    })
 }
 
 /// A stranger's manifest cannot open an app to outside clients or the network, nor to one half of the owner's
@@ -66,8 +45,6 @@ fn a_manifest_that_breaks_one_rule_is_refused() {
     level2["level"] = json!(2);
     level2["runtime"] = json!({"sidecar": sidecar});
     assert!(parse(&level2).is_ok());
-    assert!(parse(&bridge()).is_ok());
-    let server = "/runtime/remoteMcp/url";
     for (base, pointer, bad) in [
         (canvas(), "/schemaVersion", json!(2)),
         (canvas(), "/id", json!("Goat_Canvas")),
@@ -85,69 +62,6 @@ fn a_manifest_that_breaks_one_rule_is_refused() {
         (level2, "/level", json!(1)),
         (canvas(), "/ui", Value::Null),
         (canvas(), "/runtime/entry", Value::Null),
-        (bridge(), server, json!("http://bridge.example.com/mcp")),
-        (bridge(), server, json!("http://127.0.0.1:8080/mcp")),
-        (bridge(), server, json!("https://169.254.169.254/mcp")),
-        (bridge(), server, json!("https://[::1]/mcp")),
-        (
-            bridge(),
-            server,
-            json!("https://metadata.google.internal/mcp"),
-        ),
-        (bridge(), server, json!("https://localhost/mcp")),
-        (
-            bridge(),
-            server,
-            json!("https://a:b@bridge.example.com/mcp"),
-        ),
-        (
-            bridge(),
-            server,
-            json!("https:///bridge.example.com@evil.example/mcp"),
-        ),
-        (bridge(), server, json!("https:/u:pw@evil.example/x://y")),
-        (
-            bridge(),
-            server,
-            json!("https://bridge.example.com/mcp?token=x"),
-        ),
-        (bridge(), "/runtime/remoteMcp/secretSlot", json!("hook_key")),
-        (
-            bridge(),
-            "/network/allowlist/0",
-            json!("https://*.example.com"),
-        ),
-        (
-            bridge(),
-            "/network/allowlist/0",
-            json!("http://api.example.com"),
-        ),
-        (
-            bridge(),
-            "/network/allowlist/0",
-            json!("https://api.example.com/v1"),
-        ),
-        (
-            bridge(),
-            "/network/allowlist/0",
-            json!("https://api.example.com;frame-src"),
-        ),
-        (bridge(), "/secrets/1/slot", json!("token")),
-        (bridge(), "/secrets/1/target", json!("sidecar_env")),
-        (bridge(), "/webhooks/0/secretSlot", json!("token")),
-        (bridge(), "/webhooks/0/id", json!("../incoming")),
-        (bridge(), "/ui/sidebar/action/tool", json!("wipe")),
-        (bridge(), "/ui/sidebar/items/0/title", json!(" ")),
-        (
-            bridge(),
-            "/ui/sidebar/items/0/badgeCount",
-            json!(1_u64 << 53),
-        ),
-        (
-            bridge(),
-            "/ui/sidebar",
-            json!({"mode": "micro_frame", "entry": "../up.html"}),
-        ),
     ] {
         let mut manifest = base;
         *manifest.pointer_mut(pointer).unwrap() = bad;
@@ -168,47 +82,6 @@ fn a_manifest_that_breaks_one_rule_is_refused() {
     ] {
         assert_eq!(later.runs_on(version), runs, "{version}");
     }
-}
-
-/// A window reads the owner's connections out of the manifest, in the form a browser compares them.
-#[test]
-fn the_owner_decides_where_an_app_connects() {
-    let app = parse(&bridge()).unwrap();
-    let declared = app.bridge().unwrap();
-    let origins = ["https://api.example.com", "https://bridge.example.com"];
-    assert_eq!(declared.network.allowlist, origins);
-    let set = |url: &str, allowlist: &[&str]| {
-        let bridge = json!({
-            "remoteMcp": {"url": url, "auth": "oauth2"}, "network": {"allowlist": allowlist}
-        });
-        app.owner_bridge(serde_json::from_value(bridge).unwrap())
-    };
-    // A server on this machine, which no manifest may name. The pages of the app do not reach it.
-    let here = set("http://127.0.0.1:8080/mcp", &[]).unwrap();
-    assert!(here.network.allowlist.is_empty() && !here.is_empty());
-    let server = here.remote_mcp.as_ref().unwrap();
-    assert_eq!(server.origin().unwrap(), "http://127.0.0.1:8080");
-    assert_eq!(app.bearer_slot(server), Some("token"));
-    for private in ["http://192.168.0.4/mcp", "http://bridge.example.com/mcp"] {
-        assert!(set(private, &[]).is_err(), "{private}");
-    }
-    let fewer = set("https://bridge.example.com/mcp", &[]).unwrap();
-    assert!(!fewer.is_within(&declared), "another way to sign in");
-    let nowhere = GoatAppBridge::default();
-    assert!(nowhere.is_within(&fewer) && !fewer.is_within(&nowhere));
-
-    assert_eq!(server.secret_slot.as_deref(), Some("token"), "the only one");
-    let shown = json!(app.for_window(&here));
-    assert_eq!(shown["runtime"]["remoteMcp"]["auth"], "oauth2");
-    assert_eq!(shown["network"], json!({"allowlist": []}));
-    let mut plain = canvas();
-    plain.as_object_mut().unwrap().remove("mcp");
-    let shown = json!(parse(&plain).unwrap().for_window(&nowhere));
-    assert_eq!(
-        shown["mcp"],
-        json!({"namespace": "app.goat_canvas", "tools": []})
-    );
-    assert_eq!(shown.get("network"), None);
 }
 
 #[test]

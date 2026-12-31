@@ -62,6 +62,7 @@ async fn archive(
     let config = ForgeHttpConfig {
         timeout: Duration::from_secs(120),
         max_body_bytes: max_bytes,
+        read_retries: 0,
         ..ForgeHttpConfig::default()
     };
     // The client refuses an address of any other origin.

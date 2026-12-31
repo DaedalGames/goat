@@ -10,7 +10,9 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use goat2_host_ports::apps::secrets::Scrubs;
-use goat2_host_ports::apps::sidecar::{Sidecar, SidecarError, SidecarRunner, SidecarSpec, Unpack};
+use goat2_host_ports::apps::sidecar::{
+    Sidecar, SidecarError, SidecarRunner, SidecarSpec, Unpack, Which,
+};
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
@@ -213,9 +215,12 @@ impl SidecarRunner for GoatAppSidecars {
         }
     }
 
-    async fn stop_all(&self) {
-        let programs = std::mem::take(&mut *self.programs.lock().await);
-        let stopping = programs.values().map(|program| program.stop());
+    async fn stop_where(&self, ends: Which) {
+        let mut programs = self.programs.lock().await;
+        let ending = programs.extract_if(|_, program| ends(&program.spec));
+        let ending: Vec<_> = ending.collect();
+        drop(programs);
+        let stopping = ending.iter().map(|(_, program)| program.stop());
         futures_util::future::join_all(stopping).await;
     }
 }

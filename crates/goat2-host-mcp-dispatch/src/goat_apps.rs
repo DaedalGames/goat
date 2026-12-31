@@ -15,7 +15,7 @@ use goat2_host_ports::apps::webhooks::AppWaker;
 use goat2_host_ports::apps::{AppParts, AppsHub, caller_of};
 use goat2_host_ports::mcp::goat_apps::{LIST, MANAGE, ManageArgs, gate_target};
 use serde_json::Value;
-use tokio::sync::oneshot;
+use tokio::sync::{OwnedMutexGuard, oneshot};
 
 use crate::api::{Caller, ErrorCode, SurfaceError, SurfaceResult, WsHost as _};
 use crate::bot::capabilities::{authorize_local_owner, lineage_owned};
@@ -43,38 +43,51 @@ fn answer(done: Result<Value, Box<SurfaceError>>) -> SurfaceResult {
     done.map_or_else(|e| (*e).into(), SurfaceResult::ok)
 }
 
-fn hub(host: &Host) -> Result<Arc<AppsHub>, SurfaceResult> {
+fn refusal(code: ErrorCode, reason: &str, message: &str) -> Box<SurfaceError> {
+    Box::new(SurfaceError::new(code, reason, message, false))
+}
+
+fn hub(host: &Host) -> Result<Arc<AppsHub>, Box<SurfaceError>> {
     let message = "GOAT apps are not running on this host.";
-    let gone = || SurfaceResult::err(ErrorCode::Unavailable, "not_supported", message, false);
+    let gone = || refusal(ErrorCode::Unavailable, "not_supported", message);
     AppsHub::of(&host.options().data_dir).ok_or_else(gone)
 }
 
-fn owner_only(host: &Host, caller: &Caller) -> Result<(), SurfaceResult> {
-    let checked = authorize_local_owner(host, caller, "Managing GOAT apps");
-    checked.map_err(|refused| (*refused).into())
+/// Only a conversation that this machine's owner, or a bot of theirs, has here. The first check is the one of every tool
+/// that manages this machine. The second also leaves out what a client from outside started, and what another machine
+/// started, because that machine does not say whether such a client stands behind it there.
+fn owner_only(host: &Host, caller: &Caller) -> Result<(), Box<SurfaceError>> {
+    const ACTION: &str = "Managing GOAT apps";
+    authorize_local_owner(host, caller, ACTION)?;
+    if let GoatAppCaller::LocalAgent | GoatAppCaller::Bot = who(host, caller) {
+        return Ok(());
+    }
+    let why = format!("{ACTION} needs a conversation that this machine's owner started here.");
+    Err(refusal(ErrorCode::PermissionDenied, "not_allowed", &why))
 }
 
-fn decode(args: Value) -> Result<ManageArgs, SurfaceResult> {
+fn decode(args: Value) -> Result<ManageArgs, Box<SurfaceError>> {
     serde_json::from_value(args).map_err(|e| {
         let (code, why) = (ErrorCode::InvalidRequest, e.to_string());
-        SurfaceResult::err(code, "invalid_request", why, false)
+        refusal(code, "invalid_request", &why)
     })
 }
 
 /// Asks the control gate for one change. In full access it passes at once when a person stands behind the run. In every
-/// other run and mode the person is asked: a run that a webhook started carries the text of a stranger.
+/// other run and mode the person is asked: a run that a webhook started carries the text of a stranger. The run cannot end
+/// while the answer is held.
 async fn ask(
     host: &Host,
     caller: &Caller,
     call: &ManageArgs,
-    change: Option<String>,
-) -> Result<(), SurfaceResult> {
+    change: Option<&str>,
+) -> Result<Option<OwnedMutexGuard<()>>, SurfaceResult> {
     let Some(change) = change else {
-        return Ok(());
+        return Ok(None);
     };
-    let target = gate_target(call, &change);
+    let target = gate_target(call, change);
     let gate = crate::control::gate::fence_and_authorize_write;
-    gate(host, caller, MANAGE, Some(&target)).await.map(drop)
+    gate(host, caller, MANAGE, Some(&target)).await.map(Some)
 }
 
 /// The check of [MANAGE] before the key of the call is taken, so that the same call can come again once the person
@@ -85,10 +98,12 @@ pub(crate) async fn authorize(
     caller: &Caller,
     args: &Value,
 ) -> Result<(), SurfaceResult> {
-    owner_only(host, caller)?;
-    let call = decode(args.clone())?;
-    match hub(host)?.describe(&call).await {
-        Ok(change) => ask(host, caller, &call, change).await,
+    let refused = |e: Box<SurfaceError>| SurfaceResult::from(*e);
+    owner_only(host, caller).map_err(refused)?;
+    let mut call = decode(args.clone()).map_err(refused)?;
+    let apps = hub(host).map_err(refused)?;
+    match apps.describe(&mut call).await {
+        Ok(change) => ask(host, caller, &call, change.as_deref()).await.map(drop),
         Err(_) => Ok(()),
     }
 }
@@ -103,7 +118,7 @@ pub(crate) async fn dispatch(
         LIST | MANAGE => for_owner(host, caller, path, args).await,
         _ => match hub(host) {
             Ok(apps) => Ok(answer(apps.dispatch(who(host, caller), path, args).await)),
-            Err(gone) => Err(gone),
+            Err(gone) => Err((*gone).into()),
         },
     };
     done.unwrap_or_else(|refused| refused)
@@ -115,18 +130,19 @@ async fn for_owner(
     path: &str,
     args: Value,
 ) -> Result<SurfaceResult, SurfaceResult> {
-    owner_only(host, caller)?;
-    let apps = hub(host)?;
+    let refused = |e: Box<SurfaceError>| SurfaceResult::from(*e);
+    owner_only(host, caller).map_err(refused)?;
+    let apps = hub(host).map_err(refused)?;
     if path == LIST {
         return Ok(answer(apps.list(args).await));
     }
-    let call = decode(args)?;
-    let change = apps
-        .describe(&call)
-        .await
-        .map_err(|e| SurfaceResult::from(*e))?;
-    ask(host, caller, &call, change).await?;
-    Ok(answer(apps.manage(call).await))
+    let mut call = decode(args).map_err(refused)?;
+    let change = apps.describe(&mut call).await;
+    let change = change.map_err(refused)?;
+    let run = ask(host, caller, &call, change.as_deref()).await?;
+    // Everything else of the run would wait for a download.
+    let _run = run.filter(|_| !matches!(call.action.as_str(), "install_github" | "update_sha"));
+    Ok(answer(apps.manage(call, change).await))
 }
 
 /// Who a call is for. A thread that others than the owner reach counts as from outside, also when it is a bot's: a guest

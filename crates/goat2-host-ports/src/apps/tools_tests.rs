@@ -24,6 +24,8 @@ fn an_agent_counts_as_whoever_started_its_thread() {
         serde_json::from_value(card).unwrap()
     };
     let below = |parent: &str| json!({"parent": {"threadId": parent, "byItemId": "item"}});
+    let fork =
+        |of: &str| json!({"kind": "user", "forkedFrom": {"threadId": of, "seq": 1, "runId": null}});
     let client = json!({"key": "oc_1", "label": "outside", "kind": "other", "transport": "mcp"});
     let launch = |by: &str, machine: Value| {
         json!({"kind": "user", "launchedBy": {
@@ -37,10 +39,12 @@ fn an_agent_counts_as_whoever_started_its_thread() {
         card("launched", launch("child", Value::Null)),
         card("outside", json!({"kind": "user", "originClient": client})),
         card("grandchild", below("outside")),
+        card("fork", fork("outside")),
         card("orphan", below("deleted")),
         card("elsewhere", launch("person", json!("another-machine"))),
         card("bot", json!({"kind": "bot"})),
         card("work", launch("bot", Value::Null)),
+        card("own fork", fork("person")),
     ];
     let who = |id: &str| {
         let caller = Caller {
@@ -53,11 +57,21 @@ fn an_agent_counts_as_whoever_started_its_thread() {
         caller_of(&caller, find, |card| card.kind == ThreadKind::Bot)
     };
     for (expected, threads) in [
-        (LocalAgent, ["person", "child", "launched"].as_slice()),
+        (
+            LocalAgent,
+            ["person", "child", "launched", "own fork"].as_slice(),
+        ),
         (Bot, &["bot", "work"]),
         (
             ExternalAcp,
-            &["outside", "grandchild", "orphan", "elsewhere", "unknown"],
+            &[
+                "outside",
+                "grandchild",
+                "fork",
+                "orphan",
+                "elsewhere",
+                "unknown",
+            ],
         ),
     ] {
         for thread in threads {
@@ -118,6 +132,29 @@ async fn an_app_is_there_only_for_the_callers_a_person_let_in() {
     let named = r.seen(LocalAgent, TOOL).await;
     assert!(named[0]["tools"][0]["inputSchema"]["properties"]["frame"].is_object());
     assert_eq!(r.seen(LocalAgent, "spreadsheet").await, json!([]));
+}
+
+/// The last answer decides which rows show, whatever showed when its call began. An answer of a version that is gone
+/// decides nothing.
+#[tokio::test]
+async fn the_last_answer_decides_the_rows_of_an_app() {
+    let r = rig(&[]);
+    r.bridge().await;
+    let app = || r.hub.store.get("bridge").unwrap();
+    let answer = |id: &str| json!({"_meta": {ROWS: [{"id": id, "title": id}]}});
+    r.hub.keep_rows(&app(), answer("first")).await;
+    let began = app();
+    for id in ["second", "first"] {
+        r.hub.keep_rows(&began, answer(id)).await;
+        assert_eq!(app().sidebar_items().unwrap()[0].id, id);
+    }
+    let mut newer = bridge_app();
+    newer["version"] = json!("2");
+    let path = folder(&r.dir.path().join("app"), &newer, "");
+    let update = r.rpc("install_local", json!({"path": path}));
+    update.await.unwrap();
+    r.hub.keep_rows(&began, answer("late")).await;
+    assert_eq!(app().sidebar_items(), None);
 }
 
 #[tokio::test(start_paused = true)]
