@@ -5,35 +5,86 @@ use super::skills_secrets::{check_vault_use, may_ask_for_vault_use, run_ended};
 use super::*;
 use crate::control::gate::{check_live_write, fence_and_authorize_write};
 use crate::secrets::{CreateManagedSecretInput, ManagedSecretsVault, VaultError, system_clock};
-use goat2_contracts::{ManagedSecretEntry, SecretScope};
+use goat2_contracts::{ManagedSecretEntry, SecretScope, VaultAgentAccessPolicy, VaultItemKind};
 
-fn vault_refusal(error: VaultError) -> SurfaceResult {
-    use VaultError as E;
-    let (code, reason) = match error {
-        E::InvalidName
-        | E::InvalidDomain
-        | E::InvalidDescription
-        | E::EmptyValue
-        | E::ValueTooLarge
-        | E::InvalidId => (ErrorCode::InvalidRequest, error.kind()),
-        E::AlreadyExists => (ErrorCode::Conflict, error.kind()),
-        E::NotFound => (ErrorCode::NotFound, "secret_not_found"),
-        E::CapacityReached => (ErrorCode::ResourceExhausted, "capacity_exceeded"),
-        E::Refused => (ErrorCode::PermissionDenied, "vault_item_refused"),
-        E::Unavailable => (ErrorCode::Unavailable, "vault_unavailable"),
-        E::Storage | E::UnlistedValues => (ErrorCode::Internal, "vault_storage_failed"),
-    };
-    SurfaceResult::err(code, reason, error.to_string(), error == E::Unavailable)
+enum Refusal {
+    Vault(VaultError),
+    NeverShared,
+    OtherSite,
+}
+
+impl From<VaultError> for Refusal {
+    fn from(error: VaultError) -> Self {
+        Self::Vault(error)
+    }
+}
+
+impl From<Refusal> for SurfaceResult {
+    fn from(refusal: Refusal) -> Self {
+        use VaultError as E;
+        let error = match refusal {
+            Refusal::Vault(error) => error,
+            Refusal::NeverShared => {
+                return refusal::denied(
+                    "secret_never_shared",
+                    "The person never shares this secret with agents, so only they can change or delete it.",
+                );
+            }
+            Refusal::OtherSite => {
+                return Self::err(
+                    ErrorCode::FailedPrecondition,
+                    "site_mismatch",
+                    "This name is saved without that site, and a saved site never changes. Leave site out or use another name.",
+                    false,
+                );
+            }
+        };
+        let (code, reason) = match error {
+            E::InvalidName
+            | E::InvalidDomain
+            | E::InvalidDescription
+            | E::EmptyValue
+            | E::ValueTooLarge
+            | E::InvalidId => (ErrorCode::InvalidRequest, error.kind()),
+            E::AlreadyExists => (ErrorCode::Conflict, error.kind()),
+            E::NotFound => (ErrorCode::NotFound, "secret_not_found"),
+            E::CapacityReached => (ErrorCode::ResourceExhausted, "capacity_exceeded"),
+            E::Refused => (ErrorCode::PermissionDenied, "vault_item_refused"),
+            E::Unavailable => (ErrorCode::Unavailable, "vault_unavailable"),
+            E::Storage | E::UnlistedValues => (ErrorCode::Internal, "vault_storage_failed"),
+        };
+        Self::err(code, reason, error.to_string(), error == E::Unavailable)
+    }
 }
 
 async fn in_vault<T: Send + 'static>(
     host: &Host,
-    change: impl FnOnce(&ManagedSecretsVault) -> Result<T, VaultError> + Send + 'static,
-) -> Result<T, VaultError> {
+    change: impl FnOnce(&ManagedSecretsVault) -> Result<T, Refusal> + Send + 'static,
+) -> Result<T, Refusal> {
     let dir = host.options().data_dir.join("secrets");
     let work = move || change(&ManagedSecretsVault::open(dir, system_clock())?);
     let done = tokio::task::spawn_blocking(work).await;
-    done.unwrap_or(Err(VaultError::Storage))
+    done.unwrap_or(Err(VaultError::Storage.into()))
+}
+
+/// The entry an agent may change under this name. A login, card or code generator is not found.
+fn find_for_agent(
+    vault: &ManagedSecretsVault,
+    name: &str,
+) -> Result<Option<ManagedSecretEntry>, Refusal> {
+    use VaultItemKind::{Login, PaymentCard, TotpOnly};
+    let found = vault.list()?.into_iter().find(|entry| {
+        let kind = entry.vault.as_ref().and_then(|v| v.item_kind.as_ref());
+        entry.name.eq_ignore_ascii_case(name.trim())
+            && !matches!(kind, Some(Login | PaymentCard | TotpOnly))
+    });
+    let access = (found.as_ref())
+        .and_then(|entry| entry.vault.as_ref())
+        .and_then(|v| v.agent_access.as_ref());
+    if access == Some(&VaultAgentAccessPolicy::NeverShare) {
+        return Err(Refusal::NeverShared);
+    }
+    Ok(found)
 }
 
 /// Keeps a value an agent sent out of the text this host stores until the agent's run ends.
@@ -74,23 +125,25 @@ pub(super) async fn handle_save(
     hide_until_run_ends(host, caller, args.value.as_str().trim());
     // Released before the Vault works: a system key prompt can take a while, and Stop waits for this fence.
     let live = check_live_write(host, caller, path).await.map(drop);
-    if let Err(refused) = live.and_then(|()| check_vault_use(host, caller, may_ask_for_vault_use)) {
+    if let Err(refused) = live {
+        return refused;
+    }
+    if let Err(refused) = check_vault_use(host, caller, may_ask_for_vault_use) {
         return refused;
     }
     let (may_create, may_rotate) = (path != "secret.rotate", path != "secret.create");
     let saved = in_vault(host, move |vault| {
         let site = args.site.as_deref().and_then(canonical_site);
-        match vault.find_by_name(&args.name)? {
-            Some(_) if !may_rotate => Err(VaultError::AlreadyExists),
+        match find_for_agent(vault, &args.name)? {
+            Some(_) if !may_rotate => Err(VaultError::AlreadyExists.into()),
             Some(entry) => {
                 let saved_for = entry.domain.as_deref().and_then(canonical_site);
                 if site.is_some() && site != saved_for {
-                    return Ok(None);
+                    return Err(Refusal::OtherSite);
                 }
-                let rotated = vault.rotate(&entry.id, args.value)?;
-                Ok(Some(("rotated", rotated)))
+                Ok(("rotated", vault.rotate(&entry.id, args.value)?))
             }
-            None if !may_create => Err(VaultError::NotFound),
+            None if !may_create => Err(VaultError::NotFound.into()),
             None => {
                 let created = vault.create(CreateManagedSecretInput {
                     name: args.name,
@@ -99,19 +152,13 @@ pub(super) async fn handle_save(
                     description: None,
                     value: args.value,
                 })?;
-                Ok(Some(("created", created)))
+                Ok(("created", created))
             }
         }
     });
     match saved.await {
-        Ok(Some((status, entry))) => reply(host, status, &entry),
-        Ok(None) => SurfaceResult::err(
-            ErrorCode::FailedPrecondition,
-            "site_mismatch",
-            "This name is saved without that site, and a saved site never changes. Leave site out or use another name.",
-            false,
-        ),
-        Err(error) => vault_refusal(error),
+        Ok((status, entry)) => reply(host, status, &entry),
+        Err(refusal) => refusal.into(),
     }
 }
 
@@ -135,20 +182,21 @@ pub(super) async fn handle_delete(host: &Host, caller: &Caller, args: Value) -> 
         Err(message) => return invalid_params(message),
     };
     let gate = fence_and_authorize_write(host, caller, "secret.delete", None).await;
-    if let Err(refused) = gate
-        .map(drop)
-        .and_then(|()| check_vault_use(host, caller, may_ask_for_vault_use))
-    {
+    if let Err(refused) = gate.map(drop) {
+        return refused;
+    }
+    if let Err(refused) = check_vault_use(host, caller, may_ask_for_vault_use) {
         return refused;
     }
     let deleted = in_vault(host, move |vault| {
-        let entry = vault
-            .find_by_name(&args.name)?
-            .ok_or(VaultError::NotFound)?;
-        vault.revoke(&entry.id).map(|_| entry)
+        let entry = find_for_agent(vault, &args.name)?.ok_or(VaultError::NotFound)?;
+        // revoke checks no kind. rotate refuses a login, a card and a code generator by the sealed record.
+        vault.rotate(&entry.id, "deleted".into())?;
+        vault.revoke(&entry.id)?;
+        Ok(entry)
     });
     match deleted.await {
         Ok(entry) => reply(host, "deleted", &entry),
-        Err(error) => vault_refusal(error),
+        Err(refusal) => refusal.into(),
     }
 }

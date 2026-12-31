@@ -1,8 +1,4 @@
-//! Router half of the extended control-plane MCP paths (`environment.settings_schema`, `bot.*`,
-//! `mcp_server.*`, `skill.*`, `secret.*`, `channel.*`): argument decoding, semantic
-//! pre-validation, the write-path list and gate targets, and dispatch into `McpHost::dispatch_extra`.
-//! The host-backed handlers and `precheck_write` stay in goat2-host `mcp/control_extended.rs` (PART_HOT
-//! Wave 2 W2-mcp), which re-exports this module.
+//! Router half of the extended control-plane MCP paths: decoding, validation before any effect, and dispatch.
 
 use serde::de::{DeserializeOwned, Error};
 use serde_json::Value;

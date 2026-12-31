@@ -1,13 +1,4 @@
-//! Extended host control-plane MCP handlers and validation/dispatch routing:
-//! - `environment.settings_schema`
-//! - `bot.list`, `bot.read`, `bot.create`, `bot.update`
-//! - `mcp_server.list`, `mcp_server.status`
-//! - `skill.list`, `skill.set_enabled`
-//! - `secret.list`
-//! - `secret.fetch`, `secret.set`, `secret.create`, `secret.rotate`, `secret.delete`
-//! - `secret.locate_peer_vault`
-//! - `channel.list`, `channel.status`
-//! - `control.*` (routed to control_plane.rs)
+//! Host handlers of the extended control-plane MCP paths and the checks before an approval card opens.
 
 use crate::mcp::refusal;
 use std::collections::HashSet;
@@ -47,17 +38,12 @@ use skills_secrets::*;
 pub(crate) use skills_secrets::{fit_secret_fetch_reply, handle_secret_fetch_when, run_ended};
 use workflow::*;
 
-// ------------------------------------------------------------------ Public Router Entrypoints
-
 // `handles` lives in goat2-host-ports (the router and core both route by it).
 pub use goat2_host_ports::mcp::control_extended::*;
 pub use mcp_servers::{
     ExternalMcpApprovalContext, ExternalMcpDispatchVerdict, evaluate_external_mcp_tool_approval,
     overlay_supervisor_status,
 };
-// The router half (`validate`, `prevalidate`, `dispatch`, `is_write_path`, `write_gate_target`) lives in
-// goat2-host-mcp (PART_HOT Wave 2 W2-mcp).
-// goat2-host re-exports it beside this half at `goat2_host::mcp::control_extended` (PART_HOT Wave 2 W2-core).
 
 /// Host-dependent pre-authorization validation for extended control-plane write paths.
 /// Rejects invalid host state (missing bot, Main Bot face mutation, unknown/disabled provider,
@@ -173,7 +159,6 @@ pub(crate) fn precheck_write(
     }
 }
 
-/// Real host-backed handlers for the extended control-plane MCP paths.
 pub(crate) async fn handle_host(
     host: &Host,
     caller: &Caller,
@@ -214,8 +199,6 @@ pub(crate) async fn handle_host(
         _ => super::control_plane::handle_host(host, caller, path, args).await,
     }
 }
-
-// ------------------------------------------------------------------ 1. environment.settings_schema
 
 fn schema_spec_to_json(spec: &SettingSchemaSpec) -> Value {
     let mut map = Map::new();

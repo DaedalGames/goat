@@ -430,6 +430,16 @@ async fn deleting_asks_outside_full_access_and_never_reaches_other_kinds() {
         let made = vault.create_item(SecretScope::Global, None, item(name, access, payload));
         made.unwrap();
     }
+    for (path, args) in [
+        ("secret.delete", delete("PRIVATE")),
+        ("secret.rotate", save_args("PRIVATE", SAVED, "r")),
+        ("secret.set", save_args("PRIVATE", SAVED, "s")),
+    ] {
+        let refused = vault_call(&host, &caller, path, args).await;
+        assert_eq!(err_parts(refused).1, "secret_never_shared", "{path}");
+    }
+    let missed = vault_call(&host, &caller, "secret.delete", delete("LOGIN")).await;
+    assert_eq!(err_parts(missed).1, "secret_not_found");
     // An older build that rewrites the list drops the kind.
     let list = host.options().data_dir.join("secrets/managed-secrets.json");
     let mut index: Value = serde_json::from_slice(&std::fs::read(&list).unwrap()).unwrap();
@@ -440,19 +450,29 @@ async fn deleting_asks_outside_full_access_and_never_reaches_other_kinds() {
     for (path, args) in [
         ("secret.delete", delete("LOGIN")),
         ("secret.rotate", save_args("LOGIN", SAVED, "r")),
-    ] {
-        let missed = vault_call(&host, &caller, path, args).await;
-        assert_eq!(err_parts(missed).1, "secret_not_found", "{path}");
-    }
-    for (path, args) in [
-        ("secret.delete", delete("PRIVATE")),
-        ("secret.set", save_args("PRIVATE", SAVED, "s")),
+        ("secret.set", save_args("LOGIN", SAVED, "s")),
     ] {
         let refused = vault_call(&host, &caller, path, args).await;
         assert_eq!(err_parts(refused).1, "vault_item_refused", "{path}");
     }
+    let mut kept = vault.list().unwrap().into_iter();
+    let login = kept.find(|entry| entry.name == "LOGIN").unwrap();
+    let same = vault
+        .change_password(&login.id, "login-canary-value".into())
+        .unwrap();
+    assert!(
+        !same.vault.unwrap().has_previous_password,
+        "the password is unchanged"
+    );
     assert_eq!(vault.list().unwrap().len(), 3);
 
+    for provider_key in ["OPENAI_API_KEY", "ELEVENLABS_API_KEY"] {
+        for path in ["secret.create", "secret.rotate"] {
+            ok_val(vault_call(&host, &caller, path, save_args(provider_key, SAVED, path)).await);
+        }
+        ok_val(vault_call(&host, &caller, "secret.delete", delete(provider_key)).await);
+        assert_eq!(saved_value(&host, provider_key), None);
+    }
     let gone = ok_val(vault_call(&host, &caller, "secret.delete", delete("shop_key")).await);
     assert_eq!(gone["status"], "deleted", "{gone}");
     assert_eq!(saved_value(&host, "SHOP_KEY"), None);

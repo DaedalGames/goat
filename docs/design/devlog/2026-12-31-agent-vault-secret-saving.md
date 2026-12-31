@@ -23,8 +23,11 @@ Base `c848569e7c`, read on 2026-12-31.
   run is live, the thread is not archived or in Plan mode, and the thread has personal vaults access.
 - `secret.delete` uses the `settings.write` gate: direct in full access, one approval card elsewhere.
 - A site is taken only for a new secret, and the site of a saved one never changes. `agentAccess` and `allowedHosts` are not accepted.
-- `ManagedSecretsVault::find_by_name` decides by the sealed kind and name, so a login, card or code generator is never found. It refuses
-  an item that is never shared.
+- The lookup by name stays private to the handler until W1-E PR 2a brings `ManagedSecretsVault::find_by_name`. It leaves out logins, cards
+  and code generators. `rotate` refuses them again by the sealed record, and a deletion passes through `rotate` first, because `revoke`
+  checks no kind.
+- JUN, 2026-12-31: agents may not rotate or delete an item that is never shared (`secret_never_shared`). They may do it with the keys of
+  media and speech providers, as with any other key.
 - Decode errors are fixed text. The key store and the reservation map get a digest of the value. The value is also a live redaction
   value until the run ends.
 - The three saving tools are refused inside `goat_run`, and their arguments leave no summary.
@@ -39,4 +42,5 @@ Commands and results are in the pull request.
 - Values under 8 bytes are not registered for live redaction, because they would be cut out of unrelated text.
 - The approval card of `secret.delete` has the general settings text and does not name the secret.
 - Copies of the arguments in the router's JSON are not wiped from memory. The engine's own transcript keeps what the model wrote.
-- Whether agents may rotate or delete the keys of media and speech providers waits for a ruling. Today they may.
+- The check for a never-shared item reads the list. Where an older build removed that setting from the list, the handler cannot see it.
+  W1-E PR 2a can decide it from the sealed record.
