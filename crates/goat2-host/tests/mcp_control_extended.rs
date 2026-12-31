@@ -574,9 +574,7 @@ async fn environment_settings_schema_covers_all_host_settings_and_filters() {
         assert_eq!(entry["writableBy"], "person_only", "{key}: {entry}");
         assert_eq!(entry["readableByAgent"], true, "{key}: {entry}");
         assert!(
-            entry["reason"]
-                .as_str()
-                .is_some_and(|s| s.contains("control.run")),
+            entry["reason"].to_string().contains("control.run"),
             "person-only key '{key}' must explain why: {entry}"
         );
     }

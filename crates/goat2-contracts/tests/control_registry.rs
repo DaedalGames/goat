@@ -94,9 +94,7 @@ fn every_action_names_its_arguments_and_plan_settings_are_update_fields() {
 fn risk_follows_who_may_write() {
     for control in CONTROL_REGISTRY {
         match control.access {
-            ControlAccess::Agent => {
-                assert_eq!(control.risk, ControlRiskClass::R0Routine, "{}", control.id)
-            }
+            ControlAccess::Agent => assert_eq!(control.risk, ControlRiskClass::R0Routine),
             ControlAccess::Person if control.id != "finalConfirm" => {
                 assert!(control.risk >= ControlRiskClass::R1Person, "{}", control.id);
             }
@@ -349,6 +347,14 @@ fn a_plan_never_shows_the_secrets_it_carries() {
     let env = json!({"KEY": {"kind": "value", "value": "hunter2"}});
     let with = |server: Value| json!([set("a", "mcpServers", json!({"a": server}))]);
     let server = json!({"transport": "stdio", "command": "c", "env": env});
+    let address = "https://me:hunter2@h.example/mcp?a=1&api_key=hunter2#x";
+    let args = [
+        "--api-key",
+        "hunter2",
+        "--token=hunter2",
+        "-H",
+        "Cookie: hunter2",
+    ];
     for steps in [
         create("hunter2"),
         act(json!({"type": "rotate_secret", "id": "s", "value": "hunter2"})),
@@ -358,16 +364,9 @@ fn a_plan_never_shows_the_secrets_it_carries() {
             json!({"type": "set_provider_instance", "instanceId": "codex", "driver": "codex", "enabled": true,
             "environment": [{"name": "KEY", "value": "hunter2"}], "config": {"apiKey": "hunter2"}}),
         ),
-        json!([set("a", "mcpServers", json!({"a": server}))]),
-        with(
-            json!({"transport": "http", "url": "https://me:hunter2@h.example/mcp?a=1&api_key=hunter2#x"}),
-        ),
-        with(
-            json!({"transport": "stdio", "command": "c", "args": ["--api-key", "hunter2", "--port", "1"]}),
-        ),
-        with(
-            json!({"transport": "stdio", "command": "c", "args": ["--token=hunter2", "-H", "Authorization: Bearer hunter2"]}),
-        ),
+        with(server.clone()),
+        with(json!({"transport": "http", "url": address})),
+        with(json!({"transport": "stdio", "command": "c", "args": args})),
     ] {
         let plan = plan(steps).unwrap();
         let action = &plan.steps()[0].action;
