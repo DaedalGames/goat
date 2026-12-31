@@ -248,14 +248,18 @@ export function captureRedactionPage(
       if (block) eachText(block, (sibling) => { maskSingleText(sibling); });
     }
   };
-  const eachText = (root: Node, visit: (text: Text) => boolean | void) => {
+  function* textNodes(root: Node, step?: () => void) {
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      step?.();
       const parent = node.parentNode;
       if (parent instanceof Element && isSkippedElement(parent)) continue;
       if ((node.nodeValue ?? "").trim().length === 0) continue;
-      if (visit(node as Text) === false) return;
+      yield node as Text;
     }
+  }
+  const eachText = (root: Node, visit: (text: Text) => boolean | void) => {
+    for (const text of textNodes(root)) if (visit(text) === false) return;
   };
   /** The element's text and that of its shadow root. */
   const eachTextOf = (element: Element, visit: (text: Text) => void) => {
@@ -645,7 +649,7 @@ export function captureRedactionPage(
     all, allFields, isField, isContentEditableEl, isSkippedElement, isNodeInsideSkipped, hasTextSecurityMask, blockContainerOf, eachTextWithSep, watchRoot: (root) => { addRoot(root, true); }, valueOf,
     describeField: (element, index) => describeField(element, index, valueOf(element), hiddenEmptyShown.has(element)),
   });
-  const hover = live ? live.hover?.({ roots, blockContainerOf, isSkippedElement, maskText }) : undefined;
+  const hover = live ? live.hover?.({ roots, textNodes, blockContainerOf, isSkippedElement, maskText }) : undefined;
   const generated = readGenerated?.({
     track: hover?.track, visit: hover?.visit,
     roots, inlineDisplays: INLINE_DISPLAYS, isSkippedElement, blockContainerOf, judges: () => !isLive && notes !== undefined && !notes.hides(),

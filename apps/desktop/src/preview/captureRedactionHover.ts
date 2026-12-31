@@ -2,6 +2,7 @@ import type { GeneratedText } from "./captureRedactionGenerated.ts";
 
 interface RecordingPage {
   readonly roots: ReadonlySet<Document | ShadowRoot>;
+  readonly textNodes: (root: Node, step: () => void) => Iterable<Text>;
   readonly blockContainerOf: (node: Node) => Node | null;
   readonly isSkippedElement: (element: Element) => boolean;
   readonly maskText: (node: Node) => void;
@@ -48,11 +49,7 @@ export function captureRedactionHover(page: RecordingPage) {
   }
 
   function* textBlocks(root: Node) {
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      visit();
-      const text = node as Text;
-      if (!text.data.trim() || (text.parentElement && page.isSkippedElement(text.parentElement))) continue;
+    for (const text of page.textNodes(root, visit)) {
       const block = page.blockContainerOf(text);
       yield { text, block, moved: blocks.has(text) && blocks.get(text) !== block };
     }
@@ -76,7 +73,7 @@ export function captureRedactionHover(page: RecordingPage) {
     const regrouped = new Set<Node>();
     for (const el of elements) {
       const root = el.getRootNode();
-      if (!el.isConnected || regrouped.has(root)) continue;
+      if (regrouped.has(root)) continue;
       for (const { moved } of textBlocks(el)) if (moved) { regrouped.add(root); break; }
     }
     for (const root of regrouped) inspectText(root);
@@ -119,9 +116,9 @@ export function captureRedactionHover(page: RecordingPage) {
       if (!el.isConnected) generatedHosts.delete(el);
       else targets.add(el);
     }
-    const moving = new Set([...prior, ...animating]);
+    const moving = new Set([...prior, ...animating].filter(el => el.isConnected));
     inspectRegrouped(moving);
-    for (const el of moving) if (el.isConnected) targets.add(el);
+    for (const el of moving) targets.add(el);
     if (targets.size) reader.look(targets);
   }
   return { look, mutations, visit, track: (host: Element) => generatedHosts.add(host) };
