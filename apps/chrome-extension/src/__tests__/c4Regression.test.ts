@@ -260,6 +260,8 @@ describe("A person who takes over where the page does not show it", () => {
         if (method === "Target.setAutoAttach" && !target.sessionId) h.dbg.handleDebuggerEvent({ tabId: 10 }, "Target.attachedToTarget", { sessionId: "other", targetInfo: { targetId: "other", type: "iframe", url: "https://b.test/" } });
         if (method !== "Runtime.evaluate") return {};
         const [world, script] = [Number(params?.["contextId"]), String(params?.["expression"])];
+        // A watcher that starts clears the mark, as in the page.
+        if (params?.["awaitPromise"]) acted.delete(world);
         if (params?.["awaitPromise"]) return new Promise((resolve) => waiting.set(world, { script, answer: (type) => resolve({ result: { value: world === 1 ? { reason: type } : type } }) }));
         return { result: { value: script.includes("PersonActed === true") ? acted.has(world) : { pageKind: null, targetKind: null, hasSecretInputs: false } } };
       },
