@@ -856,8 +856,7 @@ class Beta11RealPoolBotsP0FixesTest {
         val peer = JSONObject().put("nodeId", "hub-remote").put("name", "Mac Studio Hub").put("state", "online").put("path", "relay")
         val fleet = JSONObject().put("type", "fleet_summary").put("machines", JSONArray().put(peer))
         bridge.emitInboundFrame("env-sec", "pen-env-sec-1", fleet.toString())
-        val status = hubStatus.toString()
-        bridge.emitInboundFrame("env-sec", "pen-env-sec-1", status)
+        bridge.emitInboundFrame("env-sec", "pen-env-sec-1", hubStatus.toString())
         runCurrent()
 
         // P0-1 C-Gate: Opening LiveGoatBotFullService("goat", "hub-remote") MUST route via attached env-sec!
@@ -888,7 +887,7 @@ class Beta11RealPoolBotsP0FixesTest {
         assertEquals(CoreActionResult.Accepted, client.reconnectActiveHost())
         val sock2 = bridge.openedManagedSockets.last().second.socketId
         connectHost(bridge, "env-sec", sock2, epoch = 2L, helloNodeId = "node-sec", label = "MacBook Air")
-        bridge.emitInboundFrame("env-sec", sock2, status)
+        bridge.emitInboundFrame("env-sec", sock2, hubStatus.toString())
         runCurrent()
         assertTrue("Fast reconnect within 15s cooldown MUST re-fetch list_bots", listBotsCalls.get() > callsBeforeDisconnect)
         assertEquals(BotRosterPhase.READY, client.botRoster.value.phase)
@@ -903,12 +902,13 @@ class Beta11RealPoolBotsP0FixesTest {
         val bridge = FakeNativeClientBridge()
         val store = InMemorySecretStore()
         seedHosts(store, Triple("env-sec", "MacBook Air", emptyList()), Triple("hub-remote", "Mac Studio Hub", emptyList()))
-        bridge.rpcResponder = { rpc ->
-            val bot = JSONObject(botFrame("goat", "Studio", sessionThreadId = "thr-hub-pool")).getJSONObject("bot")
-            true to if (rpc.method == "list_bots") JSONObject().put("bots", JSONArray().put(bot)).toString() else "{}"
-        }
+        val bot = JSONObject(botFrame("goat", "Studio", sessionThreadId = "thr-hub-pool")).getJSONObject("bot")
+        val roster = JSONObject().put("bots", JSONArray().put(bot)).toString()
+        bridge.rpcResponder = { rpc -> true to if (rpc.method == "list_bots") roster else "{}" }
         val app = si.goat.mobile.testsupport.foregroundApplication()
-        val client = LiveGoatCoreClient(PenChannel.DEV, bridge, store, UnconfinedTestDispatcher(testScheduler), applicationContext = app)
+        val client = LiveGoatCoreClient(
+            PenChannel.DEV, bridge, store, UnconfinedTestDispatcher(testScheduler), openAttachmentStream = app.contentResolver::openInputStream,
+        )
         runCurrent()
         connectHost(bridge, "env-sec", "pen-env-sec-1")
         bridge.emitInboundFrame("env-sec", "pen-env-sec-1", hubStatus.toString())
