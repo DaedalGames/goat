@@ -227,10 +227,10 @@ export function projectAgents({ state, parentThreadId, recoveredNative, snapshot
   const members = workflowAgentsOf(parentThreadId, state.cards[parentThreadId]?.engine.providerInstanceId ?? null, candidates.values())
   for (const record of candidates.values()) {
     if (record.childThreadId && cards.has(record.childThreadId)) continue
+    matchRequest(record)
     if (members.represented.has(record)) continue
     const workflow = record.workflow
     const itemAliases = aliases.of(record)
-    matchRequest(record)
     const needsYou = attention.has(nativeRecordKey(record.driver, record.subagentId))
     const registryDriver = typeof record.live?.driver === 'object' ? record.live.driver : record.registryDriver ??
       snapshotNative?.entries.get(record.nativeKey)?.registryDriver
@@ -245,7 +245,10 @@ export function projectAgents({ state, parentThreadId, recoveredNative, snapshot
       task: workflow ? null : record.task, providerInstanceId: record.provider, model: record.model, effort: null, lifecycle: lifecycle(record.status), needsYou,
       createdAt: record.firstAt > 0 && (lifecycle(record.status) === 'running' || record.firstAt < record.lastAt) ? record.firstAt : null, updatedAt: record.lastAt, summary: record.summary ?? null, canOpen: false, canStop: !!record.runId && !record.ending && ['pending', 'running', 'waiting'].includes(record.status), canOpenDetail: true })
   }
-  entries.push(...members.entries)
+  for (const member of members.entries) {
+    if (member.driver && member.subagentId) member.needsYou = attention.has(nativeRecordKey(member.driver, member.subagentId))
+    entries.push(member)
+  }
   const nativeAgentsDropped = valid && recoveredNative.epoch === epoch ? recoveredNative.truncatedCount : 0
   const nativeEntries = entries.slice(appEntryCount)
   const counts = { total: appCounts.total + nativeEntries.length, running: appCounts.running + nativeEntries.filter(e => e.lifecycle === 'running').length,

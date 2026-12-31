@@ -84,6 +84,11 @@ describe('live work in the agents list', () => {
     const projected = project({ lines, liveWork: { revision: 1, total: 2, items } })
     expect(projected.counts.total).toBe(5)
     expect(projected.entries.find(e => e.subagentId === 'a-0')?.itemId).toBe('c')
+    const asked = [...lines, line(3, at(3), { type: 'request.opened', requestId: 'q', runId: 'r1', itemId: 'c', kind: 'approval', summary: 'Review' })]
+    const pending = project({ lines: asked, liveWork })
+    expect(pending.counts.needsYou).toBe(1)
+    expect(pending.entries.find(e => e.subagentId === 'a-0')).toMatchObject({ needsYou: true, itemId: 'c' })
+    expect(project({ lines: [...asked, line(4, at(4), { type: 'request.resolved', requestId: 'q', outcome: 'accept' })], liveWork }).counts.needsYou).toBe(0)
     expect(projected.entries.find(e => e.title === 'b')).toMatchObject({ tokens: 54, subagentId: 'wf:agent:1:2' })
     expect(project({ liveWork: { ...liveWork, total: 65 } })).toMatchObject({ complete: false, nativeHistoryPending: false })
   })

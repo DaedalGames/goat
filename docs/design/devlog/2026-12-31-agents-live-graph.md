@@ -18,6 +18,8 @@ The approved panel opens with the current thread and active workers. A searchabl
 
 ### Independent review of the data changes
 
+- Review of `2b4b18a79d34a411d7d4151188b3901d83fc9a8f` verified the previous corrections and identified a pending approval lost when consolidating a member with its workflow. The member now shares the same scoped request match. The count was zero for one open request before the fix. The updated test checks both the open request and its resolution, and both owning suites passed 56 tests.
+
 - On `96e72796410b5b3080ac9f20d6ef0c17086f4748` the second review identified an ACP call appearing twice during shutdown, lost item ids for stored members, and missing replay coverage after an already truncated snapshot. Three new assertions failed before the corrections and all 31 projection and workflow tests passed after. A one-page subagent read also failed its new check before implementation. All 21 focused client tests passed after. The host's existing full read uses the same page operation.
 
 - Review of `04d29ed4ad4878b31538bbbd041b50cfaa10867d` and `18a0ea6861c8fb2dcf227a82ba2c709b6946511c` found that a delayed fleet identity could hide remote tasks and that trimming a transcript could lose a workflow beyond its replay cursor. The projection now observes the shared fleet feed and invalidates incomplete ranges as the retained window advances. Host caps and pending recovery have separate meanings.
