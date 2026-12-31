@@ -865,9 +865,14 @@ async fn a_locked_vault_gives_nothing_until_the_right_passphrase() {
     let open = || opener().unwrap();
     let got = open().lock();
     assert_eq!(got, Err(VaultError::Unavailable), "no passphrase yet");
+    let status = || open().core.lock_status().map(|status| status.locked);
+    assert_eq!(status(), None);
     let raw = open().create(secret("KEY", Some("api.example"))).unwrap();
+    assert_eq!(status(), Some(false));
     let early = open();
     early.lock().unwrap();
+    assert_eq!(status(), Some(true));
+    assert!(Place::new().vault.core.lock_status().is_none());
     for vault in [early, open()] {
         assert!(vault.is_locked());
         assert_eq!(vault.list().unwrap().len(), 1);

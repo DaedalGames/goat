@@ -627,7 +627,7 @@ async fn only_a_person_uses_the_vault_commands() {
         (window.clone(), "unlock_vault", confirm),
         // Nothing could unlock a Vault without a passphrase again.
         (window.clone(), "lock_vault", "not_available"),
-        (window.clone(), "hold_composer_secret", "not_available"),
+        (window.clone(), "scrub_thread_secret", "not_available"),
     ] {
         let refused = ask(sender, kind).await.unwrap_err();
         assert_eq!(refused.reason, reason, "{kind}");
@@ -655,7 +655,14 @@ async fn only_a_person_uses_the_vault_commands() {
         let reply = ask(window.clone(), kind).await.unwrap();
         assert_eq!(json!(reply.vault.unwrap()), answer);
     }
+    // Every window hears of a change that can lock the Vault or make it lockable.
+    let mut status = asked.mesh.b.host.watch_admission();
+    status.borrow_and_update();
     let created = ask(phone(OWN_PHONE, 3), "create_vault_item").await.unwrap();
+    assert!(status.has_changed().unwrap());
+    let held = ask(window, "hold_composer_secret").await.unwrap();
+    let held = json!(held.vault.unwrap());
+    assert!(held["heldId"].as_str().unwrap().starts_with("secret-ref:"));
     let created = json!(created.secret.unwrap());
     assert_eq!(created["vault"]["itemKind"], "api_key");
     assert!(!created.to_string().contains(SECRET_CANARY), "{created}");

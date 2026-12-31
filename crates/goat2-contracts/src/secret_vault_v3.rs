@@ -303,6 +303,12 @@ pub enum VaultLoginState {
     Locked,
 }
 
+/// Whether a Vault that can be locked is locked now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+pub struct VaultLockStatus {
+    pub locked: bool,
+}
+
 /// Result of a Vault command. Only revealed and totp_code carry a value, and Debug never prints it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(

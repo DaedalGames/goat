@@ -232,10 +232,14 @@ impl SecretRequests {
         thread_id: &ThreadId,
     ) -> Result<String, SecretRequestError> {
         let stored = name.and_then(|name| self.stored(name).ok().flatten());
-        let scope = if stored.is_some_and(|s| s.scope == other_vault_scope(thread_id)) {
-            self.ledger.other_vault_scope(thread_id).await
-        } else {
-            self.ledger.scope(thread_id).await
+        let own = message::message_scope(thread_id);
+        let scope = match stored.map(|mut stored| std::mem::take(&mut stored.scope)) {
+            Some(scope) if scope == other_vault_scope(thread_id) => {
+                self.ledger.other_vault_scope(thread_id).await
+            }
+            // The thread must still be here.
+            Some(scope) if scope == own => self.ledger.scope(thread_id).await.map(|_| own),
+            _ => self.ledger.scope(thread_id).await,
         };
         scope.map_err(|_| Reason::LoadFailed.into())
     }

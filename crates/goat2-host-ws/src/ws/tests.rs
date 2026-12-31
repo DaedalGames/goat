@@ -465,6 +465,7 @@ fn host_status_fixture() -> crate::api::HostStatusValue {
         pool_main: None,
         pool_brain: None,
         vault_fence: None,
+        vault_lock: None,
     }
 }
 
