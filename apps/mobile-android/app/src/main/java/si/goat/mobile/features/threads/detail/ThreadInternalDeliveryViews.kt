@@ -107,6 +107,7 @@ internal fun ThreadRemoteReportsCard(
     workspaceFlow: StateFlow<WorkspaceSnapshot>? = null,
     currentEnvironmentId: String? = null,
     resolveSource: ((threadId: String?, machine: String?) -> ThreadDeliverySourceResolution?)? = null,
+    attachments: List<ComposerAttachment> = emptyList(),
     /** Titles the same feed gives the reporting threads, for the ones this phone holds no card of. */
     feedTitles: Map<String, String> = emptyMap(),
     modifier: Modifier = Modifier,
@@ -136,6 +137,9 @@ internal fun ThreadRemoteReportsCard(
                 color = colors.foregroundMuted,
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
+        }
+        if (attachments.isNotEmpty()) {
+            ThreadAttachmentStrip(attachments)
         }
     }
 }

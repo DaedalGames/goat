@@ -374,6 +374,7 @@ private fun ThreadFeedRowView(
                     workspaceFlow = actions.workspaceFlow,
                     currentEnvironmentId = actions.currentEnvironmentId,
                     resolveSource = actions.resolveDeliverySource,
+                    attachments = if (item.kind == ThreadMessageKind.USER) item.attachments else emptyList(),
                     feedTitles = row.sourceTitles,
                 )
                 prWatch != null -> ThreadPrWatchEventRow(

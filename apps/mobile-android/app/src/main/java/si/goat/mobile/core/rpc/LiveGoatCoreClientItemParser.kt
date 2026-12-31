@@ -624,7 +624,9 @@ internal object LiveGoatCoreClientItemParser {
 
     private fun isHumanTurnPayload(obj: JSONObject, checkLegacyFields: Boolean, inheritedHuman: Boolean? = null): Boolean {
         val text = obj.optNonNullString("text").trimStart()
-        if (text.startsWith("<remote_reports>") || obj.optNonNullString("senderThreadId").trim().isNotEmpty()) return false
+        if (obj.optNonNullString("senderThreadId").trim().isNotEmpty()) return false
+        val report = text.startsWith("<remote_reports>")
+        if (report && obj.optJSONArray("attachments").let { it == null || it.length() == 0 }) return false
         val createdBy = obj.optNonNullString("createdBy").trim().lowercase()
         val inputAttr = obj.optNonNullString("inputAttribution").trim().lowercase()
         val creationSource = obj.optNonNullString("creationSource").trim().lowercase()
@@ -640,7 +642,10 @@ internal object LiveGoatCoreClientItemParser {
             val legacySource = (obj.optJSONObject("source")?.optNonNullString("kind") ?: obj.optNonNullString("source")).trim().lowercase()
             if (fromKind.isNotEmpty() && fromKind !in HUMAN_INPUT_FROM_KINDS) return false
             if (legacySource.isNotEmpty() && legacySource !in HUMAN_INPUT_FROM_KINDS && legacySource !in HUMAN_CREATION_SOURCES) return false
+            if (report && (fromKind in HUMAN_INPUT_FROM_KINDS || legacySource in HUMAN_INPUT_FROM_KINDS)) return true
         } else if (inheritedHuman == false) return false
+        // The host logs origin.report as a child input. A person can paste the same frame with their own files.
+        if (report) return inheritedHuman == true || (createdBy == "user" && (creationSource == "mobile" || creationSource == "web"))
         if (createdBy == "user" && creationSource != "provider") return true
         return !ThreadInternalDeliveryClassifier.hasHostEnvelopePrefix(text)
     }

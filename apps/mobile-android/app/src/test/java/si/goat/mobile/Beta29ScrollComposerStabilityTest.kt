@@ -55,6 +55,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -200,17 +201,17 @@ class Beta29ScrollComposerStabilityTest : Beta23BranchingHarness() {
     fun onlyFilesForThePersonShowInTheThread() {
         val summary = "Checked the release branches and their latest builds."
         val report = "<remote_reports>\nReport 1 from thread \"Build review\" on \"Studio\" [\"review\"]: progress\n> $summary\n</remote_reports>"
-        fun message(id: String, kind: ThreadMessageKind, body: String, name: String) =
-            ThreadFeedItem(id, kind, "", body, "now", runId = "review",
-                attachments = listOf(ComposerAttachment(id, name, AttachmentKind.FILE, "", mimeType = "application/json", sizeBytes = 79872)))
-        val client = RunningClient(snapshot(streaming = true).copy(threadId = "review", title = "Release review", items = listOf(
-            message("delivery", ThreadMessageKind.ASSISTANT, "Here are the checks for the release.", "results.json"),
-            message("report", ThreadMessageKind.SYSTEM, report, "internal-checks.json").copy(isInternalDelivery = true),
-            message("request", ThreadMessageKind.USER, "Check these branches and send me the results.", "branches.json"),
-        )))
+        fun input(seq: Int, source: String, name: String, body: String) =
+            accepted(seq, name, "", from = source, extra = ""","attachments":[{"id":"$name","name":"$name.json","mimeType":"application/json","sizeBytes":79872}]""")
+                .let { JSONObject(it).put("text", body).toString() }
+        val page = load(listOf(
+            input(1, "user", "branches", "Check these branches and send me the results."), started(2, "review", "branches"),
+            input(3, "child", "internal-checks", report),
+            """{"seq":4,"type":"item.completed","runId":"review","item":{"id":"answer","type":"assistant_message","text":"Here are the checks for the release.","attachments":[{"id":"results","name":"results.json","mimeType":"application/json","sizeBytes":79872}]}}""",
+        ), "review", streaming = true).copy(threadId = "review", title = "Release review")
         for (dark in listOf(false, true)) stage({
             GoatNativeTheme(darkTheme = dark) {
-                ThreadDetailScreen("review", client, onNavigateBack = {}, threadRef = GoatThreadRef(env, "review"))
+                ThreadDetailScreen("review", remember { RunningClient(page) }, onNavigateBack = {}, threadRef = GoatThreadRef(env, "review"))
             }
         }) {
             capture(if (dark) "dark" else "light")
@@ -218,17 +219,19 @@ class Beta29ScrollComposerStabilityTest : Beta23BranchingHarness() {
             assertTrue(has("branches.json") && has("results.json"))
             assertTrue("Internal report attachments must stay off the timeline", !has("internal-checks.json"))
         }
+        val pasted = load(listOf(input(1, "user", "pasted", report)))
+        screen(RunningClient(pasted)) { assertTrue("A pasted report keeps the person's upload", has("pasted.json")) }
     }
 
     @Test
     fun screenshotSearchFindsTheFeedWhileTheReplyGrows() {
-        val client = RunningClient(running().copy(items = items(40).mapIndexed { i, row -> row.copy(isStreaming = i == 0) }))
+        val client = RunningClient(snapshot(streaming = true).copy(items = items(40).mapIndexed { i, row -> row.copy(isStreaming = i == 0) }))
         screen(client) {
             repeat(16) {
                 client.streaming.value += "Another line of text.\n"
-                assertTrue(captureTarget().scrollBounds!!.height() > 0)
+                val before = captureTarget().scrollBounds
                 frames(1)
-                assertTrue(captureTarget().scrollBounds!!.height() > 0)
+                assertEquals(before, captureTarget().scrollBounds)
             }
         }
     }
@@ -381,18 +384,15 @@ class Beta29ScrollComposerStabilityTest : Beta23BranchingHarness() {
         fun captureTarget(): ScrollCaptureTarget {
             val view = (root as View).rootView
             val targets = mutableListOf<ScrollCaptureTarget>()
-            view.dispatchScrollCaptureSearch(Rect(0, 0, view.width, view.height), Point()) { target ->
-                target.callback.onScrollCaptureSearch(CancellationSignal()) { bounds ->
-                    if (bounds != null && !bounds.isEmpty) targets += target.apply { scrollBounds = bounds }
-                }
+            view.dispatchScrollCaptureSearch(Rect(0, 0, view.width, view.height), Point()) { targets += it }
+            return targets.single().apply {
+                callback.onScrollCaptureSearch(CancellationSignal()) { scrollBounds = requireNotNull(it).also { r -> check(!r.isEmpty) } }
             }
-            return targets.single()
         }
 
         fun capture(theme: String) {
-            val bitmap = (root as View).rootView.drawToBitmap()
             val file = File("build/outputs/thread-reports").apply { mkdirs() }.resolve("android-headless-$theme.png")
-            file.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+            file.outputStream().use { check((root as View).rootView.drawToBitmap().compress(Bitmap.CompressFormat.PNG, 100, it)) }
         }
 
         fun frames(count: Int) { sample(count) {} }
