@@ -42,9 +42,13 @@ pub fn vault_command_error(err: VaultError) -> CommandError {
         VaultError::CapacityReached => (Code::ResourceExhausted, "resource_exhausted"),
         VaultError::Unavailable => (Code::Unavailable, "not_available"),
         VaultError::Locked => (Code::FailedPrecondition, "vault_locked"),
+        VaultError::TryLater => (Code::ResourceExhausted, "try_later"),
         VaultError::Storage | VaultError::UnlistedValues => (Code::Internal, "internal"),
     };
-    refusal(code, reason, &err.to_string())
+    CommandError {
+        retryable: err == VaultError::TryLater,
+        ..refusal(code, reason, &err.to_string())
+    }
 }
 
 /// Shows a field only after the person confirmed on this computer. No host can ask for that yet.

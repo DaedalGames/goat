@@ -14,7 +14,7 @@ use sha2::{Digest as _, Sha256};
 
 use super::envelope::Format;
 use super::items::VaultItem;
-use super::{ManagedSecretsVault, VaultError, blocking, managed_record, validate_id};
+use super::{ManagedSecretsVault, VaultError, blocking, managed_record, rule_of, validate_id};
 use crate::authenticator::generate_code;
 
 pub(super) const AUDIT_FILE: &str = "vault-audit.jsonl";
@@ -168,7 +168,7 @@ impl ManagedSecretsVault {
     ) -> Result<(), VaultError> {
         let to = (thread.cloned(), Some(origin.to_owned()));
         self.write_use(id, VaultAuditAction::Filled, to, |item| {
-            let access = item.map_or(VaultAgentAccessPolicy::AskEveryTime, |item| item.access);
+            let access = rule_of(item.and_then(|item| item.access));
             if access == VaultAgentAccessPolicy::NeverShare
                 || (without_card && access != VaultAgentAccessPolicy::AutoUse)
             {

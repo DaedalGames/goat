@@ -35,7 +35,9 @@ pub struct VaultItem {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub domain: Option<String>,
-    pub access: VaultAgentAccessPolicy,
+    /// None until the owner sets one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access: Option<VaultAgentAccessPolicy>,
     pub payload: VaultPayload,
 }
 
@@ -169,7 +171,7 @@ impl VaultItem {
         };
         VaultItemMetadataSummary {
             item_kind: Some(self.kind()),
-            agent_access: Some(self.access.clone()),
+            agent_access: self.access.clone(),
             allowed_hosts: self.allowed_hosts().to_vec(),
             has_previous_password: login.is_some_and(|l| !l.previous_passwords.is_empty()),
             has_totp: totp_only || login.is_some_and(|login| login.totp.is_some()),
@@ -258,8 +260,8 @@ impl VaultItem {
         self.domain = validate_domain(self.domain.as_deref())?;
         // Nobody lets an agent pay without being asked.
         let pays_alone = self.kind() == VaultItemKind::PaymentCard
-            && self.access == VaultAgentAccessPolicy::AutoUse;
-        if pays_alone || matches!(self.access, VaultAgentAccessPolicy::Unknown(_)) {
+            && self.access == Some(VaultAgentAccessPolicy::AutoUse);
+        if pays_alone || matches!(self.access, Some(VaultAgentAccessPolicy::Unknown(_))) {
             return Err(VaultError::Refused);
         }
         if let Some(value) = self.single_value() {

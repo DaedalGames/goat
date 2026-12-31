@@ -347,7 +347,7 @@ fn an_item_cut_off_anywhere_leaves_a_vault_that_works() {
     let item = || VaultItem {
         name: "ITEM".into(),
         domain: None,
-        access: goat2_contracts::VaultAgentAccessPolicy::AutoUse,
+        access: Some(goat2_contracts::VaultAgentAccessPolicy::AutoUse),
         payload: VaultPayload::Secret("CANARY-item".into()),
     };
     for point in ["items-allowed", "value-replaced", "generation-written"] {

@@ -573,7 +573,7 @@ pub(crate) struct VaultKeys {
     /// Staging entries this process has dealt with, each with the active key's id at that time.
     quiet_staging: Mutex<HashMap<String, String>>,
     /// A person locked the Vault ([crate::vault::ManagedSecretsVault::lock]).
-    pub(crate) locked: std::sync::atomic::AtomicBool,
+    pub(crate) person_lock: crate::vault::PersonLock,
 }
 
 impl VaultKeys {
@@ -584,7 +584,7 @@ impl VaultKeys {
             last_failure: Mutex::new(None),
             generations: Mutex::default(),
             quiet_staging: Mutex::default(),
-            locked: false.into(),
+            person_lock: Default::default(),
         }
     }
 

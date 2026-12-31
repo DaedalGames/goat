@@ -10,6 +10,7 @@ export const SECRET_ACCESS_SYMBOLS = [
   "open_record",
   "open_record_as",
   "open_record_held",
+  "current_code",
   "open_item",
   "read_item",
   "read_named",

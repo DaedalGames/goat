@@ -153,7 +153,7 @@ fn a_vault_describes_only_the_items_of_one_site_and_no_secret() {
         let item = VaultItem {
             name,
             domain,
-            access,
+            access: Some(access),
             payload,
         };
         let sent = vault.create_item(SecretScope::Global, None, item).unwrap();

@@ -11,7 +11,7 @@ fn item(name: &str, domain: Option<&str>, payload: VaultPayload) -> VaultItem {
     VaultItem {
         name: name.into(),
         domain: domain.map(Into::into),
-        access: VaultAgentAccessPolicy::AskEveryTime,
+        access: Some(VaultAgentAccessPolicy::AskEveryTime),
         payload,
     }
 }
@@ -160,7 +160,7 @@ fn edited_files_neither_loosen_nor_move_a_secret() {
     };
     let place = Place::new();
     let mut never = api_key("NEVER", "api.example");
-    never.access = VaultAgentAccessPolicy::NeverShare;
+    never.access = Some(VaultAgentAccessPolicy::NeverShare);
     let never = place.save(never).unwrap();
     let asked = place.save(api_key("ASKED", "api.example")).unwrap();
     let shop = place
@@ -239,7 +239,7 @@ fn edited_files_neither_loosen_nor_move_a_secret() {
     let access = |name: &str| place.vault.agent_access(name).unwrap();
     use VaultAgentAccessPolicy::{AskEveryTime, AutoUse};
     let mut auto = api_key("AUTO", "api.example");
-    auto.access = AutoUse;
+    auto.access = Some(AutoUse);
     place.save(auto).unwrap();
     for (name, rule) in [
         ("AUTO", AutoUse),
@@ -297,7 +297,7 @@ fn an_item_is_checked_before_it_is_saved() {
         item
     };
     let mut unknown = api_key("API", "api.example");
-    unknown.access = VaultAgentAccessPolicy::Unknown("later".into());
+    unknown.access = Some(VaultAgentAccessPolicy::Unknown("later".into()));
     for (item, error) in [
         (api_key(" ", "api.example"), VaultError::InvalidName),
         (
@@ -701,7 +701,7 @@ fn no_value_leaves_before_its_use_is_written_down() {
     let (read, _) = adapter.read_secret_value("GONE").unwrap().unwrap();
     place.vault.revoke(&gone.id).unwrap();
     let mut never = api_key("NEVER", "api.example");
-    never.access = VaultAgentAccessPolicy::NeverShare;
+    never.access = Some(VaultAgentAccessPolicy::NeverShare);
     let never = place.save(never).unwrap();
     let before = history().len();
     let refused = place.vault.record_use(&never.id, None, SITE, false);
@@ -732,10 +732,6 @@ fn a_person_changes_the_rule_of_an_entry_and_its_value_stays() {
         .vault
         .create(secret("RAW", Some("api.example")))
         .unwrap();
-    let paid = place.save(card("Visa")).unwrap();
-    let shop = place
-        .save(login("Shop", Some("shop.example"), "ann"))
-        .unwrap();
     let patch =
         |json: serde_json::Value| serde_json::from_value::<SecretMetadataPatch>(json).unwrap();
     let change = |id: &str, json| place.vault.update_metadata(id, patch(json));
@@ -761,6 +757,26 @@ fn a_person_changes_the_rule_of_an_entry_and_its_value_stays() {
         Err(VaultError::Refused),
         "a secret has one site"
     );
+    // A kind alone sets no rule that nobody chose. From now on an older GOAT refuses this vault.
+    assert_eq!(place.state_version(), 2);
+    let kind = change(&raw.id, serde_json::json!({"itemKind": "api_key"})).unwrap();
+    assert_eq!(place.state_version(), 3);
+    let paid = place.save(card("Visa")).unwrap();
+    let shop = place
+        .save(login("Shop", Some("shop.example"), "ann"))
+        .unwrap();
+    // A name that somebody put into the list is not sealed by another change.
+    place.edit_list(|list| {
+        for entry in list["entries"].as_array_mut().unwrap() {
+            if entry["name"] == "KEY" {
+                entry["name"] = "FORGED".into();
+            }
+        }
+    });
+    let described = change(&raw.id, serde_json::json!({"description": "x"})).unwrap();
+    assert_eq!(described.name, "KEY");
+    assert_eq!(kind.vault.unwrap().agent_access, None);
+    assert_eq!(place.vault.read_named("KEY").unwrap().unwrap().access, None);
     let key = serde_json::json!({
         "itemKind": "api_key", "agentAccess": "auto_use", "allowedHosts": ["CDN.example"], "description": ""
     });
@@ -833,6 +849,17 @@ fn a_person_changes_the_rule_of_an_entry_and_its_value_stays() {
     assert_eq!(taken, Err(VaultError::AlreadyExists));
     let list_now = place.vault.list().unwrap();
     assert!(list.iter().all(|entry| list_now.contains(entry)));
+    // An older GOAT left a newer value beside the sealed one. Nobody may delete it unseen.
+    let other = place.vault.find_by_name("OTHER").unwrap().unwrap();
+    let left = crate::migration::plaintext_path(place.dir.path(), &managed_record(&other).name);
+    fs::write(&left, "newer").unwrap();
+    let auto = change(&other.id, serde_json::json!({"agentAccess": "auto_use"}));
+    assert_eq!(
+        (auto, fs::read(&left).unwrap()),
+        (Err(VaultError::Storage), b"newer".to_vec())
+    );
+    let secret_again = serde_json::json!({"itemKind": "secret", "allowedHosts": []});
+    assert!(change(&raw.id, secret_again).is_ok());
     let never = serde_json::json!({"agentAccess": "never_share"});
     assert!(change(&paid.id, never.clone()).is_ok() && change(&raw.id, never).is_ok());
     assert_eq!(place.vault.read_secret_value_by_name("KEY"), Ok(None));
@@ -901,14 +928,21 @@ fn a_shown_code_and_every_use_stand_in_the_history() {
 
 #[test]
 fn a_locked_vault_gives_nothing_until_the_right_passphrase() {
+    use std::sync::atomic::Ordering;
     let dir = tempfile::tempdir().unwrap();
     let phrase = |text: &str| HostSecret::new(text.to_owned());
     let keys = VaultBackend::PassphraseKdf(phrase("correct horse")).into_keys();
+    let (clock, now) = fixed_clock(1_764_637_200_000);
     let open = || {
-        let clock = fixed_clock(1_764_637_200_000).0;
+        let clock = clock.clone();
         ManagedSecretsVault::open_with_keys(dir.path().into(), clock, keys.clone()).unwrap()
     };
     let vault = open();
+    assert_eq!(
+        vault.lock(),
+        Err(VaultError::Unavailable),
+        "it has no passphrase yet"
+    );
     let raw = vault.create(secret("KEY", Some("api.example"))).unwrap();
     vault.lock().unwrap();
     // Each command opens the Vault anew.
@@ -932,8 +966,15 @@ fn a_locked_vault_gives_nothing_until_the_right_passphrase() {
             vault.update_metadata(&raw.id, auto),
             Err(VaultError::Locked)
         );
-        vault.unlock(phrase("wrong horse")).unwrap();
-        assert!(vault.is_locked());
+    }
+    // Each wrong passphrase makes the next one wait longer, the right one too.
+    for pause in [1000, 2000, 4000] {
+        open().unlock(phrase("wrong horse")).unwrap();
+        now.fetch_add(pause - 1, Ordering::SeqCst);
+        let early = open().unlock(phrase("correct horse"));
+        assert_eq!(early, Err(VaultError::TryLater), "{pause}");
+        assert!(open().is_locked());
+        now.fetch_add(1, Ordering::SeqCst);
     }
     // The MCP sign-ins use the same key and go on.
     let other = VaultCore::new(dir.path(), keys.clone().unwrap());
@@ -943,6 +984,7 @@ fn a_locked_vault_gives_nothing_until_the_right_passphrase() {
     assert!(open().read_secret_value_by_name("KEY").unwrap().is_some());
 
     let place = Place::new();
+    place.vault.create(secret("KEY", None)).unwrap();
     assert_eq!(place.vault.lock(), Err(VaultError::Unavailable));
     assert!(!place.vault.is_locked());
 }

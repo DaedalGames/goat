@@ -249,16 +249,26 @@ impl VaultCore {
     }
 
     pub(crate) fn is_locked(&self) -> bool {
-        self.person_locks && self.keys.locked.load(std::sync::atomic::Ordering::SeqCst)
+        self.person_locks && self.keys.person_lock.is_locked()
     }
 
-    pub(crate) fn set_locked(&self, locked: bool) -> Result<(), VaultError> {
-        if self.kind() != VaultBackendKind::PassphraseKdf {
+    /// Only a vault with a passphrase, because nothing could open another one again.
+    pub(crate) fn lock(&self) -> Result<(), VaultError> {
+        let _held = self.hold()?;
+        if self.kind() != VaultBackendKind::PassphraseKdf || self.read_state()?.is_none() {
             return Err(VaultError::Unavailable);
         }
-        let _held = self.hold()?;
-        (self.keys.locked).store(locked, std::sync::atomic::Ordering::SeqCst);
+        self.keys.person_lock.lock();
         Ok(())
+    }
+
+    pub(crate) fn open_lock(
+        &self,
+        now: i64,
+        passphrase: HostSecret<String>,
+    ) -> Result<(), VaultError> {
+        let is_right = || self.verify_passphrase(passphrase);
+        self.keys.person_lock.open(now, is_right)
     }
 
     pub(crate) fn dir(&self) -> &Path {
@@ -478,7 +488,7 @@ impl VaultCore {
 
     /// After the migration, a plaintext file under a record's name was put there by something
     /// else (an older GOAT, or someone replacing the value). It is never read.
-    fn refuse_plaintext_beside(&self, record: &RecordRef) -> Result<(), VaultError> {
+    pub(crate) fn refuse_plaintext_beside(&self, record: &RecordRef) -> Result<(), VaultError> {
         if migration::plaintext_path(&self.dir, &record.name).exists() {
             tracing::warn!(
                 record = record.name,

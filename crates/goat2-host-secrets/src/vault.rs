@@ -34,12 +34,14 @@ use items::{
     Identity, VaultItem, fits_site, is_listed_by_name, is_listed_for, is_never_shared,
     is_read_by_name,
 };
+pub(crate) use person_lock::PersonLock;
 use records::{MigrationState, VaultCore};
 
 mod audit;
 mod edit;
 pub(crate) mod envelope;
 pub mod items;
+mod person_lock;
 pub(crate) mod records;
 
 /// Metadata index filename inside `<data_dir>/secrets`.
@@ -109,6 +111,9 @@ pub enum VaultError {
     /// Until a person unlocks it.
     #[error("The Vault is locked.")]
     Locked,
+    /// Too soon after a wrong passphrase, or while another one is tried.
+    #[error("Wait a moment before you try another passphrase.")]
+    TryLater,
     /// The item's kind or its owner's choice rules this use out.
     #[error("This Vault item cannot be used that way.")]
     Refused,
@@ -135,6 +140,7 @@ impl VaultError {
             Self::Unavailable => "unavailable",
             Self::Storage => "storage",
             Self::Locked => "vault_locked",
+            Self::TryLater => "try_later",
             Self::Refused => "refused",
             Self::UnlistedValues => "unlisted_values",
         }
@@ -205,7 +211,7 @@ pub(crate) enum Picked {
 /// A value with the places it may go, all from the one record that was opened.
 pub(crate) struct NamedSecret {
     pub id: String,
-    /// `None` for a raw value, which has no rule.
+    /// `None` when the owner set no rule, as for every raw value.
     pub access: Option<VaultAgentAccessPolicy>,
     pub domain: Option<String>,
     pub allowed_hosts: Vec<String>,
@@ -215,10 +221,14 @@ pub(crate) struct NamedSecret {
 impl NamedSecret {
     /// No rule and one this build does not know both count as "ask every time".
     pub fn rule(&self) -> VaultAgentAccessPolicy {
-        match &self.access {
-            None | Some(VaultAgentAccessPolicy::Unknown(_)) => VaultAgentAccessPolicy::AskEveryTime,
-            Some(access) => access.clone(),
-        }
+        rule_of(self.access.clone())
+    }
+}
+
+fn rule_of(access: Option<VaultAgentAccessPolicy>) -> VaultAgentAccessPolicy {
+    match access {
+        None | Some(VaultAgentAccessPolicy::Unknown(_)) => VaultAgentAccessPolicy::AskEveryTime,
+        Some(access) => access,
     }
 }
 
@@ -274,7 +284,7 @@ impl ManagedSecretsVault {
         audit::tighten(&dir);
         let dir_lock = vault_dir_lock(&dir);
         let core = VaultCore::new(&dir, keys).locked_by_a_person();
-        if core.has_unfinished_work()? {
+        if !core.is_locked() && core.has_unfinished_work()? {
             core.finish_work()?;
         }
         Ok(Self {
@@ -332,14 +342,14 @@ impl ManagedSecretsVault {
                 };
                 let shared = is_read_by_name(&item.kind())
                     && item.name.eq_ignore_ascii_case(&name)
-                    && item.access != VaultAgentAccessPolicy::NeverShare;
+                    && item.access != Some(VaultAgentAccessPolicy::NeverShare);
                 let Some(value) = item.single_value().filter(|_| shared) else {
                     continue;
                 };
                 NamedSecret {
                     domain: item.domain.clone(),
                     id: entry.id.clone(),
-                    access: Some(item.access.clone()),
+                    access: item.access.clone(),
                     allowed_hosts: item.allowed_hosts().to_vec(),
                     value: SecretPlaintext::new(value.as_str().trim()),
                 }
@@ -407,7 +417,7 @@ impl ManagedSecretsVault {
             {
                 return Err(ResolveSecretError::OriginMismatch);
             }
-            if item.access == VaultAgentAccessPolicy::NeverShare {
+            if item.access == Some(VaultAgentAccessPolicy::NeverShare) {
                 return Err(VaultError::Refused.into());
             }
             return Ok(Picked::Item(item));
@@ -484,15 +494,12 @@ impl ManagedSecretsVault {
     /// Gives no value until [Self::unlock]. The MCP sign-ins, which share the key, go on. Only for a Vault with a
     /// passphrase: nothing could unlock another one before the next start.
     pub fn lock(&self) -> Result<(), VaultError> {
-        self.core.set_locked(true)
+        self.core.lock()
     }
 
-    /// A wrong passphrase leaves it as it is.
+    /// A wrong passphrase leaves it as it is, and the next one has to wait.
     pub fn unlock(&self, passphrase: HostSecret<String>) -> Result<(), VaultError> {
-        if self.verify_passphrase(passphrase)? {
-            self.core.set_locked(false)?;
-        }
-        Ok(())
+        self.core.open_lock((self.clock)(), passphrase)
     }
 
     /// The rule the list gives for this name, for display. [Self::agent_access] reads the sealed one.
