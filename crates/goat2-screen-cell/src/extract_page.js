@@ -30,7 +30,7 @@
       return el ? read(el, get) : null;
     });
     const text = norm(row.innerText);
-    left -= values.reduce((sum, value) => sum + (value || '').length, text.length);
+    left -= values.reduce((sum, value) => sum + (value || '').length, 0);
     room -= bytes.encode(JSON.stringify({ text, values })).length;
     // Half a row, or half a secret, is worse than none.
     if (left < 0 || room < 0) break;

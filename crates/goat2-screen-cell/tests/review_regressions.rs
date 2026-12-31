@@ -376,10 +376,9 @@ fn extract_keeps_only_what_the_masked_row_still_shows() {
       ["tab_evaluate", {}, {"v":{"truncated":true,"result":{"status":"ok","total":1,"rows":[]}}}]
     ]"##,
     );
-    let result = p.next_work();
     let expected = json!({"refused": vec!["invalid_argument"; 6], "cut": "unknown_outcome", "read": {"total":3,"truncated":true,"withheld":2,"rows":[
         {"kind":"Bearer","key":null,"link":"https://a.example/x","none":null},{"kind":"Name","key":null,"link":null,"none":null}]}});
-    assert_eq!(result["value"], expected, "{result}");
+    assert_eq!(p.next_work()["value"], expected);
 }
 
 #[test]

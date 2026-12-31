@@ -117,6 +117,18 @@ Key for a field (seventh pull request):
   the call. With the click inside the call, the person could copy something in between, and the key would paste it.
 - Only the secret fills are still two calls.
 
+Reading rows (eighth pull request):
+
+- `tab.extract` reads repeated parts of a page as plain objects. It is one read-only script in the page, sent as an evaluate call, so
+  the masking, blocked sites and cookie rules of that call apply.
+- A page can put a secret into several cells, and a rule that needs the word before a token does not match the token alone. The script
+  sends the whole text of each row too. The host masks it, and the cell drops every text that is no longer in it. The agent gets `null`
+  and a count.
+- Hidden text and text in editors is dropped the same way. A first version dropped the whole row when one cell could be edited.
+- Desktop refuses an answer over 64,000 bytes. A page in Korean reaches that with a third of the letters, so the script counts bytes
+  and stops at a whole row.
+- Links and labels are masked alone, as in any evaluate call. Frames and shadow roots are not read.
+
 ## Verification Proofs
 The pull request lists the commands and results for its final head. Pi 1.12.0 loaded the two files in RPC mode, and refused
 the extension when the second file was missing.
