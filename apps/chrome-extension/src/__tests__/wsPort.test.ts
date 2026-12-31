@@ -257,8 +257,8 @@ it("tries Pen only when the local port is slow or fails", async () => {
 });
 
 it("takes a Pen address only in the form a host sends", () => {
-  expect(readRoute({ ...ROUTE, relays: [...ROUTE.relays, "wss://three.example"] })).toEqual(ROUTE);
-  for (const wrong of [null, { ...ROUTE, nodeId: "A" }, { ...ROUTE, noisePub: "x" }, { ...ROUTE, relays: ["ws://one.example", "wss://one.example/path", 1] }]) {
+  expect(readRoute({ ...ROUTE, relays: ["https://one.example", "wss://two.example", "https://three.example"] })).toEqual(ROUTE);
+  for (const wrong of [null, { ...ROUTE, nodeId: "A" }, { ...ROUTE, noisePub: "x" }, { ...ROUTE, relays: ["http://one.example", "https://one.example:8443", "one", 1] }]) {
     expect(readRoute(wrong)).toBeNull();
   }
   const key = new Uint8Array(32).fill(1);

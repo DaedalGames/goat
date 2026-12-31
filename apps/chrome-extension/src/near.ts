@@ -4,6 +4,7 @@ import { GOAT2_NOISE_PROTO, Kind, MAX_CIPHERTEXT } from "@goat2/pen-protocol/cli
 import { openSession } from "@goat2/pen-protocol/client/race";
 import type { RelaySocketLike } from "@goat2/pen-protocol/client/relay-client";
 import { openStream } from "@goat2/pen-protocol/client/stream";
+import { relayOrigin } from "@goat2/pen-protocol/wire";
 import { base64UrlDecode } from "./auth.ts";
 import type { LineOptions, Messages } from "./line.ts";
 import type { ClockAdapter } from "./nativePort.ts";
@@ -33,7 +34,11 @@ export function readRoute(value: unknown): Route | null {
   if (typeof nodeId !== "string" || !/^[a-z2-7]{26}$/.test(nodeId)) return null;
   if (typeof noisePub !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(noisePub)) return null;
   if (!Array.isArray(relays)) return null;
-  const known = relays.filter((relay): relay is string => typeof relay === "string" && /^wss:\/\/[a-z0-9.-]+$/.test(relay));
+  // Pen's settings write a relay as https:// or wss://.
+  const known = relays.flatMap((relay) => {
+    const origin = typeof relay === "string" && URL.canParse(relay) ? relayOrigin(relay) : "";
+    return /^wss:\/\/[a-z0-9.-]+$/.test(origin) ? [origin] : [];
+  });
   return known.length === 0 ? null : { nodeId, noisePub, relays: known.slice(0, MAX_RELAYS) };
 }
 
