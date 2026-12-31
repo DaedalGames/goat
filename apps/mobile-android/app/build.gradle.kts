@@ -1196,6 +1196,7 @@ val rustListTestPatterns = listOf(
     "si.goat.mobile.Beta27CrossThreadUiTest.theBotChatKeepsOtherBotsAndNobodyElse",
     "si.goat.mobile.Beta27CrossThreadUiTest.theSharedCoreGetsTheSendingBotFromTheRosterAndTheLog",
     "si.goat.mobile.Beta27PerfUiTest.onlyTheBlockThatGrowsIsDrawnAgain",
+    "si.goat.mobile.Beta29ScrollComposerStabilityTest.onlyFilesForThePersonShowInTheThread",
     "si.goat.mobile.Beta33InlineSelectionTest.aMarkIsSelectedWithoutItsSyntax",
     "si.goat.mobile.Beta33InlineSelectionTest.aTapOpensALinkAndALongPressSelectsIt",
     "si.goat.mobile.Beta33PairingAndPlayBlockersTest.anAlertWithAnUnusableRequestIdHasNoReply",

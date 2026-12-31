@@ -11,6 +11,14 @@ import androidx.compose.runtime.key
 import android.os.Looper
 import android.view.Choreographer
 import android.view.View
+import android.graphics.Bitmap
+import android.graphics.PixelFormat
+import android.graphics.Point
+import android.graphics.Rect
+import android.media.ImageReader
+import android.os.CancellationSignal
+import android.view.ScrollCaptureTarget
+import android.view.ScrollCaptureSession
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import androidx.activity.compose.setContent
@@ -36,7 +44,9 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.dp
+import androidx.core.view.drawToBitmap
 import androidx.test.platform.app.InstrumentationRegistry
+import java.io.File
 import java.time.Duration
 import kotlin.random.Random
 import kotlinx.coroutines.Dispatchers
@@ -54,6 +64,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import si.goat.mobile.app.MainActivity
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.models.GoatCoreClient
@@ -67,6 +78,9 @@ import si.goat.mobile.features.threads.OutboxMessageItem
 import si.goat.mobile.features.threads.OutboxStatus
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
 import si.goat.mobile.features.threads.ThreadFeedItem
+import si.goat.mobile.features.threads.ThreadFeedActivity
+import si.goat.mobile.features.threads.ThreadFeedItemKind
+import si.goat.mobile.features.threads.ThreadFeedLifecycle
 import si.goat.mobile.features.threads.ThreadFeedMessage
 import si.goat.mobile.features.threads.ThreadMessageKind
 import si.goat.mobile.features.threads.ToolCallPayload
@@ -180,6 +194,75 @@ class Beta29ScrollComposerStabilityTest : Beta23BranchingHarness() {
     private fun screen(client: RunningClient, verify: Stage.() -> Unit) = stage({
         ThreadDetailScreen(threadId = rawThread, coreClient = client, onNavigateBack = null, draftStore = drafts, threadRef = GoatThreadRef(env, rawThread))
     }, verify)
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun onlyFilesForThePersonShowInTheThread() {
+        val summary = "Checked the release branches and their latest builds."
+        val report = "<remote_reports>\nReport 1 from thread \"Build review\" on \"Studio\" [\"review\"]: progress\n> $summary\n</remote_reports>"
+        fun message(id: String, kind: ThreadMessageKind, body: String, name: String) =
+            ThreadFeedItem(id, kind, "", body, "now", runId = "review",
+                attachments = listOf(ComposerAttachment(id, name, AttachmentKind.FILE, "", mimeType = "application/json", sizeBytes = 79872)))
+        val client = RunningClient(snapshot(streaming = true).copy(threadId = "review", title = "Release review", items = listOf(
+            message("delivery", ThreadMessageKind.ASSISTANT, "Here are the checks for the release.", "results.json"),
+            message("report", ThreadMessageKind.SYSTEM, report, "internal-checks.json").copy(isInternalDelivery = true),
+            message("request", ThreadMessageKind.USER, "Check these branches and send me the results.", "branches.json"),
+        )))
+        for (dark in listOf(false, true)) stage({
+            GoatNativeTheme(darkTheme = dark) {
+                ThreadDetailScreen("review", client, onNavigateBack = {}, threadRef = GoatThreadRef(env, "review"))
+            }
+        }) {
+            capture(if (dark) "dark" else "light")
+            assertTrue(has(summary))
+            assertTrue(has("branches.json") && has("results.json"))
+            assertTrue("Internal report attachments must stay off the timeline", !has("internal-checks.json"))
+        }
+    }
+
+    @Test
+    fun screenshotSearchFindsTheFeedWhileTheReplyGrows() {
+        val client = RunningClient(running().copy(items = items(40).mapIndexed { i, row -> row.copy(isStreaming = i == 0) }))
+        screen(client) {
+            repeat(16) {
+                client.streaming.value += "Another line of text.\n"
+                assertTrue(captureTarget().scrollBounds!!.height() > 0)
+                frames(1)
+                assertTrue(captureTarget().scrollBounds!!.height() > 0)
+            }
+        }
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun longScreenshotSurvivesCommandOutputFoldingBetweenTiles() {
+        val command = ThreadFeedActivity("test", 1, "r1", kind = ThreadFeedItemKind.COMMAND_EXECUTION,
+            lifecycle = ThreadFeedLifecycle.IN_PROGRESS, label = "Running", detail = "output\n".repeat(60))
+        var expanded by mutableStateOf(true)
+        feed(LazyListState(), { listOf(ThreadFeedRow.WorkRow("work", command, expanded = expanded)) }) {
+            val target = captureTarget()
+            val bounds = target.scrollBounds!!
+            val tile = Rect(0, 0, bounds.width(), 80)
+            ImageReader.newInstance(tile.width(), tile.height(), PixelFormat.RGBA_8888, 2).use { reader ->
+                val session = ScrollCaptureSession(reader.surface, bounds, target.positionInWindow)
+                target.callback.onScrollCaptureStart(session, CancellationSignal()) {}
+                try {
+                    for (open in listOf(true, false)) {
+                        expanded = open
+                        frames(4)
+                        var result: Rect? = null
+                        target.callback.onScrollCaptureImageRequest(session, CancellationSignal(), tile) { result = it }
+                        frames(6)
+                        assertEquals("Tile with output expanded=$open", tile, result)
+                        tile.offset(0, tile.height())
+                    }
+                } finally {
+                    target.callback.onScrollCaptureEnd {}
+                    frames(3)
+                }
+            }
+        }
+    }
 
     // ---- 3. The composer during tool calls ----
 
@@ -295,6 +378,23 @@ class Beta29ScrollComposerStabilityTest : Beta23BranchingHarness() {
 
     @OptIn(ExperimentalComposeUiApi::class)
     private class Stage(private val root: RootForTest, private val scope: CoroutineScope) {
+        fun captureTarget(): ScrollCaptureTarget {
+            val view = (root as View).rootView
+            val targets = mutableListOf<ScrollCaptureTarget>()
+            view.dispatchScrollCaptureSearch(Rect(0, 0, view.width, view.height), Point()) { target ->
+                target.callback.onScrollCaptureSearch(CancellationSignal()) { bounds ->
+                    if (bounds != null && !bounds.isEmpty) targets += target.apply { scrollBounds = bounds }
+                }
+            }
+            return targets.single()
+        }
+
+        fun capture(theme: String) {
+            val bitmap = (root as View).rootView.drawToBitmap()
+            val file = File("build/outputs/thread-reports").apply { mkdirs() }.resolve("android-headless-$theme.png")
+            file.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+        }
+
         fun frames(count: Int) { sample(count) {} }
 
         /**
