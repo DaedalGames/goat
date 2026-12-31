@@ -64,6 +64,7 @@ struct ForgeIssueEditSheet: View {
     @State private var labels: Set<String>
     @State private var assignees: Set<String>
     @State private var query = ""
+    @State private var asksToDiscard = false
 
     init(viewModel: ForgeIssueDetailViewModel, locale: Locale, onSaved: @escaping () -> Void) {
         self.viewModel = viewModel
@@ -83,11 +84,8 @@ struct ForgeIssueEditSheet: View {
     private var bodyChanged: Bool { !isTruncated && bodyText != viewModel.detail?.body ?? "" }
     private var labelsChanged: Bool { labels != originalLabels }
     private var assigneesChanged: Bool { assignees != originalAssignees }
-    private var canSave: Bool {
-        !viewModel.isSubmitting
-            && !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && (titleChanged || bodyChanged || labelsChanged || assigneesChanged)
-    }
+    private var hasChanges: Bool { titleChanged || bodyChanged || labelsChanged || assigneesChanged }
+    private var canSave: Bool { !viewModel.isSubmitting && !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && hasChanges }
 
     var body: some View {
         NavigationStack {
@@ -115,7 +113,7 @@ struct ForgeIssueEditSheet: View {
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(GoatL10n.string(.actionCancel, locale: locale)) { dismiss() }
+                    Button(GoatL10n.string(.actionCancel, locale: locale)) { if hasChanges { asksToDiscard = true } else { dismiss() } }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(GoatL10n.string(.actionSave, locale: locale)) { Task { await save() } }
@@ -123,6 +121,7 @@ struct ForgeIssueEditSheet: View {
                 }
             }
         }
+        .goatKeepsUnsavedText(hasChanges, asksToDiscard: $asksToDiscard) { dismiss() }
         .task { await viewModel.loadEditCandidates() }
     }
 

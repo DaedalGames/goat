@@ -8,6 +8,9 @@ struct GitCreatePullRequestSheet: View {
     let title: String
     let locale: Locale
     let onCreate: (ThreadGitPullRequestDraft) -> Void
+    @State private var asksToDiscard = false
+
+    private var hasUnsavedText: Bool { !(draft.title + draft.body + draft.baseBranch).isBlank }
 
     var body: some View {
         NavigationStack {
@@ -41,9 +44,10 @@ struct GitCreatePullRequestSheet: View {
             .scrollDismissesKeyboard(.interactively)
             .background(palette.sheet.color.ignoresSafeArea())
             .modifier(GitNativeSheetHeaderModifier(
-                title: title, closeAccessibilityLabel: GitL10n.close(locale: locale), onClose: { dismiss() }
+                title: title, closeAccessibilityLabel: GitL10n.close(locale: locale), onClose: { if hasUnsavedText { asksToDiscard = true } else { dismiss() } }
             ))
         }
         .presentationBackground(palette.sheet.color)
+        .goatKeepsUnsavedText(hasUnsavedText, asksToDiscard: $asksToDiscard) { dismiss() }
     }
 }
