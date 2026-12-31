@@ -1192,10 +1192,8 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
     let t = setup().await;
     let mut watch = t.host.watch_host_status();
     let calm_value = t.host.host_status().unwrap();
-    assert_eq!(
-        calm_value.pressure.level,
-        goat2_contracts::HostPressureLevel::Ok
-    );
+    let got = calm_value.pressure.level;
+    assert_eq!(got, goat2_contracts::HostPressureLevel::Ok);
     assert_eq!(calm_value.admission.max_runs, None);
 
     t.machine.set(load_critical());

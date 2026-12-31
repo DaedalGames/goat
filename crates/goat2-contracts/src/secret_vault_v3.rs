@@ -106,7 +106,7 @@ crate::open_enum! {
     /// Without asking, on the item's own sites.
     AutoUse => "auto_use",
     AskEveryTime => "ask_every_time",
-    /// Once for each thread, also when a broader permission would allow it.
+    /// Asks for every request, like [Self::AskEveryTime]. No host remembers one approval for a whole thread yet.
     AlwaysAskOnce => "always_ask_once",
     /// Never.
     NeverShare => "never_share",
