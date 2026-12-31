@@ -229,3 +229,15 @@ coordinator moved that guard to a change of its own.
   `captcha_done_rechecks_attached_chrome_after_the_read` or
   `captcha_claim_expires_and_a_closed_tab_ends_the_card_before_the_watcher_runs` failed. The matching line in `direct_cdp/port.rs`
   has no test of its own.
+
+#### Results on goat2 at `24641117d7858eec1a026ed4a04768dd35d69ad8`
+
+Merged as `dc739c8700633810994abe03eecffb5ec4f43555`. One conflict in `crates/goat2-host-screen/src/screen/tabs.rs` kept both sides, the
+pause check of goat2 and the mark this change puts around a call.
+
+- Library suites: host-core 854 passed and three ignored, host-mcp-dispatch 962 passed and one ignored, host-ws 859 passed and one
+  ignored. Screen passed 1,429 with one ignored and failed the two known selector and WebGL cases.
+- Desktop screen and preview automation tests: 344 passed and the two known failures. Type check, build and the boot bundle test
+  passed. The browser-core package passed 149.
+- Net changes are +558 production lines, −60 test lines and −1 lines in host-core.
+- NOT RUN: the workspace suite, the packaged app, a real paired phone and an attached Chrome session.
