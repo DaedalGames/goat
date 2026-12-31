@@ -230,10 +230,9 @@ async fn a_query_never_tells_whether_a_masked_value_holds_the_guess() {
     assert_eq!(discards[0], "Discard");
     // A hidden field is found by its role only.
     let fields = page.query(json!({"role": "textbox"})).await;
-    assert_eq!(fields.len(), 1);
-    assert_eq!(fields[0]["omitted"], "sensitive");
-    let sensitive = json!({"role": "textbox", "text": "sensitive"});
-    assert!(page.query(sensitive).await.is_empty());
+    assert!(fields.len() == 1 && fields[0]["omitted"] == "sensitive");
+    let found = page.query(json!({"role": "textbox", "text": "sensitive"}));
+    assert!(found.await.is_empty());
     page.port.shutdown().await;
 }
 
@@ -344,9 +343,8 @@ async fn a_query_reads_the_whole_page_before_the_callers_limits_cut() {
     assert_eq!(seen["limits"]["maxElements"], 5);
     let seen = find(json!({"elements": 1})).await;
     assert_eq!(elements(&seen).len(), 1, "{seen}");
-    assert_eq!(seen["truncated"], true);
+    assert!(seen["truncated"] == true && seen["wholeElements"] == 1);
     assert_eq!(seen["omitted"]["byReason"]["cap"], 1);
-    assert_eq!(seen["wholeElements"], 1);
     let seen = find(json!({"totalChars": 4})).await;
     assert_eq!(seen["truncated"], true);
     assert_absent(&seen, "Wanted");

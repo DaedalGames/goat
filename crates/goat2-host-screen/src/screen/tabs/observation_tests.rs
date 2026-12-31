@@ -90,8 +90,8 @@ fn full_and_diff_snapshots_keep_their_text_with_one_shared_buffer() {
     let numbered: Vec<String> = numbered.collect();
     let first = page_text(&page(json!(elements)), None);
     assert_eq!(text_of(&first), numbered.join("\n"));
-    let ranges = first.rows.iter().cloned();
-    let rows: Vec<&str> = ranges.map(|range| &first.text[range]).collect();
+    let rows = first.rows.iter().map(|range| &first.text[range.clone()]);
+    let rows: Vec<&str> = rows.collect();
     assert_eq!(rows, numbered);
 
     // One row changed, the second removed, one added: the diff lines and the whole text of the new snapshot.
@@ -185,32 +185,33 @@ fn a_child_that_only_repeats_its_parents_name_gets_no_row_and_keeps_the_numbers(
 
 #[test]
 fn a_scrolled_page_says_where_it_is_in_one_line() {
-    let at = |scroll: Value| {
+    let at = |scroll: Value, previous: Option<&StoredTabObservation>| {
         let mut page = page(json!([{"backendNodeId": 1, "role": "button", "name": "Save"}]));
         page["scroll"] = scroll;
-        page
+        page_text(&page, previous)
     };
-    let first = page_text(&at(json!({"x": 0, "y": 1200.4, "maxY": 5400})), None);
+    let first = at(json!({"x": 0, "y": 1200.4, "maxY": 5400}), None);
     assert_eq!(text_of(&first), "scroll: y=1200/5400\n[1] button \"Save\"");
-    let still = at(json!({"x": 0, "y": 1200, "maxY": 5400}));
-    let still = page_text(&still, Some(&first.snapshot));
+    let still = json!({"x": 0, "y": 1200, "maxY": 5400});
+    let still = at(still, Some(&first.snapshot));
     assert_starts(&still, "no change since ");
-    let moved = at(json!({"x": 40, "y": 2000, "maxX": 80, "maxY": 5400}));
-    let moved = page_text(&moved, Some(&still.snapshot));
+    let moved = json!({"x": 40, "y": 2000, "maxX": 80, "maxY": 5400});
+    let moved = at(moved, Some(&still.snapshot));
     assert_starts(&moved, "scroll: y=2000/5400 x=40/80\nno change since ");
+    // The last ones do not scroll, or their backend only says that boxes count from the viewport.
     let cases = json!([
         [{"x": 0, "y": 700}, "scroll: y=700"],
         [{"x": 0, "y": 0, "maxY": 900}, "scroll: y=0/900"],
-        // A page that does not scroll, or a backend that only says its boxes count from the viewport.
         [{"x": 0, "y": 0, "maxX": 0, "maxY": 0}, null],
         [{"x": 0, "y": 0}, null],
         [{"x": null, "y": "9"}, null],
         [null, null],
     ]);
     for case in list(&cases) {
-        let built = page_text(&at(case[0].clone()), None);
-        let line = text_of(&built).lines().next().unwrap();
-        let scroll = line.starts_with("scroll:").then_some(line);
+        let built = at(case[0].clone(), None);
+        let scroll = text_of(&built)
+            .lines()
+            .find(|line| line.starts_with("scroll:"));
         assert_eq!(scroll, case[1].as_str(), "{case}");
     }
 }
