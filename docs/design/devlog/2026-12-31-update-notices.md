@@ -23,3 +23,11 @@ The two changed trigger expectations failed in both unit projects on the origina
 NOT RUN: packaged relaunch or installation on a live app. Verification uses the isolated demo and updater tests.
 
 Pre-PR review on `bcef9f9a91d0` found a missed draft veto. An isolated target selection probe failed with only the main window, then passed with main and popout included and an unrelated URL excluded. Restart preparation, cancellation and updater broadcasts now select the same app windows. Snapshot and passkey broadcasts remain main-only. Both existing renderer draft tests passed, including a second renderer blocking restart and releasing the first.
+
+## Ready prompt revision
+
+The centered prompt at `3d4b7a3407251253ae58d8267b85ad5c4c2f8ea1` blocked the workspace.
+Use the shared non-modal popover on trigger press. Position it to the right of the rail or offline button and under the title-bar button in a popout.
+The extended restart test failed on the previous head and the first revision passed 81 focused web tests.
+Browser inspection then showed that clicking the conversation can dismiss through focusout before outside-press. Restoring focus after that event preserved Tab exit through the focus guard. Rechecked the outside click, Enter, Escape and edge widths of 296, 320 and 385 CSS pixels.
+NOT RUN: real install and packaged restart. Exact-head validation and screenshots are recorded on the PR.

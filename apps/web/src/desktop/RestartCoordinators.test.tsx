@@ -169,7 +169,7 @@ describe("Slice U1 — Frontier Restart UX & Store Convergence", () => {
     view.unmount();
     unsub();
   });
-  it("shows a ready update and guards restart at 499ms, allowing it at 500ms", async () => {
+  it("opens only on press, dismisses with Escape and guards restart for 500ms on every open", async () => {
     let now = 1000;
     const install = vi.fn(async () => ({ accepted: true, completed: false, state: makeState() }));
     const { store, unsub } = subscribedStore(() => ({
@@ -179,7 +179,20 @@ describe("Slice U1 — Frontier Restart UX & Store Convergence", () => {
     }));
     await store.refresh();
     const view = mount(<UpdateButton store={store} nowMs={() => now} />);
-    act(() => view.container.querySelector<HTMLButtonElement>("[data-fleet-update-trigger]")!.click());
+    const trigger = view.container.querySelector<HTMLButtonElement>("[data-fleet-update-trigger]")!;
+    await act(async () => trigger.focus());
+    expect(document.querySelector("[data-update-ready-restart]")).toBeNull();
+    await act(async () => trigger.click());
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    expect(trigger.closest("[inert]")).toBeNull();
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+    await act(async () => {
+      document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(trigger);
+    now += 1000;
+    await act(async () => trigger.click());
     const button = document.querySelector<HTMLButtonElement>("[data-update-ready-restart]");
     expect(button).not.toBeNull();
     now += 499;
