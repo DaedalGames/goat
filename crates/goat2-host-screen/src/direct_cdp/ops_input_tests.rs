@@ -313,17 +313,12 @@ async fn b6_rich_editor_file_chooser_canvas_dpr_and_lit_shadow_dom() {
     // Closed-shadow non-editable button refuses set_value with field_mismatch without mutating.
     let closed_btn = els
         .iter()
-        .find(|e| {
-            e["name"].as_str() == Some("Closed Only Btn")
-                || e["text"].as_str() == Some("Closed Only Btn")
-        })
+        .find(|e| e["name"] == "Closed Only Btn" || e["text"] == "Closed Only Btn")
         .expect("closed shadow button");
-    let bad_closed_set = send(
-        &port,
-        json!({"op": "set_value", "tabRef": tab, "target": {"kind": "ref", "elementRef": {"backendNodeId": closed_btn["backendNodeId"]}}, "text": "nope"}),
-    )
-    .await;
-    assert_eq!(refusal(bad_closed_set), "field_mismatch");
+    let closed =
+        json!({"kind": "ref", "elementRef": {"backendNodeId": closed_btn["backendNodeId"]}});
+    let nope = json!({"op": "set_value", "target": closed, "text": "nope"});
+    assert_eq!(refusal(run_op(&port, &tab, nope).await), "field_mismatch");
 
     // 2. ContentEditable rich editor: set_value clears "old" and replaces via real Enter/Tab + NFC Korean.
     let nfd_korean: String = "한글".nfd().collect();
