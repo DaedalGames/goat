@@ -74,3 +74,12 @@ NOT RUN: Full workspace builds and paired device E2E. The lane uses focused
 crate checks and native headless previews. Local heavy-build preflight found
 no kache or OpenSSL development headers. The scoped Rust build uses the
 installed GCC library directory for the C++ runtime.
+
+## Card ordering across reloads
+
+At `b3c52744e6` review traced two further orderings on iOS. A profile reload
+could reintroduce a stale title and an earlier rename response could hide a
+later manual card. Use the latest accepted card throughout a bot's open and
+closed chats. A gated service test delivers two manual cards before the RPC
+returns. The live client test refreshes the profile after an out-of-order card.
+Android reported all three focused tab and edit cases green at this commit.

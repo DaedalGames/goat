@@ -196,12 +196,13 @@ public final class GoatBotFullViewModel {
     struct ChatTitle {
         let text: String
         let sequence: UInt64
-        let awaitingRename: Bool
+        enum Origin { case pendingRename, person, other }
+        let origin: Origin
     }
     var chatCardTitles: [String: ChatTitle] = [:]
 
-    func keepingRename(_ chat: GoatBotChat) -> GoatBotChat {
-        guard let name = chatCardTitles[chat.id], name.awaitingRename else { return chat }
+    func withCardTitle(_ chat: GoatBotChat) -> GoatBotChat {
+        guard let name = chatCardTitles[chat.id], name.text != chat.title else { return chat }
         return GoatBotChat(id: chat.id, title: name.text)
     }
 
@@ -416,7 +417,7 @@ public final class GoatBotFullViewModel {
                matchesSeededBot(first, seededBotID: seededBotID, seededMachineID: seededMachineID),
                first.chats.first?.id == seededChatID {
                 bot = first
-                chats = first.chats.map { keepingRename($0) }
+                chats = first.chats.map { withCardTitle($0) }
                 if activeModelState == nil {
                     activeModelState = first.modelState
                 }

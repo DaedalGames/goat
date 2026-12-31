@@ -412,31 +412,23 @@ extension GoatBotFullViewModel {
 
     private func syncChatTitles(from threads: [ThreadSummary], rawChatIDs: Set<String>) {
         guard let machine = bot?.machineID ?? requestedMachineID else { return }
-        var changed: [String: String] = [:]
         for thread in threads where thread.machineID == machine {
             let id = HostScopedThreadID.rawThreadID(from: thread.id)
             guard rawChatIDs.contains(id), let title = BotL10n.ownTitle(thread.title, source: thread.titleSource) else { continue }
             let previous = chatCardTitles[id]
             guard thread.cardSequence >= (previous?.sequence ?? 0) else { continue }
-            if let previous, previous.awaitingRename {
+            let manual = thread.titleSource == "person"
+            if let previous, previous.origin == .pendingRename {
                 // Card updates can lag the RPC. A newer manual rename can also subsume its echo.
                 guard thread.cardSequence > previous.sequence || thread.cardSequence == 0,
-                      thread.titleSource == "person" || (thread.titleSource == nil && title == previous.text) else { continue }
+                      manual || (thread.titleSource == nil && title == previous.text) else { continue }
             } else if previous?.text == title && previous?.sequence == thread.cardSequence {
                 continue
             }
-            chatCardTitles[id] = ChatTitle(text: title, sequence: thread.cardSequence, awaitingRename: false)
-            if previous?.text != title { changed[id] = title }
+            chatCardTitles[id] = ChatTitle(text: title, sequence: thread.cardSequence, origin: manual ? .person : .other)
         }
-        guard !changed.isEmpty else { return }
-        for index in chats.indices {
-            let chat = chats[index]
-            if let title = changed[chat.id], title != chat.title { chats[index] = GoatBotChat(id: chat.id, title: title) }
-        }
-        for index in recentlyClosedChats.indices {
-            let id = recentlyClosedChats[index].id
-            if let title = changed[id] { recentlyClosedChats[index] = GoatBotChat(id: id, title: title) }
-        }
+        let updated = chats.map { withCardTitle($0) }
+        if updated != chats { chats = updated }
     }
 
     /// Synchronizes Bot Home work threads, paired machines summary, and live background active-work
