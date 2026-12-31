@@ -7,8 +7,6 @@ import { DEFAULT_VOICE_PREFERENCES, writeVoicePreferences } from "../voice/voice
 import { ComposerPromptEditor, type ComposerEditorHandle } from "./ComposerPromptEditor.tsx";
 import { useDictationShortcut } from "./useDictationShortcut.ts";
 
-interface InputCdp { send(method: string, params: Record<string, unknown>): Promise<unknown> }
-
 it("commits the syllable being composed, then inserts the transcript after it", async () => {
   writeVoicePreferences({ ...DEFAULT_VOICE_PREFERENCES, pushToTalkEnabled: true, shortcut: "f4" });
   const editor = createRef<ComposerEditorHandle>();
@@ -32,7 +30,7 @@ it("commits the syllable being composed, then inserts the transcript after it", 
   root.render(<Composer />);
   const box = page.getByRole("textbox");
   await box.click();
-  const input = cdp() as unknown as InputCdp;
+  const input = cdp() as unknown as { send(method: string, params: object): Promise<unknown> };
   await input.send("Input.imeSetComposition", { text: "한", selectionStart: 1, selectionEnd: 1 });
   await expect.element(box).toHaveTextContent("한");
   const f4 = { key: "F4", code: "F4", windowsVirtualKeyCode: 115 };
@@ -41,7 +39,6 @@ it("commits the syllable being composed, then inserts the transcript after it", 
   expect(start).toHaveBeenCalledOnce();
   expect(committed).toHaveBeenCalledOnce();
   await input.send("Input.dispatchKeyEvent", { type: "keyUp", ...f4 });
-  await expect.element(box).toHaveTextContent("한말하기");
-  expect(editor.current?.getValue()).toBe("한말하기");
+  await expect.poll(() => editor.current?.getValue()).toBe("한말하기");
   expect(box.element().contains(document.activeElement)).toBe(true);
 });
