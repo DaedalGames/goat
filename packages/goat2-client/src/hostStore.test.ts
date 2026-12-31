@@ -109,14 +109,14 @@ describe("hostStore apply", () => {
     const scrub = line(3, { type: "secret.scrubbed", inputIds: ["i1"], replacements: 1 });
     const caughtUp = (subId: string, seq: number) => ({ type: "thread_caught_up", subId, threadId: "t", cursor: { epoch: "e", seq } }) as HostFrame;
     const batch = (subId: string, ...lines: LogLine[]) => ({ type: "thread_event_batch", subId, threadId: "t", lines }) as HostFrame;
-    const live: HostState = { ...run(withSub(), ev(said(1, "key SECRET")), caughtUp("s1", 1)), toolOutput: { t: { cmd: { base: 0, text: "SECRET" } as never } } };
-    const reopened = (s: HostState): HostState => ({ ...s, threads: { t: planThreadSubscribe({ ...s.threads.t!, subId: "s1" }, s.cards).view } });
+    const live: HostState = { ...run(withSub(), ev(said(1, "key SECRET")), ev(line(2, { type: "user.notified", runId: "r", kind: "result", source: "session", text: "SECRET" })), caughtUp("s1", 2)), toolOutput: { t: { cmd: { base: 0, text: "SECRET" } as never } } };
+    const reopened = (s: HostState): HostState => ({ ...s, threads: { t: planThreadSubscribe({ ...s.threads.t!, subId: "s1" }, s.cards, { keep: true }).view } });
     const cached = (cards: Record<string, ThreadCard>) => reopened(hydrateCachedState({ cards, bots: {}, lines: { t: [said(1, "key SECRET")] } }, 8).state);
     // Lines without a cursor, from a cache without the card or a first replay that was cut off, cannot be checked.
     for (const state of [cached({}), reopened(run(withSub(), ev(said(1, "key SECRET"))))]) expect(state.threads.t?.lines).toEqual([]);
     const older = (type: "history_backfill" | "page") => ({ type, reqId: "b", threadId: "t", lines: [scrub], hasMore: false }) as unknown as HostFrame;
     const restored = cached({ t: { ...card("t", 1), epoch: "e" } as ThreadCard });
-    for (const [state, frame] of [[live, ev(scrub)], [live, batch("s1", said(2, "more"), scrub)], [restored, ev(scrub)], [live, older("history_backfill")], [live, older("page")]] as const) {
+    for (const [state, frame] of [[live, ev(scrub)], [live, batch("s1", scrub, said(4, "more"))], [restored, ev(scrub)], [live, older("history_backfill")], [live, older("page")]] as const) {
       const { state: dropped, outgoing } = apply(state, frame);
       expect(JSON.stringify([dropped.threads, dropped.toolOutput])).not.toContain("SECRET");
       expect(outgoing).toMatchObject([{ type: "unsubscribe", subId: "s1" }, { type: "subscribe_thread", threadId: "t", after: null }]);

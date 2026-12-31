@@ -18,12 +18,13 @@ The next save of the cache then replaces the copy on disk.
 - The whole view is read again, because queued inputs, checkpoints and folded turns can hold the same text as the named lines.
 
 **Known limits.** A thread that is not open hears of the change only when it is opened, so its cached copy stays until then. The
-prompt history of the composer still keeps what was sent. A fork does not hear of a change in its parent. Pages of older history
+prompt history of the composer still keeps what was sent. A bot thread whose lines were dropped for want of a cursor keeps its
+remembered results in memory, where they are only compared and never shown or saved. A fork does not hear of a change in its parent. Pages of older history
 have to be loaded again. An agent cursor that hides during the reread can stay until its next update. The native clients do not
 handle the event yet. No host sends the event at the commit above. The host has to finish the rewrite before it appends the event.
 
 **Proof.** The suite of `@goat2/client`. Each of these deliberate breaks made a test fail: no stop condition, the old subscription id,
-no marker from the cached cursor, lines kept without a cursor, a lost machine, an ignored backfill, an ignored page, and tool output
+no marker from the cached cursor, lines kept without a cursor, a lost machine, bot results that were kept, an ignored backfill, an ignored page, and tool output
 that was kept.
 
 NOT RUN: a live host that removes a secret, because none does yet. Rust checks, because no Rust file changed.

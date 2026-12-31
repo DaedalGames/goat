@@ -25,7 +25,7 @@ function threadLines(frame: HostFrame) {
 
 /**
  * secret.scrubbed means that the host rewrote earlier lines, so every copy read before it may still show the secret. The
- * view drops them all and subscribes again without a cursor. The new replay has the same line, which is then not newer
+ * view drops them all, the remembered bot results too, and subscribes again without a cursor. The new replay has the same line, which is then not newer
  * than what was read, so it does not start another one. Null when the frame needs no reread.
  */
 export function rereadScrubbedThread(state: HostState, frame: HostFrame): ApplyResult | null {
@@ -34,11 +34,11 @@ export function rereadScrubbedThread(state: HostState, frame: HostFrame): ApplyR
   const view = state.threads[frame.threadId];
   if (!view?.subId || scrubbed.seq <= (readThroughSeq(view) ?? scrubbed.seq)) return null;
   if ("subId" in frame && frame.subId !== view.subId) return null;
-  const emptied = resetThreadView(view);
+  const resetCount = view.resetCount + 1;
   // A new id, so that frames still on their way for the old subscription are dropped.
-  const subId = view.subId.split("~")[0] + "~" + emptied.resetCount;
+  const subId = view.subId.split("~")[0] + "~" + resetCount;
   const owner = "machine" in frame ? frame.machine : undefined;
-  const plan = planThreadSubscribe({ ...emptied, subId }, state.cards, owner ? { owner } : undefined);
+  const plan = planThreadSubscribe({ ...emptyThread(view.threadId, subId), resetCount }, state.cards, owner ? { owner } : undefined);
   return {
     state: dropToolOutput({ ...state, threads: { ...state.threads, [view.threadId]: plan.view } }, view.threadId),
     outgoing: [{ type: "unsubscribe", subId: view.subId }, ...(plan.frame ? [plan.frame] : [])],
