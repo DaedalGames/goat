@@ -224,20 +224,19 @@ function useAppRender(props: GoatAppFrameProps) {
       bridgeHandle: openRender.bridgeHandle ?? "",
       frameGeneration: openRender.frameGeneration,
       renewSession: async () => {
-        const installed = await getGoatApp(appId, resolveAppsHttpTransport());
-        if (!installed.ok) return null;
-        // What was taken away or replaced stays so for this page.
-        if (pageKey(installed.value) !== pageKey(app)) {
-          void goatAppsStore.refresh();
+        const again = await openGoatAppRender(appId, artifactRenderShell(), { transport: resolveAppsHttpTransport() });
+        if (!again.ok) {
+          if (again.code === "network_error" || again.code === "host_unavailable") throw new Error(again.code);
           return null;
         }
-        const again = await openGoatAppRender(appId, artifactRenderShell(), { transport: resolveAppsHttpTransport() });
-        if (!again.ok) return null;
+        // Asked after the new session exists, so that a right that was taken away meanwhile counts.
+        const installed = await getGoatApp(appId, resolveAppsHttpTransport());
         const { bridgeHandle, frameGeneration, versionId, capabilities } = again.value;
         // The page on screen has to be the same app with the same rights. Any other opens as a new page.
-        const same = versionId === openRender.versionId && JSON.stringify(capabilities) === JSON.stringify(openRender.capabilities);
+        const same = installed.ok && pageKey(installed.value) === pageKey(app) && versionId === openRender.versionId && JSON.stringify(capabilities) === JSON.stringify(openRender.capabilities);
         if (!same || !bridgeHandle || !iframe.isConnected) {
           void closeGoatAppRender(appId, frameGeneration, resolveAppsHttpTransport());
+          void goatAppsStore.refresh();
           return null;
         }
         generation.current = frameGeneration;

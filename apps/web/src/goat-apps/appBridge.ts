@@ -22,6 +22,9 @@ function readKvChangedEvent(raw: unknown): KvChangedEvent | null {
   return { key: ev.key, rev: ev.rev, op, source };
 }
 
+/** The host ends a session when it starts again, after an hour, and when the app changes. Only the last one ends the page. */
+const isSessionLost = (code: unknown) => code === "forbidden" || code === "stale_frame";
+
 /** What lets this window speak to the host for one page. */
 export interface FrameSession {
   readonly bridgeHandle: string;
@@ -30,9 +33,11 @@ export interface FrameSession {
 
 export interface StorageEventsLoopOptions extends FrameSession {
   readonly base: string;
-  /** Asks for a new session after the host said that it does not know this one. Null: the page has ended. */
+  /** Asks for a new session after the host refused this one. Null: the page has ended. It fails while nobody can tell. */
   readonly renew?: ((unknown: FrameSession) => Promise<FrameSession | null>) | undefined;
   readonly fetcher?: typeof fetch | undefined;
+  /** The host ended the page, and nothing more is heard. */
+  readonly onEnd?: (() => void) | undefined;
   readonly onKvChanged: (ev: KvChangedEvent) => void;
   readonly onAppToolCall: (call: AppToolCallEvent) => void;
   readonly retryDelayMs?: number | undefined;
@@ -85,9 +90,8 @@ export function startAppStorageEventsLoop(options: StorageEventsLoopOptions): ()
         if (stopped || controller.signal.aborted) return;
         if (response.status === 401 || response.status === 403 || response.status === 404) {
           const refusal = (await response.json().catch(() => null)) as { readonly code?: unknown } | null;
-          const next = refusal?.code === "forbidden" ? await options.renew?.(session) : null;
-          // The host ended this page, or a newer one took its place.
-          if (!next) return;
+          const next = isSessionLost(refusal?.code) ? await options.renew?.(session) : null;
+          if (!next) return options.onEnd?.();
           session = next;
           since = 0;
           continue;
@@ -141,7 +145,7 @@ export interface AttachGoatAppBridgeOptions {
   readonly base: string | null;
   readonly bridgeHandle: string;
   readonly frameGeneration: number;
-  /** A new session for the same page. The host forgets the old one when it starts again, and after some hours. */
+  /** A new session for the same page. Null: the app is another one now. It fails while the host does not answer. */
   readonly renewSession?: (() => Promise<FrameSession | null>) | undefined;
   readonly fetcher?: typeof fetch | undefined;
   readonly rpcTransport?: AppsHttpTransport | null | undefined;
@@ -182,8 +186,7 @@ export function attachGoatAppBridge(
     if (now.bridgeHandle !== unknown.bridgeHandle) return now;
     const asked = options.renewSession?.() ?? Promise.resolve(null);
     session = asked.then((next) => next ?? now, () => now);
-    const next = await session;
-    return next === now ? null : next;
+    return asked;
   };
 
   let stopEventsPoll: (() => void) | null = null;
@@ -193,13 +196,14 @@ export function attachGoatAppBridge(
     Boolean(options.bridgeHandle) &&
     (options.storageAllowed || options.toolsAllowed !== false);
 
-  const startPollIfNeeded = () => {
+  const startPollIfNeeded = ({ bridgeHandle, frameGeneration }: FrameSession = options) => {
     if (!shouldPoll || stopEventsPoll !== null || !options.base) return;
     stopEventsPoll = startAppStorageEventsLoop({
       base: options.base,
-      bridgeHandle: options.bridgeHandle,
-      frameGeneration: options.frameGeneration,
+      bridgeHandle,
+      frameGeneration,
       renew,
+      onEnd: () => { stopEventsPoll = null; },
       fetcher,
       retryDelayMs: options.pollRetryDelayMs,
       onKvChanged: dispatchKv,
@@ -228,10 +232,12 @@ export function attachGoatAppBridge(
       const send = ({ bridgeHandle, frameGeneration }: FrameSession) => forwardStorageCall(fetcher, options.base, bridgeHandle, frameGeneration, message);
       const now = await session;
       const answer = await send(now);
-      // The host refuses a session it does not know before it reads or writes anything, so the same call can come again.
-      if (answer.ok || answer.code !== "forbidden") return answer;
-      const next = await renew(now);
-      return next ? send(next) : answer;
+      // The host refuses a lost session before it reads or writes anything, so the same call can come again.
+      if (answer.ok || !isSessionLost(answer.code)) return answer;
+      const next = await renew(now).catch(() => null);
+      if (!next) return answer;
+      startPollIfNeeded(next);
+      return send(next);
     },
     subscribeKvChanged: (listener) => {
       kvListeners.add(listener);

@@ -106,7 +106,7 @@ describe("GOAT Apps Shell Bridge v2 + /api/artifacts/storage/events long-poll (C
       const body = (init?.body ? JSON.parse(String(init.body)) : {}) as Record<string, unknown>;
       const auth = new Headers(init?.headers).get("authorization");
 
-      if (auth === "Bearer handle-before-the-host-restarted") return Response.json({ code: "forbidden" }, { status: 403 });
+      if (auth === "Bearer handle-before-the-host-restarted") return Response.json({ code: "stale_frame" }, { status: 403 });
       if (url.endsWith("/api/apps/rpc/tool_result")) {
         toolResultsPosted.push({ url, auth, body: body as unknown as AppToolResultPayload });
         delivered.resolve();
