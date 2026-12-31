@@ -579,6 +579,7 @@ it("keeps an open page when someone else changes its app, until the person loads
   let isListed = true;
   let isOlderHost = false;
   let heldList: Promise<void> | undefined;
+  let lost = Promise.withResolvers<void>();
   let installed: InstalledGoatApp = { ...app, revision };
   /** What the host has after the next change of the app. */
   const becomes = (next: InstalledGoatApp) => { installed = { ...next, revision: ++revision, ...(isOlderHost && { revision: undefined }) }; };
@@ -596,11 +597,16 @@ it("keeps an open page when someone else changes its app, until the person loads
         await held;
         return answer;
       }
+      if (String(url).endsWith("/events")) {
+        await lost.promise;
+        lost = Promise.withResolvers();
+        return Response.json({ code: "stale_frame" }, { status: 403 });
+      }
       if (String(url).endsWith("/close")) { closed.push(JSON.parse(String(init?.body)).frameGeneration); return Response.json({}); }
       if (String(url).endsWith("index.html")) return new Response(
         `<textarea></textarea><script>goat.sidebar.setItems([{id:'row',title:'${installed.bundleId}'}]);
         onmessage=()=>parent.postMessage({marker:'typed',data:document.querySelector('textarea').value},'*');</script>`, { headers: { "Content-Type": "text/html" } });
-      return Response.json({ ...render, frameGeneration: ++generation, ...(!isOlderHost && { app: installed }) });
+      return Response.json({ ...render, frameGeneration: ++generation, ...(isOlderHost ? { bridgeHandle: "b" + generation, capabilities: { ...render.capabilities, storage: true } } : { app: installed }) });
     } });
     await goatAppsStore.refresh();
     root.render(createElement(Fragment, null, createElement(SidebarPin, { app }),
@@ -720,6 +726,11 @@ it("keeps an open page when someone else changes its app, until the person loads
     list.resolve();
     await overtaken;
     for (const addresses of [[], ["https://a.test"], []]) await again(() => change(reach(true, ...addresses)));
+    // Another order of the addresses can be all that is left of one that came and went. A page whose session ended is not
+    // taken for the same one then.
+    await again(() => change(reach(true, "https://a.test", "https://b.test")));
+    becomes(reach(true, "https://b.test", "https://a.test"));
+    await again(() => lost.resolve());
     isOlderHost = false;
     await change(reach(false));
     await next();

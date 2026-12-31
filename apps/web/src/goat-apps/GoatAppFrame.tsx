@@ -34,9 +34,13 @@ export interface GoatAppFrameProps {
   readonly onChipAttached?: ((chip: ComposerAppChip) => void) | undefined;
 }
 
-/** The version and the rights that a page was loaded with. The host ends the page when one of them changes. */
+/**
+ * The version and the rights that a page was loaded with. The host ends the page when one of them changes.
+ * With an older host, which gives no revisions, another order of the addresses counts too.
+ */
 const pageKey = (app: InstalledGoatApp) => JSON.stringify([app.manifest.id, app.bundleId, app.source.commitSha,
-  app.permissions.storage, app.permissions.composerChip, reachOf(app).toSorted(), app.sidecarConsentAccepted, Boolean(app.manifest.runtime.remoteMcp)]);
+  app.permissions.storage, app.permissions.composerChip, app.revision === undefined ? reachOf(app) : reachOf(app).toSorted(),
+  app.sidecarConsentAccepted, Boolean(app.manifest.runtime.remoteMcp)]);
 
 /** Needs the id of the app as its key. */
 export function GoatAppFrame(props: GoatAppFrameProps) {
