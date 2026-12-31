@@ -108,9 +108,10 @@ export function UpdateButton({ fleet, side = "right", store = sharedDesktopUpdat
             {t(state?.installPolicy === "install-on-quit" ? "desktop.readySnooze.quit" : "desktop.readySnooze.idle", { version })}
           </p>
           <div className="mt-3 flex flex-wrap justify-end gap-2">
-            <Button type="button" size="sm" variant="outline" onClick={() => { void updateReadySnooze.snooze(version); }}>{t("desktop.readySnooze.later")}</Button>
+            <Button type="button" size="sm" variant="outline" onClick={() => { closeMenuRequest(); void updateReadySnooze.snooze(version); }}>{t("desktop.readySnooze.later")}</Button>
             <Button type="button" size="sm" data-update-ready-restart="" disabled={desktop.restartingPending} onClick={() => {
               if (!prompt || nowMs() - prompt.since < 500 || store.getSnapshot() !== state || updateReadySnooze.getSnapshot() !== snooze) return;
+              closeMenuRequest();
               void desktop.installUpdate();
             }}>{t("desktop.readySnooze.restart")}</Button>
           </div>
