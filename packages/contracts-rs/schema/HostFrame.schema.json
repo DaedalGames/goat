@@ -35790,7 +35790,7 @@
             },
             "target": {
               "$ref": "#/$defs/ScreenTabTarget",
-              "description": "Clicked first. The key goes out only when the focus landed there."
+              "description": "Clicked first. For an element the key goes out only when the focus landed there."
             }
           },
           "required": [

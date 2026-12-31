@@ -208,7 +208,7 @@ pub enum ScreenTabRequest {
         #[ts(optional)]
         #[schemars(with = "Vec<ScreenTabModifier>")]
         modifiers: Option<Vec<ScreenTabModifier>>,
-        /// Clicked first. The key goes out only when the focus landed there.
+        /// Clicked first. For an element the key goes out only when the focus landed there.
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",

@@ -104,8 +104,12 @@ Key for a field (seventh pull request):
 - A desktop without `browser_field_writes` never gets a key with a target.
 - Late effects of the click get 50 ms to show before that look, as they had when the click was a call of its own. What shows later
   can still count for the key.
-- A dialog, another page or a moved focus is looked for once more right before the key. A review found that a dialog in that
-  moment swallowed the key, and the answer was confirmed.
+- The direct engine looks for a dialog and a moved focus once more right before the key. A review found that a dialog in that
+  moment swallowed the key, and the answer was confirmed. Desktop checks the focus of the target there, which also finds a dialog.
+- A point has no element whose focus could be checked. After a click on a point the direct engine looks for another page instead.
+  Desktop does not, so there the key can reach the page that the click opened.
+- A key for a password field in a frame of another site is refused and nothing is sent, because typing there is. The two calls
+  allowed it. A key without a target still works after the fill.
 - A canvas or the page itself cannot hold the focus, so a key for it is refused after the click. It needs a click and a key without
   a target.
 - The low-level `press_key` and the steps of `tab.batch` used to ignore a target. They now click it.

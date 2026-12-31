@@ -323,7 +323,8 @@ pub(super) async fn run_press_key(
         if handle.with_tab(|tab| tab.dialog.is_some()) == Some(true) {
             return effect.fail("dialog_open");
         }
-        if page() != document {
+        // A point names no element whose focus would tell. Without a target the key goes to whatever is there.
+        if element.is_none() && effect.started && page() != document {
             return effect.fail("stale_reference");
         }
         if check_focus(&on, element).await.is_err() {
