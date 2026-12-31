@@ -441,6 +441,23 @@ pub(crate) fn parse_procargs2(record: &[u8]) -> ArgsAndEnv {
     (argv, env)
 }
 
+/// `/proc/<pid>/stat`: the state (field 3), the parent (field 4), the process group (field 5) and the start time since
+/// boot (field 22). Bytes, because the kernel cuts the name in field 2 at 15 of them, in the middle of a character too.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn parse_stat(stat: &[u8]) -> Option<(u8, i32, i32, u64)> {
+    let name_end = stat.iter().rposition(|byte| *byte == b')')?;
+    let fields: Vec<&str> = std::str::from_utf8(stat.get(name_end + 1..)?)
+        .ok()?
+        .split_whitespace()
+        .collect();
+    Some((
+        *fields.first()?.as_bytes().first()?,
+        fields.get(1)?.parse().ok()?,
+        fields.get(2)?.parse().ok()?,
+        fields.get(19)?.parse().ok()?,
+    ))
+}
+
 #[cfg(target_os = "linux")]
 mod os {
     use super::{Found, Info};
@@ -464,20 +481,8 @@ mod os {
         Some(pids)
     }
 
-    /// `/proc/<pid>/stat`: the state (field 3), the parent (field 4), the process group (field 5) and the start time
-    /// since boot (field 22).
     fn stat(pid: i32) -> Option<(u8, i32, i32, u64)> {
-        let text = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-        let fields: Vec<&str> = text
-            .get(text.rfind(')')? + 1..)?
-            .split_whitespace()
-            .collect();
-        Some((
-            *fields.first()?.as_bytes().first()?,
-            fields.get(1)?.parse().ok()?,
-            fields.get(2)?.parse().ok()?,
-            fields.get(19)?.parse().ok()?,
-        ))
+        super::parse_stat(&std::fs::read(format!("/proc/{pid}/stat")).ok()?)
     }
 
     pub(super) fn info(pid: i32) -> Option<Info> {
@@ -673,7 +678,10 @@ mod tests {
                 .arg("-c")
                 .arg(format!("sleep 60; exit 0 # {entry}")),
         );
-        // Let the children exec (bounded): their arguments are read once they run their own image.
+        let mut expected = vec![by_env.id() as i32, by_line.id() as i32];
+        expected.sort_unstable();
+        // Let the children exec (bounded): their arguments are read once they run their own image, and until the shell's
+        // sleep does it still has the shell's.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         let mut searches = [Search {
             needle: Needle::new(&marker, None),
@@ -684,13 +692,11 @@ mod tests {
             let pass = super::scan(&mut searches);
             pids = pass.found.iter().map(|found| found.pid).collect::<Vec<_>>();
             pids.sort_unstable();
-            if pids.len() >= 2 {
+            if pids == expected {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(20)); // discipline-allow: test-fixed-sleep bounded poll interval inside a deadline loop
         }
-        let mut expected = vec![by_env.id() as i32, by_line.id() as i32];
-        expected.sort_unstable();
         for child in [&mut by_env, &mut by_line, &mut mention] {
             let _ = child.kill();
             let _ = child.wait();
@@ -818,6 +824,15 @@ mod tests {
         let wrapper =
             "/data/claude-processes/live/0f0e0d0c-aaaa-4bbb-8ccc-123456789abc/shell-prefix.sh";
         assert!(!bare.matches(&["/bin/sh", wrapper], &[] as &[&str]));
+    }
+
+    #[test]
+    fn a_stat_record_is_read_past_a_name_cut_inside_a_character() {
+        let mut stat = b"42 (a) R (".to_vec();
+        stat.extend_from_slice(&"\u{ac00}".as_bytes()[..2]);
+        stat.extend_from_slice(b") S 7 40 40 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 98765 0 0\n");
+        assert_eq!(super::parse_stat(&stat), Some((b'S', 7, 40, 98765)));
+        assert_eq!(super::parse_stat(b"42 (cut"), None);
     }
 
     #[test]

@@ -36,7 +36,7 @@ Baseline `c51068e496c` (2026-12-31).
    reclaimed at all.
 2. The tree is read while the CLI runs and before its input closes. Claude exits at the end of its input, and its
    children then look like any orphan. The read takes no arguments of any process and has no await in it, so a stop the
-   host gives up on cannot lose it.
+   host gives up on cannot lose it (2 to 3 ms with 1,077 processes).
 3. The tree is written into the launch record (`reclaimed`: the boot, then pid and kernel identity). The host drops an
    idle stop after three seconds and can die in the middle; Drop, the reaper and the next host then keep to the same
    tree. If it cannot be written, the record is removed: a leak is better than ending what the agent started.
@@ -74,4 +74,6 @@ NOT RUN: OrbStack itself (not installed on the test machine); a signed-in Claude
 
 - Linux memory scopes and Windows Job Objects still end detached descendants when an engine is reclaimed, for every
   engine. Next step: decide whether a reclaimed engine's scope should outlive it.
+- A process Claude starts only once its input has closed (a `SessionEnd` hook) and leaves behind is not in the tree and
+  stays. GOAT 1 had the same edge: it read the tree before it told the CLI to exit.
 - Why one of the five kills in the issue came after 60 minutes is unexplained.

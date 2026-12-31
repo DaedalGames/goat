@@ -26,15 +26,15 @@ if sys.argv[1:] == ["--version"]:
 RUN = r'''
 import fcntl, os, signal, subprocess, sys
 name, ready, run = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+if name == "member":
+    env = {key: value for key, value in os.environ.items() if key != "GOAT2_CLAUDE_CLI_MARKER"}
+    subprocess.run([sys.executable, "-c", "@LEAVE@", str(ready), sys.executable, "-c", run, "job", str(ready), run], env=env,
+                   pass_fds=[ready], check=True)
 lock = open(os.path.join("@DIR@", name + ".lock"), "a")
 fcntl.flock(lock, fcntl.LOCK_EX)
 lock.write("%d\n" % os.getpid())
 lock.flush()
 os.write(ready, b"%d\n" % os.getpid())
-if name == "member":
-    env = {key: value for key, value in os.environ.items() if key != "GOAT2_CLAUDE_CLI_MARKER"}
-    subprocess.run([sys.executable, "-c", "@LEAVE@", str(ready), sys.executable, "-c", run, "job", str(ready), run], env=env,
-                   pass_fds=[ready], check=True)
 if name == "supervisor":
     marked = dict(os.environ, GOAT2_CLAUDE_CLI_MARKER=os.environ["HELPER_MARKER"])
     for _ in range(5):
