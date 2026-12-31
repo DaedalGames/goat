@@ -265,6 +265,7 @@ describe("browserRuntime & auth: cross-browser detection and safe boot without C
     const local = new Map<string, unknown>();
     const reload = vi.fn();
     let foundTargets = (_targets: []): void => {};
+    let close = (_tabId: number): void => {};
     const start = async () => {
       const api = bareBrowserApi("a".repeat(32));
       const updates: Array<() => void> = [];
@@ -275,6 +276,7 @@ describe("browserRuntime & auth: cross-browser detection and safe boot without C
         debugger: { attach: vi.fn(), sendCommand: vi.fn(), onEvent: { addListener: vi.fn() }, onDetach: { addListener: vi.fn() }, getTargets: () => new Promise((resolve) => { foundTargets = resolve; }) },
         runtime: { ...api.runtime, reload, onUpdateAvailable: { addListener: (heard: () => void) => updates.push(heard) } },
         storage: { session: area(session), local: area(local) },
+        tabs: { ...api.tabs, query: async () => [{ id: 8 }, { id: 9 }], onRemoved: { addListener: (heard: typeof close) => { close = heard; } } },
         alarms: { ...api.alarms, onAlarm: { addListener: (heard: (alarm: { name: string }) => void) => alarms.push(heard) } },
       } as unknown as ChromeGlobalApi);
       const started = controller.start();
@@ -314,6 +316,8 @@ describe("browserRuntime & auth: cross-browser detection and safe boot without C
     await second.wake();
     expect(reload).toHaveBeenCalledOnce();
     await debuggerManager.handleDebuggerDetach({ tabId: 8 }, "canceled_by_user");
+    // Tab 10 closes while the extension restarts, tab 9 after it did.
+    for (const tabId of [9, 10]) await humanYield.triggerYield(tabId, "take_over_button", { alreadyDetached: true });
     await new Promise(setImmediate);
     second.controller.nativePort.disconnect();
     for (const startsBrowser of [false, true]) {
@@ -322,6 +326,11 @@ describe("browserRuntime & auth: cross-browser detection and safe boot without C
       await started;
       if (startsBrowser) await controller.startWithBrowser();
       expect([controller.humanYield.isPaused(8), controller.debuggerManager.isUserCanceled(8)]).toEqual([!startsBrowser, !startsBrowser]);
+      const paused = () => controller.humanYield.getPausedTabIds().sort();
+      expect(paused()).toEqual(startsBrowser ? [] : [8, 9]);
+      close(9);
+      await new Promise(setImmediate);
+      expect(paused()).toEqual(startsBrowser ? [] : [8]);
       controller.nativePort.disconnect();
     }
   });

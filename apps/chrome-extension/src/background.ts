@@ -351,6 +351,7 @@ export class BridgeController {
     api.tabs.onRemoved.addListener((tabId) => {
       void this.readyPromise.then(() => {
         this.debuggerManager.clearTab(tabId);
+        this.humanYield.clearTab(tabId);
         this.tabLifecycle.handleTabRemoved(tabId);
         this.downloadGuard.disarmTab(tabId);
       });

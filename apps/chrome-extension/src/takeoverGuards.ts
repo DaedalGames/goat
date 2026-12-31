@@ -80,14 +80,16 @@ export function buildAgentInputWindowScript(
 /**
  * Isolated-world Promise script evaluated with `Runtime.evaluate({ awaitPromise: true })`.
  * Resolves on a trusted press or key that is not the agent's own, or on the overlay "Take over" button. Scrolling
- * resolves it only in a popup window, which is there for one thing the person is asked to look at. During a command and its grace time one press of the kind that was sent counts as the agent's,
- * wherever it lands (zoom moves coordinates); after that only the exact press does, until it expires.
+ * resolves it only in a popup window, which is there for one thing the person is asked to look at. During a command and its
+ * grace time one press of the kind that was sent counts as the agent's, wherever it lands (zoom moves coordinates); after
+ * that only the exact press does, until it expires.
  */
 export function buildTrustedInputWatcherScript(isPopup = false): string {
   const types = JSON.stringify(isPopup ? [...PERSON_INPUT, "wheel"] : PERSON_INPUT);
   return `new Promise((resolve) => {
-    // The page outlives a detach, and so do its listeners: one from before would use up the agent's own presses.
-    globalThis.__goat2StopWatching?.();
+    // The page outlives a detach, and so do its listeners: one from before would use up the agent's own presses. An element
+    // of the page with that id would answer to the name as well.
+    if (typeof globalThis.__goat2StopWatching === "function") globalThis.__goat2StopWatching();
     // A detach in the middle of a click leaves these set, and they would hide the person's input.
     globalThis.__goat2AgentInputCount = 0;
     globalThis.__goat2AgentInputActive = globalThis.__goat2AgentInputUnknown = false;
@@ -142,13 +144,13 @@ export interface WatchedFrame {
 }
 
 const MAX_WATCHED_FRAMES = 64;
-/** Longest a frame may take to say what happened while the tab was released. */
+/** Longest a page or frame may take to say which frames it has, or what happened while the tab was released. */
 const FRAME_ANSWER_MS = 500;
 
 /** The first trusted input in a frame. The agent's own is told apart here, because a frame does not know what was sent. */
 function buildFrameWatcherScript(types: readonly string[]): string {
   return `new Promise((resolve) => {
-    globalThis.__goat2StopWatching?.();
+    if (typeof globalThis.__goat2StopWatching === "function") globalThis.__goat2StopWatching();
     const types = ${JSON.stringify(types)};
     const finish = (type) => {
       for (const each of types) window.removeEventListener(each, onInput, true);
@@ -266,12 +268,18 @@ export class FrameWatch {
   /** Whether a person acted in the page or its frames while the tab was released. Their listeners outlive the debugger. */
   async didPersonAct(tabId: number, frames: readonly WatchedFrame[]): Promise<boolean> {
     this.idle.delete(tabId);
+    const ask = (frame?: WatchedFrame) => this.deps.evaluate(tabId, "globalThis.__goat2PersonActed === true", false, frame).catch(() => undefined);
+    const answers = await Promise.all([undefined, ...frames].map(async (frame) => resultValue(await this.inTime(ask(frame)))));
+    return answers.includes(true);
+  }
+
+  /** The answer of a page or frame, or nothing from one that stands still: the tab's other commands wait behind it. */
+  async inTime<T>(answer: Promise<T>): Promise<T | undefined> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const late = new Promise<undefined>((resolve) => { timer = this.deps.clock.setTimeout(() => resolve(undefined), FRAME_ANSWER_MS); });
-    const ask = (frame?: WatchedFrame) => this.deps.evaluate(tabId, "globalThis.__goat2PersonActed === true", false, frame).catch(() => undefined);
-    const answers = await Promise.all([undefined, ...frames].map(async (frame) => resultValue(await Promise.race([ask(frame), late]))));
+    const first = await Promise.race([answer, late]);
     if (timer !== undefined) this.deps.clock.clearTimeout(timer);
-    return answers.includes(true);
+    return first;
   }
 }
 
@@ -290,6 +298,8 @@ export async function evaluateInFrame(api: DebuggerChromeApi, tabId: number, fra
 
 type WatchContext = Pick<SessionHelperContext, "api" | "attachedTabs" | "humanYield">;
 
+const sessionsOf = (ctx: WatchContext, tabId: number): readonly (string | undefined)[] => [undefined, ...(ctx.attachedTabs.get(tabId)?.childSessions.keys() ?? [])];
+
 /** Hears the person in the frames that the page, or a child session, has now. */
 export async function watchFrames({ api, humanYield }: WatchContext, tabId: number, sessionId?: string): Promise<void> {
   // After a release the marks its listeners left are read first.
@@ -297,28 +307,35 @@ export async function watchFrames({ api, humanYield }: WatchContext, tabId: numb
   for (const frame of await framesOf(api, tabId, sessionId)) void humanYield.frames.watch(tabId, frame);
 }
 
+/** Watches a page whose document is new, and all its frames. */
+export async function watchPage(ctx: WatchContext, tabId: number, restored = false): Promise<void> {
+  await ctx.humanYield.mountOverlayAndWatch(tabId, restored);
+  for (const sessionId of sessionsOf(ctx, tabId)) void watchFrames(ctx, tabId, sessionId);
+}
+
 /** Starts to watch a tab that was just attached, unless a person acted in it while it was released: then it is theirs. */
 export async function watchAttachedTab(ctx: WatchContext, tabId: number): Promise<void> {
   const { api, humanYield } = ctx;
   const { frames } = humanYield;
-  const sessions = (): readonly (string | undefined)[] => [undefined, ...(ctx.attachedTabs.get(tabId)?.childSessions.keys() ?? [])];
   const tab = await api.getTab(tabId).catch(() => null);
   const win = tab ? await api.getWindow(tab.windowId).catch(() => null) : null;
   frames.setPopup(tabId, win?.type === "popup");
   if (frames.isReleasedIdle(tabId)) {
-    const known = await Promise.all(sessions().map((sessionId) => framesOf(api, tabId, sessionId)));
+    const known = await Promise.all(sessionsOf(ctx, tabId).map(async (sessionId) => (await frames.inTime(framesOf(api, tabId, sessionId))) ?? []));
     // Not awaited: letting go of the tab waits for this attachment.
     if (await frames.didPersonAct(tabId, known.flat())) return void humanYield.triggerYield(tabId, "trusted_click");
   }
-  await humanYield.mountOverlayAndWatch(tabId);
-  for (const sessionId of sessions()) void watchFrames(ctx, tabId, sessionId);
+  await watchPage(ctx, tabId);
 }
 
-/** Watches a frame that is new, or whose document is. An empty one never navigates, and writing into one ends its listeners. */
-export function watchNewFrame({ humanYield }: WatchContext, runtime: AttachedTabRuntime, sessionId: string | undefined, method: string, params: Record<string, unknown>): void {
+/** Watches a frame that is new, or whose document is. An empty one never navigates, and a script that writes a document anew ends its listeners. */
+export function watchNewFrame(ctx: WatchContext, runtime: AttachedTabRuntime, sessionId: string | undefined, method: string, params: Record<string, unknown>): void {
   const frameId = method === "Page.frameAttached" ? params["frameId"] : isRecord(params["frame"]) ? params["frame"]["id"] : undefined;
-  if (!/^Page\.(?:frameAttached|frameNavigated|documentOpened)$/u.test(method) || typeof frameId !== "string" || frameId === runtime.mainFrameId) return;
-  void humanYield.frames.watch(runtime.tabId, { frameId, ...(sessionId === undefined ? {} : { sessionId }) });
+  if (!/^Page\.(?:frameAttached|frameNavigated|documentOpened)$/u.test(method) || typeof frameId !== "string") return;
+  if (frameId !== runtime.mainFrameId) return void ctx.humanYield.frames.watch(runtime.tabId, { frameId, ...(sessionId === undefined ? {} : { sessionId }) });
+  if (method !== "Page.documentOpened") return;
+  ctx.humanYield.resetOverlayForNavigation(runtime.tabId);
+  void watchPage(ctx, runtime.tabId);
 }
 
 /** Longest Chrome may take to attach. Longer means the computer slept, and a person may be at the tab now. */
@@ -358,10 +375,11 @@ export class KeptPauses {
     await this.area.set({ [KEPT_PAUSES_KEY]: pauses }).catch(() => { this.last = ""; });
   }
 
-  async recall({ humanYield, debuggerManager }: PauseOwners): Promise<void> {
+  /** A tab that closed meanwhile is nobody's: a pause of it would hold back updates, and nobody could end it. */
+  async recall({ humanYield, debuggerManager }: PauseOwners, openTabs: readonly chrome.tabs.Tab[]): Promise<void> {
     const kept = (await this.area.get(KEPT_PAUSES_KEY))[KEPT_PAUSES_KEY];
     if (!isRecord(kept)) return;
-    const [paused, canceled] = [kept["paused"], kept["canceled"]].map((ids) => (Array.isArray(ids) ? ids.filter((id): id is number => typeof id === "number") : [])) as [number[], number[]];
+    const [paused, canceled] = [kept["paused"], kept["canceled"]].map((ids) => (Array.isArray(ids) ? ids.filter((id): id is number => openTabs.some((tab) => tab.id === id)) : [])) as [number[], number[]];
     humanYield.rehydratePausedTabs(paused);
     debuggerManager.rehydrateUserCanceledTabs(canceled);
     for (const tabId of [...paused, ...canceled]) this.recalled.add(tabId);

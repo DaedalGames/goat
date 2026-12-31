@@ -4,7 +4,7 @@
 import { mayForwardEvent, trackMainFrame } from "./cdpAllowlist.ts";
 import { capConsoleEvent } from "./consoleEventCaps.ts";
 import { ISOLATED_WORLD_NAME } from "./controlBar.ts";
-import { evaluateInFrame, watchAttachedTab, watchFrames, watchNewFrame, type WatchedFrame } from "./takeoverGuards.ts";
+import { evaluateInFrame, watchAttachedTab, watchFrames, watchNewFrame, watchPage, type WatchedFrame } from "./takeoverGuards.ts";
 import type { HumanYieldManager } from "./humanYield.ts";
 import type { ClockAdapter } from "./nativePort.ts";
 import { trackDialog } from "./tabCommandQueue.ts";
@@ -526,8 +526,7 @@ export function handleDebuggerEventHelper(
         ctx.revokeVaultForTabExceptUrl?.(tabId, frameUrl);
         ctx.bumpSurfaceGeneration(tabId, { markMustLookAgain: restoredUnasked(ctx, runtime, isBfCacheRestore) });
         ctx.humanYield.resetOverlayForNavigation(tabId);
-        void ctx.humanYield.mountOverlayAndWatch(tabId, isBfCacheRestore);
-        void watchFrames(ctx, tabId);
+        void watchPage(ctx, tabId, isBfCacheRestore);
       } else if (isBfCacheRestore) {
         ctx.bumpSurfaceGeneration(tabId, { markMustLookAgain: true });
       }

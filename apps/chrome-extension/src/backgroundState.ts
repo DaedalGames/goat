@@ -192,7 +192,7 @@ export async function rehydrateSessionStateHelper(deps: BridgeStateDeps): Promis
     const raw = await sessionArea.get(SESSION_STATE_KEY);
     const data = raw[SESSION_STATE_KEY];
     if (!isRecord(data)) {
-      await deps.keptPauses.recall(deps);
+      await deps.keptPauses.recall(deps, await deps.api.tabs.query({}));
       return;
     }
 

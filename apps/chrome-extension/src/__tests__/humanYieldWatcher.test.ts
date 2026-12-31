@@ -71,6 +71,10 @@ describe("the person taking over", () => {
     page.fire("pointerdown", { clientX: 5, clientY: 5 });
     expect(await page.yielded()).toEqual(["trusted_click"]);
     expect(page.watched()).toEqual([]);
+    // An element of the page with that id answers to the name.
+    page.run("globalThis.__goat2StopWatching = { id: '__goat2StopWatching' }");
+    page.reattach();
+    expect(page.watched()).toEqual(["keydown", "pointerdown"]);
   });
 
   it("is scrolling too in a popup window, but not the agent's, and leaves a mark for when nobody listens", async () => {
@@ -88,6 +92,7 @@ describe("the person taking over", () => {
     const onPerson = vi.fn();
     const frames = new FrameWatch({ clock, onPerson, evaluate: async (_tabId, script) => ({ result: { value: await page.run(script) } }) });
     const acts = async (type: string, event = {}) => { page.fire(type, event); await page.yielded(); return onPerson.mock.calls.length; };
+    page.run("globalThis.__goat2StopWatching = { id: '__goat2StopWatching' }");
     void frames.watch(10, { frameId: "sub" });
     expect(await acts("pointerdown", { isTrusted: false })).toBe(0);
     // The agent's press and gesture, then a press of the person right behind it.

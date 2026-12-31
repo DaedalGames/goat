@@ -514,6 +514,8 @@ export async function executeSendCommandLocked(
     assertWanted();
     ctx.humanYield.assertCommandAllowed(tabId, method, params, effect);
     const result = await ctx.api.sendCommand(target, method, commandParams(params, effect));
+    // What a person who took the tab does meanwhile is not for the agent to see.
+    if (method === "Page.printToPDF") ctx.humanYield.assertCommandAllowed(tabId, method, params, effect);
     if (method === "Network.enable") {
       runtime.hostEnabledNetwork = true;
     }

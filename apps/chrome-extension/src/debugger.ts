@@ -249,16 +249,19 @@ export class DebuggerManager {
   }
 
   /** An open question keeps the tab, because nobody could answer it otherwise. */
-  private async releaseTab(tabId: number): Promise<void> {
+  private async releaseTab(tabId: number, isInTurn: boolean): Promise<void> {
     const kept = (): boolean => {
       const runtime = this.attachedTabs.get(tabId);
       if (runtime === undefined || runtime.pendingDialogs.length === 0) return false;
-      this.resetIdleTimer(runtime);
+      this.resetIdleTimer(runtime, isInTurn);
       return true;
     };
     if (kept()) return;
     await this.queue.run(tabId, async () => {
-      if (!kept()) await this.detachLocked(tabId);
+      if (kept()) return;
+      if (!isInTurn) this.humanYield.frames.forget([tabId]);
+      else if (this.attachedTabs.has(tabId)) this.humanYield.frames.releasedIdle(tabId);
+      await this.detachLocked(tabId);
     });
   }
 
@@ -269,12 +272,14 @@ export class DebuggerManager {
 
   async notifyTurnEnded(tabIds?: readonly number[]): Promise<void> {
     this.humanYield.frames.forget(tabIds);
-    await Promise.all((tabIds ?? this.getAttachedTabIds()).map((tabId) => this.releaseTab(tabId)));
+    await Promise.all((tabIds ?? this.getAttachedTabIds()).map((tabId) => this.releaseTab(tabId, false)));
   }
 
-  /** The host went away: nothing it still waited for may run later. */
+  /** The host went away: nothing it still waited for may run later, and no turn goes on. */
   dropHostCommands(): void {
     this.queue.dropHostCommands();
+    this.humanYield.frames.forget();
+    for (const runtime of this.attachedTabs.values()) this.resetIdleTimer(runtime, false);
   }
 
   async sendCommand(
@@ -527,12 +532,11 @@ export class DebuggerManager {
     }
   }
 
-  private resetIdleTimer(runtime: AttachedTabRuntime): void {
+  private resetIdleTimer(runtime: AttachedTabRuntime, isInTurn = true): void {
     this.clearIdleTimer(runtime);
     runtime.idleTimer = this.clock.setTimeout(() => {
       runtime.idleTimer = null;
-      this.humanYield.frames.releasedIdle(runtime.tabId);
-      void this.releaseTab(runtime.tabId);
+      void this.releaseTab(runtime.tabId, isInTurn);
     }, IDLE_DETACH_MS);
   }
 

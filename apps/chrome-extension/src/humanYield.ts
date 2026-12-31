@@ -228,6 +228,8 @@ export class HumanYieldManager {
    * User clicks "Hand back": clear pause state, arm `mustLookAgain = true`, and emit `human.resume`.
    */
   handBack(tabId: number): void {
+    // What they did while they had the tab is no new takeover.
+    this.frames.forget([tabId]);
     this.pausedTabs.delete(tabId);
     this.mustLookAgainTabs.add(tabId);
     this.callbacks.onPauseStateChanged?.(this.getPausedTabIds());

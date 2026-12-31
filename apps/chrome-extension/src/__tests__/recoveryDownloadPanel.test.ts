@@ -1,11 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
-import { DebuggerManager, type DebuggerChromeApi } from "../debugger.ts";
 import { DOWNLOAD_CORRELATION_WINDOW_MS } from "../downloadCorrelation.ts";
 import { DownloadGuardManager, type DownloadsChromeApi } from "../downloads.ts";
-import { HumanYieldManager } from "../humanYield.ts";
 import type { DownloadEventFrame } from "../protocol.ts";
 import { AppModePopupFallbackManager, type PanelFallbackChromeApi } from "../uiPanelFallback.ts";
-import { UrlGuard } from "../urlGuard.ts";
 import { FakeClock, OWN_EXT_ID, makeDebuggerHarness, makeTab } from "./testHelpers.ts";
 
 describe("G2-EXT-4 P0: Respect user debugger cancel across restarts and withheld transitions", () => {
@@ -142,53 +139,20 @@ describe("G2-EXT-4 P1: Bounded 5 s FIFO download correlation", () => {
 
 describe("G2-EXT-4 P1: Non-blocking MV3 SW restart recovery on hung renderers", () => {
   it("recovers tab ownership via browser-process CDP commands without blocking on a hung renderer", async () => {
-    const clock = new FakeClock();
-    const urlGuard = new UrlGuard();
-    const tabs = new Map<number, chrome.tabs.Tab>([
-      [10, makeTab(10, "https://hung.example.com")],
-      [20, makeTab(20, "https://healthy.example.com")],
-    ]);
     const browserProcessMethods = new Set(["Target.getTargetInfo", "Target.setAutoAttach"]);
-    const sent: Array<{ tabId: number | undefined; method: string }> = [];
-
-    const api: DebuggerChromeApi = {
-      attach: async () => {},
-      detach: async () => {},
-      sendCommand: async (target, method) => {
-        sent.push({ tabId: target.tabId, method });
+    const target = (tabId: number, url: string) => ({ id: "tgt-" + tabId, type: "page", attached: true, tabId, extensionId: OWN_EXT_ID, title: "T", url });
+    const { dbg, sent } = makeDebuggerHarness({
+      tabs: new Map([[10, makeTab(10, "https://hung.example.com")], [20, makeTab(20, "https://healthy.example.com")]]),
+      targets: [target(10, "https://hung.example.com"), target(20, "https://healthy.example.com")],
+      drivenTabs: new Set([10, 20]),
+      sendCommandImpl: async ({ tabId }, method) => {
         // Tab 10 has a HUNG renderer: every renderer-process CDP command hangs forever!
-        if (target.tabId === 10 && !browserProcessMethods.has(method)) {
-          return new Promise<Record<string, unknown>>(() => {});
-        }
-        if (method === "Target.getTargetInfo") {
-          return { targetInfo: { targetId: `tgt-${target.tabId}`, type: "page" } };
-        }
+        if (tabId === 10 && !browserProcessMethods.has(method)) return new Promise<Record<string, unknown>>(() => {});
+        if (method === "Target.getTargetInfo") return { targetInfo: { targetId: "tgt-" + tabId, type: "page" } };
         if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "m" } } };
-        if (method === "Page.createIsolatedWorld") return { executionContextId: 1 };
-        return {};
+        return method === "Page.createIsolatedWorld" ? { executionContextId: 1 } : {};
       },
-      getTargets: async () => [
-        { id: "tgt-10", type: "page", attached: true, tabId: 10, extensionId: OWN_EXT_ID, title: "Hung", url: "https://hung.example.com" },
-        { id: "tgt-20", type: "page", attached: true, tabId: 20, extensionId: OWN_EXT_ID, title: "Healthy", url: "https://healthy.example.com" },
-      ],
-      getTab: async (id) => tabs.get(id) ?? null,
-      getWindow: async () => ({ id: 1, focused: true, incognito: false, state: "normal" }),
-      isAllowedFileSchemeAccess: async () => false,
-      getExtensionId: () => OWN_EXT_ID,
-      isDrivenTab: () => true,
-    };
-
-    const humanYield = new HumanYieldManager(
-      { emitYield: () => {}, emitResume: () => {}, detachTabOnYield: async () => {} },
-      clock,
-    );
-    const dbg = new DebuggerManager(
-      api,
-      urlGuard,
-      humanYield,
-      { emitCdpEvent: () => {}, emitCdpDetach: () => {}, emitHumanYield: () => {}, emitTabRemoved: () => {} },
-      clock,
-    );
+    });
 
     // Must resolve immediately WITHOUT blocking on hung renderer Tab 10!
     const result = await dbg.reconcileOrphanAttachments(new Set([10, 20]), () => true, 0);

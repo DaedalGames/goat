@@ -172,7 +172,7 @@ describe("Input and pictures of the page the agent looked at", () => {
     let during = (): void => {};
     const h = makeDebuggerHarness({
       sendCommandImpl: async (_target, method) => {
-        if (method === "Page.captureScreenshot") during();
+        if (method === "Page.captureScreenshot" || method === "Page.printToPDF") during();
         return method === "Page.createIsolatedWorld" ? { executionContextId: 1 } : { frameTree: { frame: { id: "main" } }, data: "png" };
       },
     });
@@ -187,8 +187,11 @@ describe("Input and pictures of the page the agent looked at", () => {
     expect(h.humanYield.isMustLookAgain(10)).toBe(false);
     // Nor one from while a person takes the tab, and none is taken once they have it.
     during = () => void h.humanYield.triggerYield(10, "take_over_button");
-    await expect(h.dbg.sendCommand(10, "Page.captureScreenshot")).rejects.toMatchObject({ code: "user_in_control" });
-    h.humanYield.handBack(10);
+    for (const method of ["Page.captureScreenshot", "Page.printToPDF"]) {
+      await expect(h.dbg.sendCommand(10, method), method).rejects.toMatchObject({ code: "user_in_control" });
+      h.humanYield.handBack(10);
+      h.humanYield.recordObservationCompleted(10, "Page.captureScreenshot");
+    }
     vi.spyOn(h.humanYield, "setOverlayHiddenForScreenshot").mockImplementationOnce(async () => during());
     const sent = h.sent.length;
     await expect(h.dbg.sendCommand(10, "Page.captureScreenshot")).rejects.toMatchObject({ code: "user_in_control" });
@@ -250,11 +253,14 @@ describe("A person who takes over where the page does not show it", () => {
   const makeFramed = (windowType?: "popup") => {
     const waiting = new Map<number, { readonly script: string; readonly answer: (type: string) => void }>();
     const acted = new Set<number>();
+    /** The frame of the other site and a look into the page's own frame no longer answer. */
+    const stuck = { is: false };
     const worlds: Record<string, number> = { main: 1, sub: 2, other: 3, empty: 4, late: 5 };
     const h = makeDebuggerHarness({
       isWatched: true,
       ...(windowType ? { windowType } : {}),
       sendCommandImpl: async (target, method, params) => {
+        if (stuck.is && ((method === "Page.getFrameTree" && target.sessionId) || (params?.["contextId"] === 2 && !params["awaitPromise"]))) return new Promise(() => {});
         if (method === "Page.getFrameTree") return { frameTree: target.sessionId ? { frame: { id: target.sessionId } } : { frame: { id: "main" }, childFrames: [{ frame: { id: "sub" } }] } };
         if (method === "Page.createIsolatedWorld") return { executionContextId: worlds[String(params?.["frameId"])] };
         if (method === "Target.setAutoAttach" && !target.sessionId) h.dbg.handleDebuggerEvent({ tabId: 10 }, "Target.attachedToTarget", { sessionId: "other", targetInfo: { targetId: "other", type: "iframe", url: "https://b.test/" } });
@@ -266,8 +272,27 @@ describe("A person who takes over where the page does not show it", () => {
         return { result: { value: script.includes("PersonActed === true") ? acted.has(world) : { pageKind: null, targetKind: null, hasSecretInputs: false } } };
       },
     });
-    return { ...h, waiting, acted };
+    return { ...h, waiting, acted, stuck, tell: (method: string, params: Record<string, unknown>) => h.dbg.handleDebuggerEvent({ tabId: 10 }, method, params) };
   };
+
+  it("listens again in a document that is new or was written anew, and no longer for the one before", async () => {
+    const h = makeFramed();
+    await h.dbg.attachTab(10);
+    await h.clock.advanceAsync(0);
+    const before = h.waiting.get(3);
+    for (const [method, frame, heard] of [
+      ["Page.frameNavigated", { id: "sub", parentId: "main" }, [2]], ["Page.documentOpened", { id: "sub", parentId: "main" }, [2]],
+      ["Page.documentOpened", { id: "main" }, [1, 2, 3]], ["Page.frameNavigated", { id: "main" }, [1, 2, 3]],
+    ] as const) {
+      h.waiting.clear();
+      h.tell(method, { frame });
+      await h.clock.advanceAsync(0, 40);
+      expect([...h.waiting.keys()].sort(), method + frame.id).toEqual(heard);
+    }
+    before?.answer("keydown");
+    await h.clock.advanceAsync(0);
+    expect(h.humanYield.isPaused(10)).toBe(false);
+  });
 
   it("gives the tab to a person who acts in a frame of the page, of another site, an empty one or one that moves away, and tells the agent's press apart", async () => {
     for (const world of [2, 3, 4, 5]) {
@@ -287,20 +312,35 @@ describe("A person who takes over where the page does not show it", () => {
     }
   });
 
-  it("gives them the tab they used while it was released in the middle of a turn, and not once the turn is over", async () => {
-    for (const [world, isTurnOver] of [[1, false], [2, false], [3, false], [0, false], [1, true]] as const) {
+  it("gives them the tab they used while it was released in the middle of a turn, and not once the turn is over or they gave it back", async () => {
+    type Framed = ReturnType<typeof makeFramed>;
+    const asks = (h: Framed) => h.tell("Page.javascriptDialogOpening", { type: "alert", message: "" });
+    const idle = (h: Framed) => h.clock.advanceAsync(IDLE_DETACH_MS + 1_000);
+    const cases: Array<[world: number, isTheirs: boolean, before?: ((h: Framed) => unknown) | undefined, after?: (h: Framed) => unknown]> = [
+      [1, true], [2, true], [3, true], [0, false],
+      [1, false, undefined, (h) => h.dbg.notifyTurnEnded([10])],
+      [1, false, undefined, (h) => h.dbg.notifyTurnEnded()],
+      [1, false, undefined, (h) => h.dbg.dropHostCommands()],
+      [1, false, (h) => h.dbg.dropHostCommands()],
+      [1, false, async (h) => { asks(h); await h.dbg.notifyTurnEnded([10]); await idle(h); h.tell("Page.javascriptDialogClosed", { result: true }); }],
+      [1, false, undefined, async (h) => { await h.humanYield.triggerYield(10, "take_over_button"); h.humanYield.handBack(10); }],
+      [0, false, undefined, (h) => { h.stuck.is = true; }],
+    ];
+    for (const [index, [world, isTheirs, before, after]] of cases.entries()) {
       const h = makeFramed();
       await h.dbg.attachTab(10);
-      await h.clock.advanceAsync(IDLE_DETACH_MS + 1_000);
-      expect(h.dbg.isAttached(10)).toBe(false);
+      await before?.(h);
+      await idle(h);
+      expect(h.dbg.isAttached(10), String(index)).toBe(false);
       h.acted.add(world);
-      if (isTurnOver) await h.dbg.notifyTurnEnded([10]);
-      const isTheirs = world !== 0 && !isTurnOver;
+      await after?.(h);
       const command = h.dbg.sendCommand(10, "Page.getLayoutMetrics");
-      if (isTheirs) await expect(command, String(world)).rejects.toMatchObject({ code: "user_in_control", nothingSent: true });
+      command.catch(() => {});
+      if (h.stuck.is) for (let step = 0; step < 4; step += 1) await h.clock.advanceAsync(500);
+      if (isTheirs) await expect(command, String(index)).rejects.toMatchObject({ code: "user_in_control", nothingSent: true });
       else await command;
       await h.clock.advanceAsync(1_000);
-      expect([h.humanYield.isPaused(10), h.dbg.isAttached(10)], String(world)).toEqual([isTheirs, !isTheirs]);
+      expect([h.humanYield.isPaused(10), h.dbg.isAttached(10)], String(index)).toEqual([isTheirs, !isTheirs]);
     }
   });
 
