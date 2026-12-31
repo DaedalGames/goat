@@ -2,7 +2,7 @@
 // no navigation or page script comes between the two.
 import { readFileSync } from "node:fs";
 import { isIP } from "node:net";
-import CARD_GATEWAYS from "../../../../../packages/browser-core/src/page-scripts/card_gateways.json" with { type: "json" };
+import CARD_GATEWAYS from "@goat2/browser-core/cardGateways.json" with { type: "json" };
 import type { DebuggerSend, DomFillOutcome, LiveSession, SessionLookup } from "./AutomationDomHelpers.ts";
 import { FILL_FIELDS_SCRIPT, isolatedWorld, readTopFrameId, resolveInWorld } from "./AutomationPortShared.ts";
 import { agentPolicyRefusal } from "./browserPolicy.ts";
