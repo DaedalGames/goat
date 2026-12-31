@@ -24,7 +24,6 @@ import type { ZoomDirection } from "./artifactZoom.ts";
 import { hostedHttp, isHostedWeb, type HostedHttp } from "../hosted/hostedHttp.ts";
 import { webT } from "../i18n/index.ts";
 import { attachAppComposerChip } from "../goat-apps/composerAppChips.ts";
-import type { GoatAppsOutbox } from "../goat-apps/outbox.ts";
 import { readToolResultMessage, type ToolResultMessage } from "../goat-apps/toolRelay.ts";
 import { sanitizeComposerAppChip, type ComposerAppChip, type KvChangedEvent } from "../goat-apps/types.ts";
 
@@ -110,7 +109,7 @@ export async function forwardStorageCall(fetcher: typeof fetch, base: string | n
     });
     const json = (await response.json().catch(() => null)) as Record<string, unknown> | null;
     if (!response.ok) {
-      const code = response.status === 409 ? "conflict" : typeof json?.code === "string" ? json.code : "storage_failed";
+      const code = typeof json?.code === "string" ? json.code : response.status === 409 ? "conflict" : "storage_failed";
       return {
         ok: false,
         code,
@@ -198,9 +197,7 @@ export interface ArtifactBridgeOptions {
   readonly onComposerChip?: ((chip: ComposerAppChip) => void | Promise<void>) | undefined;
   /** Whether composer chip attachment is granted for this frame (defaults to true when onComposerChip is set). */
   readonly composerChipAllowed?: boolean | undefined;
-  /** Optional offline outbox queue to buffer set/delete writes when offline (INV-07). */
-  readonly offlineOutbox?: GoatAppsOutbox | undefined;
-  /** App identifier used when queueing offline outbox writes or tagging events. */
+  /** Names the app in the events of its writes. */
   readonly appId?: string | undefined;
   /** Notified whenever a storage write succeeds through this bridge. */
   readonly onStorageWrite?: ((ev: KvChangedEvent) => void) | undefined;
@@ -251,25 +248,6 @@ function takeComposerCall(data: unknown, options: ArtifactBridgeOptions | undefi
 function storageWrite(message: BridgeMessage): { readonly op: "set" | "delete"; readonly key: string } | null {
   const { op, args } = message;
   return (op === "set" || op === "delete") && typeof args.key === "string" ? { op, key: args.key } : null;
-}
-
-/** Buffers a write while the app is offline (INV-07); false when the call has to go to the host. */
-function queueOfflineWrite(message: BridgeMessage, render: ArtifactRender, options: ArtifactBridgeOptions | undefined, reply: PortReply): boolean {
-  if (!options?.offlineOutbox?.isOffline()) return false;
-  const write = storageWrite(message);
-  if (!write) return false;
-  const { value, expectedRev: rev, keepConflict } = message.args;
-  const expectedRev = typeof rev === "number" && Number.isSafeInteger(rev) ? rev : undefined;
-  const isSet = write.op === "set";
-  options.offlineOutbox.enqueue({
-    appId: options.appId ?? render.artifactId,
-    ...write,
-    ...(isSet && typeof value === "string" ? { value } : {}),
-    ...(expectedRev !== undefined ? { expectedRev } : {}),
-    ...(isSet && typeof keepConflict === "boolean" ? { keepConflict } : {}),
-  });
-  reply({ id: message.id, ok: true, value: isSet ? { rev: (expectedRev ?? 0) + 1, queued: true } : true });
-  return true;
 }
 
 async function answerStorageCall(message: BridgeMessage, render: ArtifactRender, options: ArtifactBridgeOptions | undefined, pending: Promise<StorageReply>, reply: PortReply): Promise<void> {
@@ -333,6 +311,8 @@ export function attachArtifactBridge(
     const handle = render.bridgeHandle ?? "";
     port = own;
     const reply: PortReply = (message) => { if (port === own) own.postMessage(message); };
+    // The page sends no write with a revision to a window that does not say this, because an older one drops the revision.
+    if (grants.storage) reply({ type: "goat.shell", storage: 2 });
     if (options?.registerToolPort) {
       unregisterToolPort = options.registerToolPort(own);
     }
@@ -345,7 +325,7 @@ export function attachArtifactBridge(
       if (takeToolResult(data, options) || takeAiCall(data, ai, reply)) return;
       if (grants.composerChip && takeComposerCall(data, options, reply)) return;
       const message = grants.storage ? readBridgeMessage(data) : null;
-      if (!message || queueOfflineWrite(message, render, options, reply)) return;
+      if (!message) return;
       void answerStorageCall(message, render, options, forwardStorageCall(fetcher, base, handle, render.frameGeneration, message), reply);
     };
   };

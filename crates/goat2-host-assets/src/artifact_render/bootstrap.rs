@@ -40,7 +40,9 @@ impl From<ArtifactRenderCapabilities> for FrameBridges {
 /// `{type: "goat.bridge.hello", bridges: ["storage", "ai"]}` with the port; frame -> port
 /// `{type: "goat.storage" | "goat.ai" | "goat.composer", id, op, args}`; port -> frame
 /// `{id, ok, value?, code?}`. Port -> frame without an `id`: `goat.storage.event` for a change of the
-/// storage, and `goat.tool.call`, which the frame answers with `goat.tool.result`. The
+/// storage, `goat.tool.call`, which the frame answers with `goat.tool.result`, and
+/// `{type: "goat.shell", storage: 2}` from a shell that knows revisions. An older one would drop the revision
+/// of a write and so replace newer text, so without it no call with a revision leaves the page. The
 /// shell takes only the first hello of a frame, before its first load, from that frame's window.
 pub fn bridge_bootstrap(shell_origin: &str, granted: impl Into<FrameBridges>) -> String {
     let granted = granted.into();
@@ -51,7 +53,7 @@ pub fn bridge_bootstrap(shell_origin: &str, granted: impl Into<FrameBridges>) ->
     if granted.storage {
         bridges.push("\"storage\"");
         objects.push_str(
-            "var changed=[];listen[\"goat.storage.event\"]=function(m){if(m.event!==\"kv_changed\")return;changed.slice().forEach(function(f){try{f({key:m.key,rev:m.rev,op:m.op,source:m.source});}catch(e){setTimeout(function(){throw e;});}});};function write(op,args,o){var rev=o&&o.expectedRev;if(rev!==undefined&&rev!==null){if(!Number.isSafeInteger(rev)||rev<0)return Promise.reject(new Error(\"invalid_request\"));args.expectedRev=rev;if(op===\"set\"&&o.keepConflict===true)args.keepConflict=true;}return call(\"goat.storage\",op,args);}var storage=Object.freeze({get:function(k){return call(\"goat.storage\",\"get\",{key:String(k)});},getWithRev:function(k){return call(\"goat.storage\",\"getWithRev\",{key:String(k)});},set:function(k,v,o){return write(\"set\",{key:String(k),value:String(v)},o);},delete:function(k,o){return write(\"delete\",{key:String(k)},o);},keys:function(p){return call(\"goat.storage\",\"keys\",p===undefined||p===null?{}:{prefix:String(p)});},onChange:function(f){if(typeof f!==\"function\")throw new TypeError(\"onChange needs a function\");changed.push(f);return function(){changed=changed.filter(function(g){return g!==f;});};}});add(\"storage\",storage);",
+            "var changed=[];listen[\"goat.storage.event\"]=function(m){if(m.event!==\"kv_changed\")return;changed.slice().forEach(function(f){try{f({key:m.key,rev:m.rev,op:m.op,source:m.source});}catch(e){setTimeout(function(){throw e;});}});};function current(send){if(known)return send();return new Promise(function(resolve,reject){var t=setTimeout(function(){waiting=waiting.filter(function(f){return f!==go;});reject(new Error(\"revisions_unsupported\"));},10000);function go(){clearTimeout(t);send().then(resolve,reject);}waiting.push(go);});}var known=false,waiting=[];listen[\"goat.shell\"]=function(m){if(known||m.storage!==2)return;known=true;waiting.splice(0).forEach(function(f){f();});};function write(op,args,o){var rev=o&&o.expectedRev;if(rev!==undefined&&rev!==null){if(!Number.isSafeInteger(rev)||rev<0)return Promise.reject(new Error(\"invalid_request\"));args.expectedRev=rev;if(op===\"set\"&&o.keepConflict===true)args.keepConflict=true;return current(function(){return call(\"goat.storage\",op,args);});}return call(\"goat.storage\",op,args);}var storage=Object.freeze({get:function(k){return call(\"goat.storage\",\"get\",{key:String(k)});},getWithRev:function(k){return current(function(){return call(\"goat.storage\",\"getWithRev\",{key:String(k)});});},set:function(k,v,o){return write(\"set\",{key:String(k),value:String(v)},o);},delete:function(k,o){return write(\"delete\",{key:String(k)},o);},keys:function(p){return call(\"goat.storage\",\"keys\",p===undefined||p===null?{}:{prefix:String(p)});},onChange:function(f){if(typeof f!==\"function\")throw new TypeError(\"onChange needs a function\");changed.push(f);return function(){changed=changed.filter(function(g){return g!==f;});};}});add(\"storage\",storage);",
         );
     }
     if granted.ai {
@@ -75,7 +77,7 @@ pub fn bridge_bootstrap(shell_origin: &str, granted: impl Into<FrameBridges>) ->
     let bridges = bridges.join(",");
     format!(
         "<script>(function(){{\"use strict\";var shell={origin};var seq=0,pending=new Map(),port=null,listen=Object.create(null);\
-function settle(m){{var p=pending.get(m.id);if(!p)return;pending.delete(m.id);if(m.ok)p.resolve(m.value);else p.reject(new Error(typeof m.code===\"string\"?m.code:p.failed));}}\
+function settle(m){{var p=pending.get(m.id);if(!p)return;pending.delete(m.id);if(m.ok)p.resolve(m.value);else{{var e=new Error(typeof m.code===\"string\"?m.code:p.failed);if(typeof m.conflictKey===\"string\")e.conflictKey=m.conflictKey;p.reject(e);}}}}\
 try{{var ch=new MessageChannel();port=ch.port1;port.onmessage=function(ev){{var m=ev.data;if(!m)return;if(typeof m.id===\"number\")settle(m);else if(typeof m.type===\"string\"&&listen[m.type])listen[m.type](m);}};window.parent.postMessage({{type:\"goat.bridge.hello\",bridges:[{bridges}]}},shell,[ch.port2]);}}catch(_){{port=null;}}\
 function call(type,op,args){{var name=type.slice(5);return new Promise(function(resolve,reject){{if(!port){{reject(new Error(name+\"_unavailable\"));return;}}var id=++seq;pending.set(id,{{resolve:resolve,reject:reject,failed:name+\"_failed\"}});port.postMessage({{type:type,id:id,op:op,args:args}});}});}}\
 var goat=window.goat||{{}};function add(name,value){{try{{Object.defineProperty(goat,name,{{value:value,enumerable:true}});}}catch(_){{}}}}\

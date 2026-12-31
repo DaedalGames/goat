@@ -124,6 +124,8 @@ fn an_app_frame_keeps_its_own_storage_until_the_app_changes() {
     assert_eq!(set(&one, "a", 0, false).unwrap(), json!({"rev": 1}));
     let refused = set(&two, "b", 0, true).unwrap_err();
     assert_eq!((refused.status, refused.code), (409, "conflict"));
+    let copy = f.call(&two, "get", json!({"key": refused.conflict_key}));
+    assert_eq!(copy.unwrap(), "b", "the page is told where its value is");
     assert_eq!(
         f.call(&two, "getWithRev", json!({"key": "doc"})).unwrap(),
         json!({"value": "a", "rev": 1})

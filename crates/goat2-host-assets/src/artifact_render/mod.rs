@@ -287,41 +287,30 @@ impl std::fmt::Debug for VerifiedVersion {
 }
 
 /// A refused storage call: the HTTP status and a stable code.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StorageRefusal {
     pub status: u16,
     pub code: &'static str,
+    /// Where the value of a refused write is kept.
+    pub conflict_key: Option<String>,
 }
 
 impl StorageRefusal {
-    const FORBIDDEN: Self = Self {
-        status: 403,
-        code: "forbidden",
-    };
-    const STALE: Self = Self {
-        status: 403,
-        code: "stale_frame",
-    };
-    const NOT_GRANTED: Self = Self {
-        status: 403,
-        code: "capability_not_granted",
-    };
-    const INVALID: Self = Self {
-        status: 400,
-        code: "invalid_request",
-    };
-    const NOT_FOUND: Self = Self {
-        status: 404,
-        code: "not_found",
-    };
-    const INTERNAL: Self = Self {
-        status: 500,
-        code: "internal",
-    };
-    const BUSY: Self = Self {
-        status: 503,
-        code: "busy",
-    };
+    const FORBIDDEN: Self = Self::new(403, "forbidden");
+    const STALE: Self = Self::new(403, "stale_frame");
+    const NOT_GRANTED: Self = Self::new(403, "capability_not_granted");
+    const INVALID: Self = Self::new(400, "invalid_request");
+    const NOT_FOUND: Self = Self::new(404, "not_found");
+    const INTERNAL: Self = Self::new(500, "internal");
+    const BUSY: Self = Self::new(503, "busy");
+
+    const fn new(status: u16, code: &'static str) -> Self {
+        Self {
+            status,
+            code,
+            conflict_key: None,
+        }
+    }
 }
 
 /// A storage call that passed: the answer and the shell origin CORS may name.
@@ -834,7 +823,11 @@ pub fn router(svc: Option<Arc<ArtifactRenderService>>) -> axum::Router {
             Err(refused) => {
                 let status = StatusCode::from_u16(refused.status)
                     .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-                let mut r = (status, axum::Json(json!({ "code": refused.code }))).into_response();
+                let mut body = json!({ "code": refused.code });
+                if let Some(key) = refused.conflict_key {
+                    body["conflictKey"] = json!(key);
+                }
+                let mut r = (status, axum::Json(body)).into_response();
                 r.headers_mut()
                     .insert("cache-control", HeaderValue::from_static("no-store"));
                 (r, None)

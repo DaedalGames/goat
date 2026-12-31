@@ -517,10 +517,7 @@ fn values_over_256_kib_bad_bodies_and_closed_connections_are_refused() {
             "set",
             serde_json::json!({"frameGeneration": g, "key": "big", "value": "x".repeat(max + 1)})
         ),
-        Err(StorageRefusal {
-            status: 400,
-            code: "value_too_large"
-        })
+        Err(StorageRefusal::new(400, "value_too_large"))
     );
     assert_eq!(
         f.svc.storage(Some(&h), "set", b"not json").map(|a| a.value),
@@ -600,13 +597,7 @@ fn the_thirty_first_write_in_a_minute_is_rate_limited() {
     for i in 0..30 {
         set(i).unwrap();
     }
-    assert_eq!(
-        set(30),
-        Err(StorageRefusal {
-            status: 429,
-            code: "rate_limited"
-        })
-    );
+    assert_eq!(set(30), Err(StorageRefusal::new(429, "rate_limited")));
     // Reads are not writes.
     assert!(
         call(
@@ -751,10 +742,7 @@ fn a_storage_write_below_the_free_space_floor_answers_507() {
             "set",
             serde_json::json!({"frameGeneration": g, "key": "k", "value": "w"}),
         ),
-        Err(StorageRefusal {
-            status: 507,
-            code: "disk_space_low"
-        })
+        Err(StorageRefusal::new(507, "disk_space_low"))
     );
     assert_eq!(
         call(

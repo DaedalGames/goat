@@ -132,12 +132,13 @@ fn run(
             };
             let written = kv.put(id, put, guard);
             if body.keep_conflict && matches!(&written, Err(e) if e.code == KvErrorCode::Conflict) {
-                // Still a conflict to the page, but it has to know that its value is nowhere.
-                kv.keep_conflict_copy(id, put, guard)
-                    .map_err(|_| StorageRefusal {
-                        status: 409,
-                        code: "conflict_not_kept",
-                    })?;
+                // Still a conflict to the page, which has to know where its value is, or that it is nowhere.
+                let kept = kv.keep_conflict_copy(id, put, guard);
+                let kept = kept.map_err(|_| StorageRefusal::new(409, "conflict_not_kept"))?;
+                return Err(StorageRefusal {
+                    conflict_key: Some(kept),
+                    ..StorageRefusal::new(409, "conflict")
+                });
             }
             let rev = written.map_err(kv_refusal)?;
             json!({ "ok": true, "rev": rev, "value": { "rev": rev } })
@@ -158,7 +159,7 @@ fn run(
 }
 
 fn kv_refusal(e: KvError) -> StorageRefusal {
-    let refused = |status, code| StorageRefusal { status, code };
+    let refused = StorageRefusal::new;
     match e.code {
         KvErrorCode::InvalidKey => StorageRefusal::INVALID,
         KvErrorCode::ValueTooLarge => refused(400, "value_too_large"),
