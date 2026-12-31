@@ -41,6 +41,11 @@ function menuPresenter(deps: MenuUpdateCheckDeps, state: DesktopUpdateState) {
     // The renderer owns its actions. Only native responses may continue the native flow.
     if (await deps.showInAppUpdateWindow?.(notice).catch(() => false)) return { response: -1 };
     if (action === "ready") return nativeReady(deps, state, box);
+    if (action === "download" && deps.updates.getState && deps.updates.getState() !== state) {
+      const ok = (deps.translate ?? desktopText)("ok");
+      await deps.showMessageBox({ ...box, buttons: [ok], defaultId: 0, cancelId: 0 });
+      return { response: -1 };
+    }
     return deps.showMessageBox(box);
   };
 }
@@ -144,7 +149,7 @@ export async function checkForUpdatesFromMenu(deps: MenuUpdateCheckDeps): Promis
       defaultId: 0,
       cancelId: blocked ? 0 : 1,
     }, !blocked && state.availableVersion ? "download" : undefined);
-    if (!blocked && response === 0) {
+    if (!blocked && response === 0 && (!updates.getState || updates.getState() === state)) {
       const downloaded = await updates.download();
       if (!downloaded.completed && downloaded.state.status === "error_translocated_or_readonly") {
         await present({

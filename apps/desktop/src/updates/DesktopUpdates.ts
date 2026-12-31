@@ -26,6 +26,7 @@ import { readUpdateReadiness } from "./updateReadinessGate.ts";
 
 export type { DesktopUpdateInstallPolicy, DesktopUpdatesOptions, InstallChoice, RunningWorkPort, UpdateActionResult };
 
+type InstallOrigin = "policy" | "explicit" | "confirmed";
 const DEFAULT_RESTART_STALL_TIMEOUT_MS = 15_000;
 
 export class DesktopUpdates {
@@ -42,7 +43,7 @@ export class DesktopUpdates {
   private waitingForAway = false;
   private stopWork: (() => void) | undefined;
   private deferredVersion: string | null = null;
-  private deferredOrigin: "policy" | "explicit" | null = null;
+  private deferredOrigin: InstallOrigin | null = null;
   private activeDownload: { version: string; channel: DesktopUpdateChannel; received: boolean; file?: string } | null = null;
   private downloadedFile: string | undefined;
   private lastProgressEmitMs = 0;
@@ -163,7 +164,7 @@ export class DesktopUpdates {
   private scheduleRestartWhenIdle(delayOverrideMs?: number): void {
     const version = this.readyVersion();
     const eligible = () => !this.disposed && this.state.installPolicy === "restart-when-idle" && isReadyUpdateStatus(this.state.status);
-    if (!eligible() || !version || (this.deferredVersion && this.deferredOrigin === "explicit") || this.isFailedInstallVersion(version)) return;
+    if (!eligible() || !version || (this.deferredVersion && this.deferredOrigin !== "policy") || this.isFailedInstallVersion(version)) return;
     if (this.options.runningWork.count() > 0) {
       this.deferInstall("policy");
       return;
@@ -612,6 +613,8 @@ export class DesktopUpdates {
 
   async install(request?: DesktopUpdateInstallRequest): Promise<UpdateActionResult> {
     const mode = request?.mode ?? "interactive";
+    if (request?.attemptId && request.attemptId !== this.state.restart?.attemptId) return this.result(false);
+    const deferOrigin = request?.expectedReady || this.state.status === "restarting_confirm_active" ? "confirmed" : "explicit";
 
     if (mode === "cancel") {
       if (
@@ -635,10 +638,10 @@ export class DesktopUpdates {
         // An answer still being checked is taken back.
         if (this.action === "install") this.restartCancelled = true;
         if (this.action !== null || this.options.runningWork.count() > 0) {
-          this.waitForWork();
+          this.waitForWork(deferOrigin);
           return this.result(true, false);
         }
-        return this.performInstall({ interactive: false, deferOrigin: "explicit" });
+        return this.performInstall({ interactive: false, deferOrigin });
       }
       return this.result(false);
     }
@@ -646,7 +649,7 @@ export class DesktopUpdates {
     const force = mode === "force", uiOnly = mode === "ui-only";
     // Both answer the open question; without one there is nothing to answer.
     if ((force || uiOnly) && this.state.status !== "restarting_confirm_active") return this.result(false);
-    return this.performInstall({ interactive: true, deferOrigin: "explicit", expectedReady: request?.expectedReady, force, bypassReadiness: force || uiOnly, uiOnly });
+    return this.performInstall({ interactive: true, deferOrigin, expectedReady: request?.expectedReady, force, bypassReadiness: force || uiOnly, uiOnly });
   }
 
   /** The running host when the staged app proves it can use it. A failed proof only removes the app-only choice. */
@@ -676,7 +679,7 @@ export class DesktopUpdates {
 
   /** The person's update window is open: installs without waiting for running work. True once that was tried, also when it failed. */
   async installInWindow(): Promise<boolean> {
-    if (this.deferredVersion && this.deferredOrigin === "explicit") return false;
+    if (this.deferredVersion && this.deferredOrigin !== "policy") return false;
     await this.performInstall({ interactive: false, deferOrigin: "policy", force: true });
     return this.state.status === "relaunching" || this.state.errorContext === "install";
   }
@@ -710,7 +713,7 @@ export class DesktopUpdates {
     expectedReady, force = false, bypassReadiness = false, uiOnly = false,
   }: {
     interactive: boolean;
-    deferOrigin: "policy" | "explicit";
+    deferOrigin: InstallOrigin;
     expectedReady?: DesktopUpdateInstallRequest["expectedReady"];
     force?: boolean;
     bypassReadiness?: boolean;
@@ -744,7 +747,7 @@ export class DesktopUpdates {
     if (!readiness.ready) {
       this.options.log?.("updates: install waiting: " + (readiness.reason ?? "not ready"));
       if (automatic) this.scheduleRestartWhenIdle(this.awayRecheckDelay());
-      else if (!expectedReady) this.timers.push(setTimeout(() => void this.performInstall({ interactive, deferOrigin, force }), this.awayRecheckDelay()));
+      else if (deferOrigin !== "confirmed") this.timers.push(setTimeout(() => void this.performInstall({ interactive, deferOrigin, force }), this.awayRecheckDelay()));
       return this.result(false);
     }
 
@@ -805,7 +808,7 @@ export class DesktopUpdates {
 
       const target = preStaged ? version : await this.refreshInstallTarget(version);
       if (!target || this.restartCancelled) return this.result(true, false);
-      if (expectedReady && target === version && this.state.installPolicy === "paused") {
+      if (deferOrigin === "confirmed" && target === version && this.state.installPolicy === "paused") {
         this.clearRestartStallTimer();
         this.set({ ...this.state, status: this.readyStatusName(), restart: null, pendingRestartReason: "paused" });
         return this.result(false);
@@ -814,7 +817,7 @@ export class DesktopUpdates {
       if (target !== version || missing) {
         this.clearRestartStallTimer();
         this.set({ ...this.state, status: "available", availableVersion: target, downloadedVersion: null, stagedVersion: null, preStaged: false, restart: null, downloadPercent: null, progress: null });
-        if (expectedReady && target !== version) return this.result(false);
+        if (deferOrigin === "confirmed" && target !== version) return this.result(false);
         const downloaded = await this.downloadReserved(target, false);
         if (!downloaded.completed) return downloaded;
         this.action = "install";
@@ -911,7 +914,7 @@ export class DesktopUpdates {
           ? await this.askAboutRunningWork(outcome.busy, (await this.retainableHost(target)) !== null, false)
           : "when-work-finishes";
         if (choice === "now" || choice === "ui-only") answered = choice;
-        else if (choice === "when-work-finishes" && deferOrigin === "explicit") this.waitForWork();
+        else if (choice === "when-work-finishes" && deferOrigin !== "policy") this.waitForWork(deferOrigin);
         else if (choice !== "confirm") this.scheduleRestartWhenIdle(this.awayRecheckDelay());
         return this.result(true);
       }
@@ -945,13 +948,13 @@ export class DesktopUpdates {
   }
 
   /** The person chose to wait. The host can refuse while no thread is counted, and then nothing announces idle: look again. */
-  private waitForWork(): void {
-    this.deferInstall("explicit");
+  private waitForWork(origin: InstallOrigin): void {
+    this.deferInstall(origin);
     const look = () => void (this.deferredVersion && this.action ? lookLater() : this.installWhenIdle());
     const lookLater = () => this.timers.push(setTimeout(look, this.awayRecheckDelay())); lookLater();
   }
 
-  private deferInstall(origin: "policy" | "explicit"): void {
+  private deferInstall(origin: InstallOrigin): void {
     if (origin === "policy" && this.state.installPolicy !== "restart-when-idle") return;
     if (this.idleInstallTimer !== undefined) { clearTimeout(this.idleInstallTimer); this.idleInstallTimer = undefined; }
     this.deferredVersion = this.readyVersion();
@@ -972,11 +975,8 @@ export class DesktopUpdates {
   private async installWhenIdle(): Promise<void> {
     const version = this.deferredVersion, origin = this.deferredOrigin;
     if (!version || !origin || this.action || this.disposed || (origin === "policy" && this.state.installPolicy !== "restart-when-idle") || this.options.runningWork.count() !== 0 || !this.readyVersion()) return;
-    this.deferredVersion = null;
-    this.deferredOrigin = null;
-    this.stopWork?.();
-    this.stopWork = undefined;
+    this.clearIdleInstallSchedule();
     this.set({ ...this.state, pendingRestartReason: null, pendingRestartWorkCount: null });
-    await this.performInstall({ interactive: false, deferOrigin: origin });
+    if (origin !== "confirmed" || version === this.readyVersion()) await this.performInstall({ interactive: false, deferOrigin: origin });
   }
 }

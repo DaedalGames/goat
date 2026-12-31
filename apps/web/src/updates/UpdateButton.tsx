@@ -11,10 +11,10 @@ import { railFooterButton, railFooterIconSize } from "../shell/railFooter.ts";
 import { cn } from "../lib/utils";
 import { updateReadySnooze } from "./updateReadySnooze.ts";
 
-function readyVersion(state: ReturnType<DesktopUpdatesStore["getSnapshot"]>, inRail: boolean) {
+function readyVersion(state: ReturnType<DesktopUpdatesStore["getSnapshot"]>) {
   if (!state?.enabled || !isReadyDesktopUpdateStatus(state.status) || state.pendingRestartReason ||
     state.lastInstallFailure || state.notAppliedVersion || state.errorContext ||
-    state.installPolicy === "paused" || (inRail && state.hostCore)) return null;
+    state.installPolicy === "paused" || state.hostCore) return null;
   return state.stagedVersion ?? state.downloadedVersion;
 }
 
@@ -78,7 +78,7 @@ function useUpdateNotice(inRail: boolean, store: DesktopUpdatesStore, nowMs: () 
   };
   const showButtonPrompt = (version: string) => {
     const state = store.getSnapshot();
-    if (readyVersion(state, inRail) !== version) return;
+    if (readyVersion(state) !== version) return;
     const target = state?.epoch && state.seq !== undefined ? { version, epoch: state.epoch, seq: state.seq } : null;
     show({ title: t("desktop.updates.installAction"), message: version, warning: false, ...(target ? { ready: target } : {}) }, null);
   };
@@ -92,7 +92,7 @@ function useUpdateNotice(inRail: boolean, store: DesktopUpdatesStore, nowMs: () 
         const state = store.getSnapshot();
         const snooze = updateReadySnooze.getSnapshot();
         const matches = ready && state?.epoch && state.epoch === ready.epoch && state.seq === ready.seq &&
-          readyVersion(state, true) === ready.version && snooze !== undefined &&
+          readyVersion(state) === ready.version && snooze !== undefined &&
           !(snooze?.version === ready.version && snooze.untilMs > nowMs());
         show(matches ? result : content, result);
       }).catch(() => { /* Main still owns delivery. */ });
@@ -166,7 +166,7 @@ function useUpdateControl(fleet: UpdateButtonProps["fleet"], store: DesktopUpdat
   const t = useWebT();
   const applied = useAppliedUpdate();
   const snooze = useSyncExternalStore(updateReadySnooze.subscribe, updateReadySnooze.getSnapshot, updateReadySnooze.getSnapshot);
-  const version = readyVersion(state, !!fleet);
+  const version = readyVersion(state);
   const muted = snooze && snooze.version === version && snooze.untilMs > nowMs();
   const ready = version && snooze !== undefined && !muted;
   const changed = !ready && !state?.hostCore && applied.open;

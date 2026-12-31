@@ -48,3 +48,29 @@ test("only a fresh menu check of an already downloaded version can offer that re
   assert.equal(updates.getState().availableVersion, "1.2.0");
   assert.equal(feed.calls.filter(c => c === "download").length, 1);
 });
+
+test("a running-work answer cannot install a replacement for the confirmed version", async t => {
+  const feed = new FakeUpdateFeed();
+  const updates = new DesktopUpdates({
+    currentVersion: "1.0.0", channel: "latest", updater: feed, storage: new FakeUpdateStorage(),
+    runningWork: { count: () => 1, subscribe: () => () => {} },
+    hasLiveWindow: () => true, askInstall: async () => assert.fail("use the running-work dialog"),
+  });
+  updates.configure();
+  t.after(() => updates.dispose());
+  let version = "1.1.0";
+  feed.check = async () => feed.emit("update-available", { version });
+  feed.download = async () => feed.emit("update-downloaded", { version, downloadedFile: "/update.zip" });
+  await updates.check();
+  const { epoch, seq } = updates.getState();
+  await updates.install({ expectedReady: { epoch, seq, version } });
+  const asking = updates.getState();
+  assert.equal(asking.status, "restarting_confirm_active");
+  await updates.install({ mode: "force", attemptId: "old" });
+  assert.equal(updates.getState(), asking);
+  version = "1.2.0";
+  await updates.install({ mode: "force", attemptId: asking.restart!.attemptId });
+  assert.equal(feed.calls.includes("install"), false);
+  assert.equal(updates.getState().status, "available");
+  assert.equal(feed.calls.filter(c => c === "download").length, 1);
+});

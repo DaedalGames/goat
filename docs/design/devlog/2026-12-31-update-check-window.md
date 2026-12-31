@@ -68,3 +68,10 @@ cannot leave a delayed interactive retry. Preserve the automatic policy and expl
 The dedicated menu test covers the feed, timing and version transition together. Existing renderer,
 IPC and restart tests cover delivery, actual presentation and stale requests. See #8152 for
 final checks, independent review, paired screenshots and limits of the isolated bridge.
+
+Review of `e315d36200bcd6c440bba6184a89a665ac0a5661` found that a running-work answer
+could install a replacement version. The regression first observed an install after a newer offer.
+The dialog now returns its attempt ID. Main rejects stale answers and keeps the version restriction
+during confirmation and deferral. The same regression now leaves the new version available.
+A popout with a stale host core no longer offers a restart that main will refuse, and the system
+dialog drops a stale download action after automatic download starts.

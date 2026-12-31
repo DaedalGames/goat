@@ -387,9 +387,8 @@ describe("desktop update rail", () => {
       const expectedReady = { ...ready, seq };
       await act(async () => menu?.({ ...offer, ready: expectedReady }));
       await show();
-      vi.advanceTimersByTime(500);
       installUpdate.mockResolvedValue({ accepted: false, state: { message: "Stopped" } });
-      await act(async () => restart()?.click());
+      await act(async () => { vi.advanceTimersByTime(500); restart()?.click(); });
       expect(installUpdate).toHaveBeenCalledExactlyOnceWith({ expectedReady });
       expect(result()?.textContent).toContain("Stopped");
       act(() => push({ ...state, seq: ++seq, status: "up-to-date" }));

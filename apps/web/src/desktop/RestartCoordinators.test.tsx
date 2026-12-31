@@ -325,7 +325,7 @@ describe("Slice U1 — Frontier Restart UX & Store Convergence", () => {
       const { installSpy, mounted } = await confirming({ uiOnlyAvailable: true });
       const target = mode === "cancel" ? document.querySelector<HTMLButtonElement>("[data-restart-confirm-cancel]") : answerRow(mode);
       await act(async () => { target?.click(); });
-      expect(installSpy).toHaveBeenCalledExactlyOnceWith({ mode });
+      expect(installSpy).toHaveBeenCalledExactlyOnceWith({ mode, attemptId: "a1" });
       mounted.unmount();
     });
   }
