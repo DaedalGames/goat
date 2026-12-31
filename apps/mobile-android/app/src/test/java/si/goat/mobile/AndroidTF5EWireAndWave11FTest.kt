@@ -504,9 +504,9 @@ class AndroidTF5EWireAndWave11FTest {
         assertEquals("raw-thr-42", subCall.third?.getString("threadId"))
         assertEquals("tab-7", subCall.third?.getString("tabId"))
         assertEquals("peer-uuid-9", subCall.third?.getJSONObject("machine")?.getString("nodeId"))
-
         // Only the full view asks for a fast stream. The thread's card stays slow.
         assertEquals(60, subCall.third?.getJSONObject("frameCap")?.getInt("maxFps"))
+        client.nextSubId = "sub-2"
         browserSource.connect(remoteTid, RemoteBrowserViewModel(browserSource.client, vm.uiState.value.control, viewOnly = true)).close()
         assertFalse(client.subscriptions.last { it.first == "subscribe_preview_frames" }.third!!.has("frameCap"))
 

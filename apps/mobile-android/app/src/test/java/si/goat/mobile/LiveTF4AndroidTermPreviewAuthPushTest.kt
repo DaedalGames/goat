@@ -416,14 +416,14 @@ class LiveTF4AndroidTermPreviewAuthPushTest {
         }
         assertTrue(
             "Closing preview handle must unregister from Rust HostRpcClientHandle via unsubscribeStream",
-            bridge.unsubscribedIds.contains("sub-preview:browser:env-1::t-1"),
+            bridge.unsubscribedIds.contains("sub-preview-full:browser:env-1::t-1"),
         )
         assertTrue(
             "Closing preview handle must unsubscribe using the Rust-assigned subId",
             bridge.sentRawTextFrames.any { (_, raw) ->
                 val obj = JSONObject(raw)
                 obj.optString("type") == "unsubscribe" &&
-                    obj.optString("subId") == "sub-preview:browser:env-1::t-1"
+                    obj.optString("subId") == "sub-preview-full:browser:env-1::t-1"
             },
         )
     }
