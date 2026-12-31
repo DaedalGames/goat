@@ -125,7 +125,7 @@ async fn a_gateway_frame_gets_only_the_parts_it_shows_and_only_on_the_cards_own_
         hidden("opacity:0"),
         hidden("height:0;overflow:auto"),
         hidden("position:fixed;top:0;left:100%"),
-        format!(r##"<div style="position:relative;overflow:auto">{}</div>"##, hidden("position:absolute;left:-9999px")),
+        format!(r##"<div style="position:relative;overflow:auto;height:100px">{}</div>"##, hidden("position:absolute;left:-9999px")),
         format!(r##"<div><template shadowrootmode="open"><div style="height:0;overflow:hidden"><slot></slot></div></template>{other}</div>"##),
         format!(r##"<div class="payment-method--giftcard">{other}</div>{gift}"##),
         // A dialog over the page is not cut by the box it was written in, and a voucher order still takes a card.

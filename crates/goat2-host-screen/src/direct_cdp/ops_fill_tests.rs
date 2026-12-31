@@ -186,12 +186,10 @@ async fn a_login_fill_is_noticed_by_the_page_and_never_readable_by_the_agent() {
     let (server, address, tab) = opened(&port, "/login").await;
     let typed = filled(&port, login(&tab, &origin(&address))).await;
     assert_eq!(typed, json!(["complete", ["username", "password"]]));
+    let pass = format!("pass={PASSWORD}");
     assert_eq!(
         typed_until(&server, 2).await,
-        [
-            "user=jun%40example.test".to_owned(),
-            format!("pass={PASSWORD}")
-        ]
+        ["user=jun%40example.test", &pass]
     );
     // The page moved the password into its text and emptied the field: it is masked all the same.
     let (_, observed) = ok_parts(send(&port, json!({"op": "observe", "tabRef": tab})).await);
@@ -337,10 +335,8 @@ pub(super) async fn secure_site(
     let track = TRACK.replace("/got?", &log.url("/got?"));
     for (host, body) in pages {
         let answer = json!({"kind": "fulfill", "status": 200, "contentType": "text/html", "body": format!("{track}{body}")});
-        assert_eq!(
-            route(port, &tab, &format!("https://{host}/*"), answer).await,
-            None
-        );
+        let refused = route(port, &tab, &format!("https://{host}/*"), answer).await;
+        assert_eq!(refused, None);
     }
     go(port, &tab, &format!("https://{}/", pages[0].0)).await;
     element(port, &tab, |e| e["name"] == "Member email").await;
