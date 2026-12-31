@@ -7,7 +7,11 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
@@ -336,6 +340,7 @@ internal class LiveRemoteBrowserSource(
                 if (closed) return false
                 isCut = false
                 subscribedTab = cleanTabId
+                viewModel.onStreamStarts()
                 generation
             }
             val tabSuffix = cleanTabId?.let { ":$it" }.orEmpty()
@@ -453,6 +458,7 @@ internal class LiveRemoteBrowserSource(
         suspend fun keepStream() {
             while (true) {
                 val tab = wantedTab()
+                val change = merge(wake.receiveAsFlow(), viewModel.uiState.filter { streamTab(it.selectedTabId) != tab }.map { })
                 val hasStream = synchronized(subscriptionLock) { currentSubId != null && !isCut && subscribedTab == tab }
                 if (isAway()) {
                     endStream()
@@ -460,12 +466,12 @@ internal class LiveRemoteBrowserSource(
                         if (!closed && viewModel.uiState.value.streamUnavailableReason != "disconnected") viewModel.onDisconnected()
                     }
                 } else if (hasStream) {
-                    wake.receive()
+                    change.first()
                     continue
                 } else if (subscribeForTab(tab)) {
                     continue // The tab can have changed, or the socket gone, in the meantime.
                 }
-                withTimeoutOrNull(RETRY_MS) { wake.receive() }
+                withTimeoutOrNull(RETRY_MS) { change.first() }
             }
         }
 
@@ -526,13 +532,6 @@ internal class LiveRemoteBrowserSource(
             if (surface == RemoteBrowserSurface.BROWSER) {
                 val pictureSaysGone = viewModel.uiState.map { it.streamUnavailableReason == "windowGone" }.distinctUntilChanged()
                 connScope.launch { combine(services.liveTabs(envId.orEmpty(), target.rawThreadId), pictureSaysGone, ::Pair).collect { (list, gone) -> followTabs(list, gone) } }
-            }
-        }
-        if (surface == RemoteBrowserSurface.BROWSER) {
-            connScope.launch {
-                viewModel.uiState.collect { state ->
-                    if (streamTab(state.selectedTabId) != synchronized(subscriptionLock) { subscribedTab }) wake.trySend(Unit)
-                }
             }
         }
         return AutoCloseable {

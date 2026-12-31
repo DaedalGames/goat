@@ -78,6 +78,11 @@ the old selection back, a picture from before an emergency stop cannot undo it, 
 Round 8 at `d0e199d372`: NO-GO for one finding in that fix. It also made the view stay with the page it got. That starts another stream, and the
 host ends control with the stream it was taken on, so the first tap would have been refused. The view keeps its stream again.
 
+Round 9 at `1e6b9dda87`: NO-GO for one finding. The last picture stays on screen while the app is in the background. In a browser without a selected
+tab another page can be the newest one by then, and taking control before the first new picture gave that page under the old picture. Such a
+view drops its picture when its stream starts again. The test fails on `1e6b9dda87`. The worker also watches the selected tab itself now, so
+no quick change of tabs is missed.
+
 ## Verification Proofs
 
 Linux x86_64.

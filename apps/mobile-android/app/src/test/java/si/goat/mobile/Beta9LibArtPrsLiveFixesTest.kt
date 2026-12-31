@@ -93,6 +93,7 @@ import si.goat.mobile.features.liveview.overlay.LiveWave11FThreadServices
 import si.goat.mobile.features.liveview.overlay.liveWave11FServices
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserControlState
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserController
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserFrame
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserSurface
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserTabOwner
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserTab
@@ -602,7 +603,7 @@ class Beta9LibArtPrsLiveFixesTest {
             override fun subscribeLiveViewTopicWithId(scopeId: String, environmentId: String?, topic: String, params: JSONObject?): String? {
                 if (!workspaceFlow.value.hosts.first().isOnline || !hasSocket) return null
                 onSubscribe()
-                return "sub-${subCounter.incrementAndGet()}".also { subscribedIds.add(it); running[it] = params!!.getString("tabId") }
+                return "sub-${subCounter.incrementAndGet()}".also { subscribedIds.add(it); running[it] = params!!.optString("tabId") }
             }
             override fun unsubscribeLiveViewTopic(environmentId: String?, subId: String) { running.remove(subId) }
             override fun registerPreviewFrameListener(subId: String, listener: (JSONObject) -> Unit): AutoCloseable {
@@ -664,6 +665,10 @@ class Beta9LibArtPrsLiveFixesTest {
             handle.close()
         }
         assertTrue(running.isEmpty())
+        // Back from the background, the newest tab can be another one than the one in the last picture.
+        val newest = RemoteBrowserViewModel(browserSource.client, control.copy(tabId = null)).apply { onFrame(RemoteBrowserFrame.Image(1L, 640, 360, bytes = byteArrayOf(1))) }
+        browserSource.connect("hub-1::thr-1", newest).close()
+        assertNull(newest.uiState.value.frame)
     }
 
     // ---- P1: PairingPenFlow Android-accurate clipboard copy ----
