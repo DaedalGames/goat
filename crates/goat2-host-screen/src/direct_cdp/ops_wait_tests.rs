@@ -84,18 +84,13 @@ const PAGE: &str = concat!(
 #[tokio::test]
 async fn waits_and_verifies_against_a_real_page() {
     let Some(port) = port_or_skip() else { return };
-    let server = Server::start(Arc::new(|_| {
-        ("text/html".to_owned(), Vec::new(), PAGE.to_owned())
-    }))
-    .await;
+    let server = Server::start(html(PAGE)).await;
     let tab = open(&port, &server.url("/page")).await;
-    let (_, verified) = ok_parts(
-        send(
-            &port,
-            json!({"op": "verify_state", "tabRef": tab, "condition": {"urlIncludes": "/page"}}),
-        )
-        .await,
-    );
+    let (_, verified) = answered(
+        &port,
+        json!({"op": "verify_state", "tabRef": tab, "condition": {"urlIncludes": "/page"}}),
+    )
+    .await;
     assert_eq!(verified.unwrap()["met"], true);
     let (_, text) = ok_parts(send(&port, json!({"op": "wait_for", "tabRef": tab, "condition": {"text": "ready now"}, "timeoutMs": 5000})).await);
     let text = text.unwrap();

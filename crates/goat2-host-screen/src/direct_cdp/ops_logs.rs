@@ -13,12 +13,15 @@ use super::tab::TabHandle;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
+#[path = "ops_logs_browser.rs"]
+mod browser_messages;
+pub(crate) use browser_messages::record as record_browser_message;
 #[path = "ops_logs_console.rs"]
 mod console;
 use console::Unjudged;
 pub(crate) use console::{
-    Covered, HISTORY_SCRIPT, enable as enable_console, enable_if_wanted, is_available,
-    read_history, unjudged, withhold_orphan,
+    Covered, HISTORY_SCRIPT, enable as enable_console, enable_if_wanted, is_available, is_off,
+    leave_site, read_history, unjudged, withhold_orphan,
 };
 
 /// Entries kept per tab (observation.ts LOG_BUFFER_LIMIT); older ones are dropped and counted.

@@ -331,6 +331,11 @@ pub(super) fn handle_with_target(
                 });
             }
         }
+        "Log.entryAdded" => {
+            if let Some(tab) = tab_of_session(browser, session) {
+                browser.with_tab(&tab, |t| super::ops_logs::record_browser_message(t, params));
+            }
+        }
         // The tab's console, exceptions and requests (ops_logs.rs, network_record.rs).
         method if method.starts_with("Runtime.") || method.starts_with("Network.") => {
             if method == "Network.webSocketCreated" {
@@ -341,6 +346,11 @@ pub(super) fn handle_with_target(
                 let (source, unjudged, document) = {
                     let blocked_hosts = (browser.policy)().blocked_hosts;
                     let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
+                    if method.starts_with("Runtime.")
+                        && super::ops_logs::is_off(&state, &tab, session)
+                    {
+                        return;
+                    }
                     if super::ops_logs::withhold_orphan(&mut state, &tab, session, method, params) {
                         return;
                     }
@@ -957,6 +967,7 @@ fn on_frame_navigated(browser: &Arc<Browser>, session: Option<&str>, params: &Va
         entry.main_frame_id = frame.to_owned();
     }
     let cross_document = entry.loader_id != loader;
+    let leaves_site = cross_document && !super::network_record::same_origin(&entry.url, url);
     entry.url = url.to_owned();
     if cross_document {
         entry
@@ -966,4 +977,8 @@ fn on_frame_navigated(browser: &Arc<Browser>, session: Option<&str>, params: &Va
         entry.invalidate_document();
     }
     entry.changed.notify_waiters();
+    if leaves_site {
+        let tab_id = entry.tab_id.clone();
+        super::ops_logs::leave_site(browser, &mut state, &tab_id);
+    }
 }

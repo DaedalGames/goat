@@ -29,16 +29,16 @@ Base `a7112752fe9189a2df6cad463341b9074388491a`, observed on 2026-12-31.
 
 Locators (second pull request):
 
-- A plain CSS locator still takes the first of several matches. The cell cannot count them: a script in the page makes GOAT
-  refuse a later secret fill there, so a CSS click that opens a login form would block the login. A review of the first
-  version found this. The host has to count, in `query_selector.js` and the code that calls it.
+- The cell cannot count the matches of a plain CSS selector: a script in the page makes GOAT refuse a later secret fill there,
+  so a CSS click that opens a login form would block the login. A review of the first version found this. The hosts count
+  instead (fourth pull request).
 - A CSS locator acts first and waits only after the host found no element and sent nothing. A hit costs no extra call. The
   host does not wait for selectors such as `[href*="/cart"]`, so there the action itself asks again.
 - The names in a refusal are whole or left out, because the host cannot recognise half a secret. A field
   gives its label, never what it holds.
 - The page script is a file of its own. The pattern matcher is left out unless a step has a pattern, because the host
   checks every byte of an expression.
-- The refusal of several CSS matches, held keys, held mouse buttons, paste and pacing need host changes and follow separately.
+- Held keys, held mouse buttons and paste need host changes and follow separately.
 
 Request wait (third pull request):
 
@@ -50,6 +50,49 @@ Request wait (third pull request):
 - The numbers start again when a tab slept or was claimed again. A wait that ends without a match checks for
   that. It does not notice a restart once the new numbers have passed the cursor.
 - On a page with more than 200 requests between two looks, the one that was waited for can be gone. The wait then ends as a timeout.
+
+Several CSS matches (fourth pull request):
+
+- `query_selector.js` understands `>> nth=N` at the end of a selector. Both hosts share it. An action looks for the match after
+  the first one and refuses when there is one. The wire format stays as it is.
+- The refusal has no count and no names. The wire carries only a reason, and reading the names needs a script in the page.
+- The sign-in of GOAT looks for the password field with a general selector. It now asks for the first match by name, because a
+  page with two password fields would refuse it otherwise.
+- The end of a drag is looked up twice: once before the start is scrolled, only to refuse several matches, and again after. A
+  review found that keeping the element of the first lookup dropped on the wrong row of a list that reuses its elements.
+- After an action has been sent, a lookup that finds several matches is never answered as "nothing was sent".
+
+Pause after writes (fifth pull request):
+
+- `GOAT2_BROWSER_PACE_MS` on the host sets a pause of up to 5 seconds after each write on a tab. It is off by default.
+- The host holds the answer to the write back. The first version paused before a write. A review found that the element had been
+  looked up by then, so a click could land on what the page had put in its place meanwhile.
+- Opening a tab, navigation, clicks, keys, text, fields, lists, drags and uploads pause. The keys for copy, cut and paste do not, because a
+  copy of the person could pass for one of the agent for longer. Secret fills do not, because they hold the permit of the vault.
+  `evaluate` and answers to dialogs do not either.
+- An action of two calls never pauses in the middle. The cell marks its first call. `tab.press("Enter", "#field")` pauses after
+  the key. A fill with a target does not pause at all.
+- A pause leaves half a second of the cell's time for the answer. A write that pauses is refused as `not_sent` in that time,
+  because the next one would follow without a pause. An action of two calls is refused in the last one and a half seconds. If its
+  click takes longer than that leaves, the key can still be refused after the click, and the answer is `unknown_outcome`.
+- While a pause lasts, the cell keeps its turn in the browser. The pause is a courtesy to sites. An agent can avoid it.
+- With the pause on, text locators in one `Promise.all` still look up all their elements before the first write. A wait for a
+  download that starts beside its click begins after the pause, so an attached Chrome can miss a small file.
+- An emergency stop during a pause reports the finished write as interrupted. After `screen.openTab` the site note is then not shown.
+- A shorter pause for loops over many pages follows with the helper for such loops. Nothing would use it yet.
+
+Replace and paste (sixth pull request):
+
+- `tab.type(text, target, { replace: true })` and `tab.paste(text, target?, { html })` reach the host's verified replace and
+  paste. Locators have both. A replace on a tab names its field, and the cell refuses one without before it sends anything.
+- When the field ends up with other text than given, the result says `matches: false` with a short note.
+- `tab.paste` pauses like typing. It brings its own text, so the reason for leaving out the paste key does not apply.
+- A review found that a locator with `.first()` called itself without end when it pasted, and before that when it selected. Locators
+  now use the tab's own methods. A low-level call that names its field `target` is refused, because the host would drop the name.
+- A temporary test, not kept, ran both against Chrome in plain fields, a field that cuts its text and an editor.
+- After an unknown outcome on a tab the rest of the cell does not run, also after an observation, although the message says
+  so. This is as before.
+- On Windows, a start as a scheduled task is refused when `GOAT2_BROWSER_PACE_MS` differs from the setting of the account.
 
 ## Verification Proofs
 The pull request lists the commands and results for its final head. Pi 1.12.0 loaded the two files in RPC mode, and refused
@@ -67,3 +110,5 @@ same origin, patterns and typed text all did what the guide says.
 - The page script of a locator counts as a call that may have landed, also when the locator is then refused. An uncaught
   refusal can so say that nothing was sent while the cell answer lists the call.
 - A role locator on a cut observation uses its one match, although the page may hold more.
+- The direct browser engine does not wait for a frame between scrolling the start of a drag and looking up its end, as before. In 1 of
+  200 tries the page had not redrawn yet. Desktop waits. No test covers this order on the direct engine.
