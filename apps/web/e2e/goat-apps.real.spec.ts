@@ -1,20 +1,21 @@
 // discipline-allow: test-no-duplicate-sibling-file The only suite with the public apps on a real host. The others here run other features.
 // discipline-allow: test-bloat-ratio It proves host, window and two published apps together, which no unit suite can.
 // GOAT Apps end to end: the built web app, a real host on an empty data folder, and the two public apps at their pinned commits.
-import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test as base, type Browser, type BrowserContextOptions, type Frame, type Page } from "@playwright/test";
-import { AppsRig, type AgentAnswer } from "./support/goatAppsHost.ts";
+import { AGENT, AppsRig, type AgentAnswer } from "./support/goatAppsHost.ts";
 
 type App = { readonly id: string; readonly name: string; readonly repoUrl: string; readonly commitSha: string };
 const CANVAS: App = { id: "goat-canvas", name: "GOAT Canvas", repoUrl: "https://github.com/goat-si/goat-canvas", commitSha: "505c6253089a5019d3508316af9a3fa717702866" };
+const OLDER_CANVAS = "daf4ba99750736672f378d32de4d17c0be4c6d99";
 const NOVEL: App = { id: "goat-novel", name: "GOAT Novel", repoUrl: "https://github.com/goat-si/goat-novel", commitSha: "7e85fc36be2fea1fd9333cac0dc28fb7e13f7ed7" };
 const NO_SUCH_COMMIT = "0123456789abcdef0123456789abcdef01234567";
 const SHOTS = join(import.meta.dirname, ".results/goat-apps-shots");
 
 const test = base.extend<{ rig: AppsRig }>({
   rig: async ({}, use) => {
-    const rig = new AppsRig("run");
+    const rig = new AppsRig(process.env.GOAT2_E2E_BESIDE ? "beside" : "run");
     await rig.start();
     await use(rig);
     await rig.stop();
@@ -69,7 +70,7 @@ async function openTab(page: Page, app: App): Promise<Frame> {
   return ready(await frameOf(page, app), app);
 }
 async function ready(frame: Frame, app: App) {
-  await frame.locator(app === CANVAS ? '[data-layer-id="demo-hero"]' : ".app").first().waitFor();
+  await frame.locator(app.id === CANVAS.id ? '[data-layer-id="demo-hero"]' : ".app").first().waitFor();
   return frame;
 }
 const stored = (frame: Frame, key: string) => frame.evaluate((name) => window.goat.storage.getWithRev(name), key);
@@ -378,6 +379,35 @@ test.describe("keeping work", () => {
   });
 });
 
+test("an app that was left open for more than an hour still saves", async ({ page, rig }) => {
+  test.skip(!process.env.GOAT2_E2E_HOUR, "It waits for an hour. Set GOAT2_E2E_HOUR to run it.");
+  test.setTimeout(80 * 60_000);
+  await install(rig, CANVAS, NOVEL);
+  await goat(page, rig);
+  const behind = await page.context().newPage();
+  await goat(behind, rig);
+  const canvas = await openTab(behind, CANVAS);
+  await canvasSaved(canvas);
+  await retype(canvas, /^Choose Team$/, "Before the hour");
+  const novel = await openTab(page, NOVEL);
+  await page.bringToFront();
+  await startWriting(novel);
+  await writer(novel).fill("한 시간 전의 원고");
+  await novelSaved(novel);
+  const refused = [canvas, novel].map((frame) => frame.page().waitForResponse((answer) => answer.url().includes("/api/artifacts/storage/") && answer.status() === 403, { timeout: 70 * 60_000 }));
+  await Promise.all(refused);
+  await writer(novel).fill("한 시간 뒤의 원고");
+  await behind.bringToFront();
+  await retype(canvas, /^Before the hour$/, "After the hour");
+  await canvasSaved(canvas);
+  await novelSaved(novel);
+  await Promise.all([page.reload(), behind.reload()]);
+  const [again, book] = [await openTab(behind, CANVAS), await openTab(page, NOVEL)];
+  await expect(again.locator("[data-layer-id]", { hasText: /^After the hour$/ })).toBeVisible();
+  await startWriting(book);
+  await expect(writer(book)).toHaveValue("한 시간 뒤의 원고");
+});
+
 test.describe("agents", () => {
   test("the owner's agent opens an app and uses its tools, and the open page follows", async ({ page, rig }) => {
     await install(rig, CANVAS, NOVEL);
@@ -404,4 +434,238 @@ test.describe("agents", () => {
     await startWriting(novel);
     await expect(writer(novel)).toHaveValue(/바람이 밀려왔다\.$/);
   });
+});
+
+/** The files in which the host keeps what an app stored. */
+const storeFiles = (rig: AppsRig) => (existsSync(join(rig.dataDir, "apps/kv")) ? readdirSync(join(rig.dataDir, "apps/kv")) : []).filter((name) => name.endsWith(".sqlite"));
+const card = (page: Page, app: { readonly id: string }) => page.locator('[data-installed-app="' + app.id + '"]');
+const toHub = async (page: Page) => {
+  await hub(page);
+  await page.locator("[data-apps-nav-hub]").click();
+};
+
+test.describe("an app's life", () => {
+  test("uninstalling asks first, by keyboard alone, and then leaves nothing behind", async ({ page, rig }) => {
+    await install(rig, NOVEL);
+    await goat(page, rig);
+    let app = await openTab(page, NOVEL);
+    await startWriting(app);
+    await writer(app).fill("지우면 안 되는 원고");
+    await novelSaved(app);
+    for (const slot of ["rail", "sidebar"]) expect((await rig.rpc("pin_rail", { appId: NOVEL.id, slot, pinned: true })).status).toBe(200);
+    await expect(page.locator('[data-rail-app="goat-novel"]')).toBeVisible();
+    await toHub(page);
+    const remove = page.locator('[data-uninstall-app="goat-novel"]');
+    await remove.focus();
+    await page.keyboard.press("Enter");
+    await expect(question(page)).toContainText("GOAT Novel");
+    await shot(page, "uninstall-question");
+    await expect(question(page).getByRole("button", { name: "Cancel" })).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(question(page)).toHaveCount(0);
+    app = await openTab(page, NOVEL);
+    await startWriting(app);
+    await expect(writer(app)).toHaveValue("지우면 안 되는 원고");
+    await toHub(page);
+    await remove.focus();
+    await page.keyboard.press("Enter");
+    await expect(question(page).getByRole("button", { name: "Cancel" })).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(question(page).getByRole("button", { name: "Uninstall" })).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(card(page, NOVEL)).toHaveCount(0);
+    await expect(page.locator('[data-rail-app="goat-novel"], [data-sidebar-app="goat-novel"], [data-goat-app-frame]')).toHaveCount(0);
+    expect([await installedIds(rig), storeFiles(rig)]).toEqual([[], []]);
+    await rig.stopHost();
+    await rig.startHost();
+    await install(rig, NOVEL);
+    expect((await rig.rpc("get", { appId: NOVEL.id })).json.app).toMatchObject({ railPinned: false, sidebarPinned: false });
+    await page.reload();
+    await startWriting(app = await openTab(page, NOVEL));
+    await expect(writer(app)).not.toHaveValue("지우면 안 되는 원고");
+  });
+
+  test("a host killed while it uninstalls has the whole app afterwards or nothing of it", async ({ rig }) => {
+    const { path } = localApp(rig, "short-lived");
+    const ends = new Set<string>();
+    for (let round = 0; round < 12; round++) {
+      const { bundleId } = (await rig.rpc("preview_local", { path })).json;
+      expect((await rig.rpc("install_local", { path, bundleId })).status).toBe(200);
+      await rig.store("short-lived", "note", "round " + round);
+      expect(storeFiles(rig)).toHaveLength(1);
+      const removal = rig.rpc("uninstall", { appId: "short-lived" }).catch(() => null);
+      // Each round gives the host a little longer before it dies.
+      for (let turn = 0; turn < round; turn++) await rig.rpc("list").catch(() => null);
+      await rig.stopHost("SIGKILL");
+      await removal;
+      await rig.startHost();
+      const left = await installedIds(rig);
+      ends.add(String(left.length));
+      expect(storeFiles(rig)).toHaveLength(left.length);
+      if (left.length) expect((await rig.rpc("uninstall", { appId: "short-lived" })).status).toBe(200);
+      expect([await installedIds(rig), storeFiles(rig)]).toEqual([[], []]);
+    }
+    test.info().annotations.push({ type: "ends", description: [...ends].join(" and ") });
+  });
+
+  test("an update keeps the work and asks for what is new, and a wrong commit changes nothing", async ({ page, rig }) => {
+    await install(rig, { ...CANVAS, commitSha: OLDER_CANVAS });
+    await goat(page, rig);
+    let app = await openTab(page, CANVAS);
+    await canvasSaved(app);
+    await retype(app, /^Choose Team$/, "Kept over the update");
+    await canvasSaved(app);
+    await toHub(page);
+    for (const [sha, shown] of [[NO_SUCH_COMMIT, OLDER_CANVAS], [CANVAS.commitSha, CANVAS.commitSha]] as const) {
+      if (!await page.locator('[data-sha-editor="goat-canvas"]').isVisible()) await page.locator('[data-open-update-sha="goat-canvas"]').click();
+      await page.locator('[data-sha-editor="goat-canvas"] input').fill(sha);
+      await page.locator('[data-sha-editor="goat-canvas"] button').click();
+      if (sha === NO_SUCH_COMMIT) await expect(page.getByRole("alert").first()).toBeVisible();
+      await expect(card(page, CANVAS)).toContainText(shown.slice(0, 10));
+    }
+    app = await openTab(page, CANVAS);
+    await expect(app.locator("[data-layer-id]", { hasText: /^Kept over the update$/ })).toBeVisible();
+
+    const notes = localApp(rig, "asks-more");
+    const add = async () => rig.rpc("install_local", { path: notes.path, bundleId: (await rig.rpc("preview_local", { path: notes.path })).json.bundleId });
+    expect((await add()).status).toBe(200);
+    expect((await rig.rpc("set_permissions", { appId: "asks-more", permissions: { externalAcp: true } })).status).toBe(200);
+    notes.edit("goat-app.json", (text) => {
+      const manifest = JSON.parse(text);
+      Object.assign(manifest, { version: "0.2.0", network: { allowlist: ["https://api.example.com"] } });
+      Object.assign(manifest.permissions, { network: true, bots: true, externalAcp: true });
+      return JSON.stringify(manifest);
+    });
+    const updated = (await add()).json.app;
+    expect(updated.manifest.version).toBe("0.2.0");
+    await toHub(page);
+    await page.locator('[data-toggle-permissions="asks-more"]').click();
+    const toggle = (key: string) => card(page, { id: "asks-more" }).locator('button[data-permission-toggle="' + key + '"]');
+    for (const key of ["externalAcp", "network"]) await expect(toggle(key)).toHaveAttribute("aria-checked", String(updated.permissions[key]));
+    expect(updated.permissions.network).toBe(false);
+    await shot(page, "update-asks");
+    await toggle("network").click();
+    await expect(toggle("network")).toHaveAttribute("aria-checked", "true");
+    expect((await rig.rpc("get", { appId: "asks-more" })).json.app.permissions.network).toBe(true);
+  });
+
+  test("resetting a remix asks first", async ({ page, rig }) => {
+    const { path } = localApp(rig, "remixed");
+    const { bundleId } = (await rig.rpc("preview_local", { path })).json;
+    await rig.rpc("install_local", { path, bundleId });
+    const changed = await rig.rpc("remix_local", { appId: "remixed", files: [{ path: "dist/index.html", text: "<!doctype html><main>Mine</main>" }] });
+    expect(changed.status, JSON.stringify(changed.json)).toBe(200);
+    await goat(page, rig);
+    await toHub(page);
+    await page.locator('[data-open-remix="remixed"]').click();
+    for (const answer of ["Cancel", "confirm"]) {
+      await page.locator("[data-reset-remix]").click();
+      await expect(question(page).getByRole("button", { name: "Cancel" })).toBeFocused();
+      if (answer === "Cancel") await page.keyboard.press("Enter");
+      else await question(page).getByRole("button").last().click();
+      await expect(page.locator("[data-remix-diff]")).toHaveCount(answer === "Cancel" ? 1 : 0);
+      expect((await rig.rpc("get", { appId: "remixed" })).json.app.remix?.active ?? false).toBe(answer === "Cancel");
+    }
+  });
+});
+
+test.describe("rights", () => {
+  test("what is taken away holds for an open page, which keeps its text and cannot renew itself", async ({ page, rig }) => {
+    const notes = localApp(rig, "revoked", (manifest) => {
+      manifest.network = { allowlist: ["https://api.example.com"] };
+      manifest.permissions.network = true;
+    });
+    const other = localApp(rig, "neighbour");
+    for (const { path } of [notes, other]) await rig.rpc("install_local", { path, bundleId: (await rig.rpc("preview_local", { path })).json.bundleId });
+    const grant = async (permissions: object) => expect((await rig.rpc("set_permissions", { appId: "revoked", permissions })).status).toBe(200);
+    await grant({ network: true });
+    await page.route("https://api.example.com/**", (route) => route.fulfill({ body: "reached", headers: { "access-control-allow-origin": "*" } }));
+    await goat(page, rig);
+    const app: App = { id: "revoked", name: "Notes revoked", repoUrl: "", commitSha: "" };
+    const save = (frame: Frame) => frame.evaluate(() => window.goat.storage.set("note", "kept", {}).then(() => "saved", (error: Error) => error.message));
+    const reach = (frame: Frame) => frame.evaluate(() => fetch("https://api.example.com/x").then((answer) => answer.text(), () => "blocked"));
+    let frame = await openTab(page, app);
+    expect([await save(frame), await reach(frame)]).toEqual(["saved", "reached"]);
+
+    await grant({ network: false });
+    await expect.poll(() => frame.isDetached()).toBe(true);
+    frame = await openTab(page, app);
+    expect([await save(frame), await reach(frame)]).toEqual(["saved", "blocked"]);
+
+    const changedNote = page.locator("[data-goat-app-changed]");
+    const type = () => frame.evaluate(() => { document.querySelector("main")!.textContent = "typed and not saved"; });
+    const typed = () => frame.locator("main").innerText();
+    await type();
+    await grant({ storage: false });
+    await expect(changedNote).toBeVisible();
+    await shot(page, "changed-elsewhere");
+    expect(await save(frame)).not.toBe("saved");
+    // A host that starts again knows none of its pages, so the window would renew them.
+    await rig.stopHost();
+    await rig.startHost();
+    expect([await save(frame) === "saved", await typed()]).toEqual([false, "typed and not saved"]);
+    await grant({ storage: true });
+
+    await page.reload();
+    frame = await openTab(page, app);
+    await type();
+    notes.edit("dist/index.html", (text) => text + "<p>Two</p>");
+    await rig.rpc("install_local", { path: notes.path, bundleId: (await rig.rpc("preview_local", { path: notes.path })).json.bundleId });
+    await expect(changedNote).toBeVisible();
+    expect([await save(frame) === "saved", await typed()]).toEqual([false, "typed and not saved"]);
+    await changedNote.getByRole("button").click();
+    await expect.poll(() => frame.isDetached()).toBe(true);
+    frame = await frameOf(page, app);
+    expect(await save(frame)).toBe("saved");
+
+    const neighbour: App = { ...app, id: "neighbour" };
+    const beside = await openTab(page, neighbour);
+    expect(await storedKeys(beside)).toEqual([]);
+    await rig.stopHost();
+    await rig.startHost();
+    expect([await save(beside), await storedKeys(beside)]).toEqual(["saved", ["note"]]);
+    expect((await rig.rpc("uninstall", { appId: "neighbour" })).status).toBe(200);
+    await expect(page.locator(frameSelector(neighbour))).toHaveCount(0);
+    expect(await installedIds(rig)).toEqual(["revoked"]);
+  });
+
+  test("a bot of the owner has the same rights as the owner's agent", async ({ rig }) => {
+    await install(rig, NOVEL);
+    const calls = [{ path: "goat_apps.list" }, { path: "goat_apps.manage", args: { action: "pin_rail", args: { appId: NOVEL.id, slot: "rail", pinned: true }, clientRequestId: "pin" } }, { path: "app.goat_novel.list_books" }];
+    const bot = await rig.ws.command({ type: "create_bot", name: "Helper", purpose: "Uses apps.", face: { shape: "circle", color: "goat", goat: true }, modelSelection: AGENT });
+    const own = (await rig.agent(calls)).answers;
+    const bots = await rig.tell(String(bot.threadId), calls, { expectedPoolOwner: await rig.botHub() });
+    for (const answers of [own, bots]) {
+      expect(answers.map((answer) => answer.ok), JSON.stringify(answers)).toEqual([true, true, true]);
+      expect(answers[0]!.text).toContain("goat-novel");
+      // Its page is closed, and both are told so.
+      expect(answers[2]!.text).toContain("app_not_open");
+    }
+    expect((await rig.rpc("get", { appId: NOVEL.id })).json.app.railPinned).toBe(true);
+  });
+});
+
+test("GOAT without apps starts, chats, and opens its terminal, panel and settings", async ({ page, rig }) => {
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await goat(page, rig);
+  await expect(page.locator("[data-sidebar-apps], [data-rail-app]")).toHaveCount(0);
+  await page.getByRole("button", { name: "Threads" }).first().click();
+  await page.getByRole("textbox", { name: "Message" }).fill("Say something");
+  await expect(async () => {
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await expect(page.getByText("Models are still loading.")).toHaveCount(0, { timeout: 1000 });
+  }).toPass();
+  await expect(page.getByText("Nothing to call.")).toBeVisible();
+  await page.getByRole("button", { name: "Toggle terminal drawer" }).click();
+  await expect(page.getByRole("textbox", { name: "Terminal input" })).toBeVisible();
+  await page.getByRole("button", { name: /right panel/i }).first().click();
+  await shot(page, "no-apps");
+  await hub(page);
+  await expect(page.locator("[data-catalog-app]")).toHaveCount(2);
+  await page.locator("[data-rail-dest=terminals] [role=button]").click();
+  await page.getByRole("button", { name: "Account and settings" }).click();
+  await page.getByRole("menuitem", { name: /settings/i }).first().click();
+  await expect(page.getByText("Appearance").first()).toBeVisible();
+  expect(errors).toEqual([]);
 });

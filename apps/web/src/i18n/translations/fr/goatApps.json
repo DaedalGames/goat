@@ -32,6 +32,7 @@
   "goatApps.composerChips.aria": "Puces de contexte app",
   "goatApps.composerChips.remove": "Retirer {label}",
   "goatApps.dock.notInstalled": "Installez cette app pour la monter dans le dock droit.",
+  "goatApps.frame.changed": "{name} a été modifiée ailleurs et cette page ne peut plus enregistrer. Copiez ce dont vous avez besoin, puis rechargez-la.",
   "goatApps.frame.chipAttached": "Puce : {label}",
   "goatApps.headless": "Sans interface",
   "goatApps.hub.subtitle": "Importez des apps depuis GitHub ou un dossier local et gérez les autorisations et les outils.",

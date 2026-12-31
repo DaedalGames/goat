@@ -32,6 +32,7 @@
   "goatApps.composerChips.aria": "已附加的应用上下文芯片",
   "goatApps.composerChips.remove": "移除 {label}",
   "goatApps.dock.notInstalled": "请先安装此应用以在右侧停靠栏中挂载。",
+  "goatApps.frame.changed": "{name} 已在别处更改，此页面无法再保存。请先复制仍需要的内容，然后重新加载。",
   "goatApps.frame.chipAttached": "芯片: {label}",
   "goatApps.headless": "无界面",
   "goatApps.hub.subtitle": "从 GitHub 或本地文件夹导入应用，管理权限和工具。",

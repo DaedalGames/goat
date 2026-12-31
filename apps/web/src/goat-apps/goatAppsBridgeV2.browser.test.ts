@@ -560,7 +560,7 @@ it("shows five publishing apps before expanding and never exposes undeclared too
   } finally { close(); }
 });
 
-it("replaces a mounted dock frame on a same-id bundle change and closes the old generation", async () => {
+it("keeps an open page when someone else changes its app, until the person loads it again, but not one that lost an address", async () => {
   const { root, host, close } = mount();
   const closed: number[] = [];
   let generation = 0;
@@ -581,8 +581,19 @@ it("replaces a mounted dock frame on a same-id bundle change and closes the old 
     installed = { ...app, bundleId: "canvas-B" };
     await goatAppsStore.refresh();
     root.render(createElement(GoatAppFrame, { app: installed, slot: "right_dock" }));
+    // Changed by someone else: what was typed in the page stays until the person loads it again.
+    await vi.waitFor(() => expect(host.querySelector("[data-goat-app-changed]")).not.toBeNull());
+    expect([frame?.isConnected, closed]).toEqual([true, []]);
+    host.querySelector<HTMLButtonElement>("[data-goat-app-changed] button")?.click();
     await vi.waitFor(() => expect(title()).toBe("canvas-B"));
     expect(frame?.isConnected).toBe(false);
     expect(closed).toEqual([1]);
+    // An address that was taken away counts at once.
+    const reach = (network: boolean) => ({ ...installed, manifest: { ...app.manifest, network: { allowlist: ["https://a.test"] } }, permissions: { ...app.permissions, network } });
+    for (const on of [true, false]) {
+      const before = host.querySelector("iframe");
+      root.render(createElement(GoatAppFrame, { app: reach(on), slot: "right_dock" }));
+      await vi.waitFor(() => expect(before?.isConnected).toBe(false));
+    }
   } finally { close(); }
 });

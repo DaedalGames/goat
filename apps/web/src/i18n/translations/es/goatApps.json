@@ -32,6 +32,7 @@
   "goatApps.composerChips.aria": "Chips de contexto de apps",
   "goatApps.composerChips.remove": "Quitar {label}",
   "goatApps.dock.notInstalled": "Instala esta app para montarla en el panel derecho.",
+  "goatApps.frame.changed": "{name} se ha cambiado en otro lugar y esta página ya no puede guardar. Copia lo que necesites y vuelve a cargarla.",
   "goatApps.frame.chipAttached": "Chip: {label}",
   "goatApps.headless": "Sin interfaz",
   "goatApps.hub.subtitle": "Importa aplicaciones desde GitHub o una carpeta local y gestiona permisos y herramientas.",

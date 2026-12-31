@@ -32,6 +32,7 @@
   "goatApps.composerChips.aria": "Прикрепленные чипы контекста",
   "goatApps.composerChips.remove": "Удалить {label}",
   "goatApps.dock.notInstalled": "Установите приложение, чтобы открыть его в правой панели.",
+  "goatApps.frame.changed": "{name} изменено в другом месте, и эта страница больше не может сохранять. Скопируйте нужное и перезагрузите её.",
   "goatApps.frame.chipAttached": "Чип: {label}",
   "goatApps.headless": "Без интерфейса",
   "goatApps.hub.subtitle": "Импортируйте приложения из GitHub или локальной папки и управляйте правами и инструментами.",

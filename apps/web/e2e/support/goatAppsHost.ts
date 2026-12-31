@@ -4,7 +4,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, cpSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { createServer as createTcpServer, type AddressInfo } from "node:net";
 import { homedir } from "node:os";
@@ -20,8 +20,9 @@ const TYPES: Record<string, string> = {
   ".svg": "image/svg+xml", ".wasm": "application/wasm", ".woff2": "font/woff2", ".ico": "image/x-icon", ".png": "image/png",
 };
 
-/** The dev origin from which a debug host lets frames be shown. */
+/** The dev origins from which a debug host lets frames be shown. The second one is for a run beside another. */
 const WEB_PORT = 5733;
+const WEB = process.env.GOAT2_E2E_BESIDE ? { listen: "::1", name: "localhost" } : { listen: "127.0.0.1", name: "127.0.0.1" };
 
 export const AGENT = { instanceId: "replay-dev", model: "replay-dev" } as const;
 
@@ -59,6 +60,7 @@ export class AppsRig {
     const agent = replayProviderInstance(process.execPath, join(import.meta.dirname, "toolCallAgent.ts"), "none");
     writeFileSync(join(this.dataDir, "provider-instances.json"), JSON.stringify(scratchProviderInstances(agent)));
     this.port = await freePort();
+    cpSync(join(root, "apps/web/dist"), join(this.dir, "web"), { recursive: true });
     this.serveWeb();
     await this.startHost();
     await this.ws.command({ type: "client_settings_update", patch: { onboardingCompletedAt: new Date().toISOString() } });
@@ -67,7 +69,7 @@ export class AppsRig {
   get base() { return "http://127.0.0.1:" + this.port; }
 
   async startHost() {
-    this.webUrl = "http://127.0.0.1:" + WEB_PORT;
+    this.webUrl = "http://" + WEB.name + ":" + WEB_PORT;
     const env = { ...hostEnv(process.env, this.dataDir), GOAT2_HOST_PORT: String(this.port), GOAT2_HOST_TOKEN: this.token, GOAT2_WEB_URL: this.webUrl, GOAT2_SHELL_PROBE: "0" };
     const err = openSync(this.log, "a");
     const host = spawn(process.env.GOAT2_REAL_HOST_BIN ?? join(root, "target/debug/goat2-host"), ["serve"], { env, stdio: ["ignore", "pipe", err], windowsHide: true });
@@ -103,7 +105,7 @@ export class AppsRig {
 
   /** The built app, with the headers of its frame page. */
   private serveWeb() {
-    const dist = join(root, "apps/web/dist"), start = join(dist, "index.html");
+    const dist = join(this.dir, "web"), start = join(dist, "index.html");
     const shellPolicy = /\/artifact-shell\.html\n((?: {2}.*\n)+)/.exec(readFileSync(join(dist, "_headers"), "utf8"))?.[1] ?? "";
     this.web = createServer((request, response) => {
       const path = normalize(new URL(request.url ?? "/", "http://local").pathname);
@@ -118,7 +120,7 @@ export class AppsRig {
       }
       response.end(readFileSync(known ? file : start));
     });
-    this.web.listen(WEB_PORT, "127.0.0.1");
+    this.web.listen(WEB_PORT, WEB.listen);
   }
 
   async rpc(op: string, body: Record<string, unknown> = {}): Promise<Rpc> {
@@ -128,6 +130,24 @@ export class AppsRig {
     return { status: response.status, json: await response.json() as Record<string, any> };
   }
 
+  /** Stores a value as the app's page does, without a window. */
+  async store(appId: string, key: string, value: string) {
+    const { json } = await this.rpc("open", { appId, shell: { kind: "web", origin: this.webUrl } });
+    const { bridgeHandle, frameGeneration } = (json.render ?? json) as { bridgeHandle: string; frameGeneration: number };
+    const answer = await fetch(this.base + "/api/artifacts/storage/set", {
+      method: "POST", headers: { authorization: "Bearer " + bridgeHandle, "content-type": "application/json", origin: this.webUrl }, body: JSON.stringify({ frameGeneration, key, value }),
+    });
+    if (!answer.ok) throw new Error("not stored: " + await answer.text());
+  }
+
+  /** What a message to a bot names, so that it reaches the machine whose bot it is. */
+  async botHub() {
+    const { subId, first } = await this.ws.subscribe({ type: "subscribe_host_status" }, "host_status");
+    this.ws.send({ type: "unsubscribe", subId });
+    const { nodeId, clusterId, generation, rosterRevision } = first.poolOwner as Record<string, unknown>;
+    return { nodeId, clusterId, generation, rosterRevision };
+  }
+
   /** Starts a thread whose agent makes exactly these calls, and gives what the host answered to each. */
   async agent(calls: ReadonlyArray<AgentCall>, options: Record<string, unknown> = {}) {
     const started = await this.ws.command({ type: "start_thread", kind: "user", title: "Apps agent", cwd: this.dir, modelSelection: AGENT, text: prompt(calls), ...options });
@@ -135,9 +155,9 @@ export class AppsRig {
     return { threadId, answers: await this.answers(threadId, calls.length) };
   }
 
-  async tell(threadId: string, calls: ReadonlyArray<AgentCall>) {
+  async tell(threadId: string, calls: ReadonlyArray<AgentCall>, options: Record<string, unknown> = {}) {
     const before = (await this.answers(threadId, 0)).map(answer => answer.id);
-    await this.ws.command({ type: "send_input", threadId, text: prompt(calls), mode: "followup" });
+    await this.ws.command({ type: "send_input", threadId, text: prompt(calls), mode: "followup", ...options });
     return this.answers(threadId, calls.length, before);
   }
 

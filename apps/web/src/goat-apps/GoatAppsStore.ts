@@ -42,6 +42,9 @@ class GoatAppsStore {
   /** Shows the apps that agents ask for, while a workspace is there to show them in. */
   onWindowRequest: ((request: AppWindowRequest) => void) | null = null;
   private changed = new Map<string, InstalledGoatApp | null>();
+  /** The apps as the person changed them in this window, where an open page was agreed to load again. */
+  private readonly agreed = new WeakSet<InstalledGoatApp>();
+  isAgreed = (app: InstalledGoatApp) => this.agreed.has(app);
   get generation() { return this.owner; }
   private snapshot: GoatAppsStoreSnapshot = INITIAL_SNAPSHOT;
   private readonly listeners = new Set<() => void>();
@@ -116,7 +119,8 @@ class GoatAppsStore {
     });
   }
 
-  private replace(app: InstalledGoatApp) {
+  private replace(app: InstalledGoatApp, agreed = false) {
+    if (agreed) this.agreed.add(app);
     if (this.loadingPromise) this.changed.set(app.manifest.id, app);
     this.set({ error: null, installed: this.snapshot.installed.map(a => a.manifest.id === app.manifest.id ? app : a) });
   }
@@ -126,7 +130,7 @@ class GoatAppsStore {
     const res = await request;
     if (generation !== this.owner) return stale;
     if (res.ok && res.value.manifest?.id !== appId) return stale;
-    if (res.ok) this.replace(res.value);
+    if (res.ok) this.replace(res.value, sensitive);
     else if (sensitive) return { ...res, message: webT("rail.more.sidebar.error") };
     else this.set({ error: res.message });
     return res;
@@ -227,7 +231,7 @@ class GoatAppsStore {
       this.set({ error: res.message });
       return res;
     }
-    this.replace(res.value);
+    this.replace(res.value, true);
     return res;
   }
 
@@ -260,7 +264,7 @@ class GoatAppsStore {
     const res = await remixLocalApp(appId, action, transport);
     if (generation !== this.owner) return stale;
     if (!res.ok) this.set({ error: res.message });
-    else if (res.value.app) this.replace(res.value.app);
+    else if (res.value.app) this.replace(res.value.app, true);
     else await this.refresh(transport);
     return generation === this.owner ? res : stale;
   }

@@ -14,7 +14,7 @@ import {
 } from "../artifacts/ArtifactFrame.tsx";
 import { hostedHttp, isHostedWeb } from "../hosted/hostedHttp.ts";
 import { attachGoatAppBridge } from "./appBridge.ts";
-import { closeGoatAppRender, openGoatAppRender, resolveAppsHttpTransport, submitAppToolResult } from "./appsApi.ts";
+import { closeGoatAppRender, getGoatApp, openGoatAppRender, resolveAppsHttpTransport, submitAppToolResult } from "./appsApi.ts";
 import { attachSidebarDocument } from "./sidebarFrame.ts";
 import { sidebarDeclaration } from "./sidebarItems.ts";
 import { attachAppComposerChip } from "./composerAppChips.ts";
@@ -32,16 +32,26 @@ export interface GoatAppFrameProps {
   readonly onChipAttached?: ((chip: ComposerAppChip) => void) | undefined;
 }
 
+/** The addresses that a page may reach for as long as it is loaded. */
+const reachOf = ({ manifest, permissions: { network } }: InstalledGoatApp) => JSON.stringify(network && manifest.network?.allowlist);
+
+/** The version and the rights that a page was loaded with. The host ends the page when one of them changes. */
+const pageKey = (app: InstalledGoatApp) => JSON.stringify([app.manifest.id, app.bundleId, app.source.commitSha,
+  app.permissions.storage, app.permissions.composerChip, reachOf(app), app.sidecarConsentAccepted]);
+
 export function GoatAppFrame(props: GoatAppFrameProps) {
-  const { app } = props;
-  const { storage, composerChip, network } = app.permissions;
-  // The host ends a page when one of these changes, and the page keeps the network policy it was loaded with.
-  const key = JSON.stringify([app.manifest.id, app.bundleId, app.source.commitSha, props.slot, storage, composerChip,
-    network, network && app.manifest.network?.allowlist, app.sidecarConsentAccepted]);
-  return app.manifest.ui ? <AppSession key={key} {...props} /> : null;
+  const { app, slot } = props;
+  const [page, setPage] = useState(app);
+  const changed = pageKey(page) !== pageKey(app);
+  // Someone else's change leaves the page and what was typed there on screen. A page that lost an address goes at once.
+  const reload = changed && (goatAppsStore.isAgreed(app) || page.manifest.id !== app.manifest.id || reachOf(page) !== reachOf(app));
+  if (reload) setPage(app);
+  if (!app.manifest.ui) return null;
+  return <AppSession key={pageKey(page) + slot} {...props} app={changed && !reload ? page : app}
+    onLoadChanged={changed && !reload ? () => setPage(app) : undefined} />;
 }
 
-function AppSession(props: GoatAppFrameProps) {
+function AppSession(props: GoatAppFrameProps & { readonly onLoadChanged: (() => void) | undefined }) {
   const { app, slot } = props;
   const t = useWebT();
   const appId = app.manifest.id;
@@ -113,6 +123,13 @@ function AppSession(props: GoatAppFrameProps) {
           </button>
         </div>
       </header>
+
+      {props.onLoadChanged ? (
+        <div className="goat-app-inline-error" role="alert" data-goat-app-changed="">
+          <span>{t("goatApps.frame.changed", { name: app.manifest.name })}</span>{" "}
+          <button type="button" className="goat-app-btn-secondary" onClick={props.onLoadChanged}>{t("goatApps.actions.reload")}</button>
+        </div>
+      ) : null}
 
       <div key={`${appId}:session:${reloadNonce}`} ref={attachSession} className="goat-app-frame-host">
         {openError ? (
@@ -207,6 +224,13 @@ function useAppRender(props: GoatAppFrameProps) {
       bridgeHandle: openRender.bridgeHandle ?? "",
       frameGeneration: openRender.frameGeneration,
       renewSession: async () => {
+        const installed = await getGoatApp(appId, resolveAppsHttpTransport());
+        if (!installed.ok) return null;
+        // What was taken away or replaced stays so for this page.
+        if (pageKey(installed.value) !== pageKey(app)) {
+          void goatAppsStore.refresh();
+          return null;
+        }
         const again = await openGoatAppRender(appId, artifactRenderShell(), { transport: resolveAppsHttpTransport() });
         if (!again.ok) return null;
         const { bridgeHandle, frameGeneration, versionId, capabilities } = again.value;
