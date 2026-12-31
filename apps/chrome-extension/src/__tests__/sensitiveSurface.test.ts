@@ -200,6 +200,13 @@ describe("where the probe runs", () => {
     for (const effect of [undefined, "act", "write"]) await expect(check("Runtime.callFunctionOn", effect)).rejects.toMatchObject({ code: "sensitive_surface" });
   });
 
+  it("starts no live view of a page that holds a secret field, focused or not", async () => {
+    const send = (hasSecretInputs: boolean) => async (method: string) => (method === "Page.createIsolatedWorld" ? { executionContextId: 1 } : { result: { value: { pageKind: null, targetKind: null, hasSecretInputs } } });
+    const start = (hasSecretInputs: boolean) => assertSensitiveSurfaceAllowed(send(hasSecretInputs), "https://example.test/login", "Page.startScreencast", {}, "main");
+    await expect(start(false)).resolves.toBeUndefined();
+    await expect(start(true)).rejects.toMatchObject({ code: "sensitive_surface" });
+  });
+
   it("refuses with nothing sent when there is no such world", async () => {
     const send = async (method: string) => (method === "Page.getFrameTree" ? { frameTree: { frame: { id: "main" } } } : clean);
     await expect(assertSensitiveSurfaceAllowed(send, "https://example.test/", "Input.insertText", undefined, "main")).rejects.toMatchObject({

@@ -20,7 +20,6 @@ interface GlobalChromeStub {
 
 function makeFocusHarness(options: {
   readonly tab?: chrome.tabs.Tab | null;
-  readonly targets?: ChromeDebuggerTargetInfo[];
   readonly provideUpdateTab?: boolean;
   readonly updateTabError?: Error;
 } = {}) {
@@ -78,7 +77,7 @@ function makeFocusHarness(options: {
     attach: vi.fn(async () => {}),
     detach: vi.fn(async () => {}),
     sendCommand: sendCommandSpy,
-    getTargets: async () => options.targets ?? [],
+    getTargets: async () => [],
     getTab: async (tabId) => tabs.get(tabId) ?? null,
     getWindow: async () => ({ id: 1, focused: false, incognito: false, state: "normal" }),
     isAllowedFileSchemeAccess: async () => false,

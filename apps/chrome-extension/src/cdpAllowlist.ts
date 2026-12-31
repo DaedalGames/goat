@@ -39,17 +39,17 @@ export function isAllowedCdpMethod(method: string, params?: Record<string, unkno
   }
 }
 
-/** Keeps whether the page a tab shows is a payment or authorization page, by its address. */
-export function trackSensitivePage(runtime: AttachedTabRuntime, sessionId: string | undefined, method: string, params: Record<string, unknown>): void {
+/** Holds a tab's live frames back while its address is that of a payment or authorization page. */
+export function trackFrameHold(runtime: AttachedTabRuntime, sessionId: string | undefined, method: string, params: Record<string, unknown>): void {
   if (sessionId !== undefined) return;
   const frame = method === "Page.frameNavigated" && isRecord(params["frame"]) && params["frame"]["parentId"] === undefined ? params["frame"] : null;
   const isSamePage = method === "Page.navigatedWithinDocument" && params["frameId"] === runtime.mainFrameId;
   const url = frame ? frame["url"] : isSamePage ? params["url"] : undefined;
-  if (typeof url === "string") runtime.onSensitivePage = classifySensitivePageUrl(url) !== null;
+  if (typeof url === "string") runtime.holdsLiveFrames = classifySensitivePageUrl(url) !== null;
 }
 
 /** A live frame shows whatever the person does, so none leaves once they have the tab. Log entries hold unmasked text. */
 export function mayForwardEvent(method: string, runtime: AttachedTabRuntime | undefined, state: TabDebuggerState): boolean {
   if (method === "Log.entryAdded") return false;
-  return method !== "Page.screencastFrame" || (runtime !== undefined && state === "attached" && !runtime.onSensitivePage);
+  return method !== "Page.screencastFrame" || (runtime !== undefined && state === "attached" && !runtime.holdsLiveFrames);
 }

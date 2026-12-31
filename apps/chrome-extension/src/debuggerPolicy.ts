@@ -108,7 +108,8 @@ export interface AttachedTabRuntime {
   idleTimer: ReturnType<typeof setTimeout> | null;
   mainFrameId: string | null;
   hostEnabledNetwork: boolean;
-  onSensitivePage: boolean;
+  /** Set on a payment or authorization page, and on one the network guard blocked. */
+  holdsLiveFrames: boolean;
   /** When the agent last went through this tab's history (monotonic), so the page it asked for is told from the person's. */
   wentThroughHistoryAt: number | null;
 }
@@ -122,7 +123,7 @@ export function newAttachedTabRuntime(tabId: number): AttachedTabRuntime {
     idleTimer: null,
     mainFrameId: null,
     hostEnabledNetwork: false,
-    onSensitivePage: false,
+    holdsLiveFrames: false,
     wentThroughHistoryAt: null,
   };
 }

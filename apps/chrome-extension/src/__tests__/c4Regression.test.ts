@@ -180,6 +180,12 @@ describe("Dialogs and late commands of an attached tab", () => {
     expect(passes()).toEqual([]);
     goTo("/cart");
     expect(passes()).toEqual(["Page.screencastFrame"]);
+    h.dbg.rehydrateWithheldTabs([10]);
+    expect(passes()).toEqual([]);
+    await h.dbg.detachTab(10);
+    h.dbg.clearTab(10);
+    await h.dbg.attachTab(10);
+    expect(passes()).toEqual(["Page.screencastFrame"]);
     const taken = h.humanYield.triggerYield(10, "trusted_click");
     expect(passes()).toEqual([]);
     await taken;

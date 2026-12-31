@@ -612,14 +612,10 @@ async fn broker_handles_multiprofile_superseding_and_2mib_chunked_rpc() {
             .expect("write response chunk");
     }
 
-    let cdp_result = call_task
-        .await
-        .expect("join rpc")
-        .expect("2MiB chunked cdp result");
-    assert_eq!(
-        cdp_result["data"].as_str().map(str::len),
-        Some(2 * 1024 * 1024)
-    );
+    let answered = call_task.await.expect("join rpc");
+    let cdp_result = answered.expect("2MiB chunked cdp result");
+    let size = cdp_result["data"].as_str().map(str::len);
+    assert_eq!(size, Some(2 * 1024 * 1024));
 
     // Verify PairKeyStore persisted the key on disk with 0600 permissions.
     PairKeyStore::load(tmp.path()).expect("reload pair store");
@@ -1235,6 +1231,11 @@ async fn chrome_bridge_live_origin_revoke_aborts_in_flight_read_without_restart_
             json!({"frame": {"url": "https://app.example.test/"}}),
         ),
         ("Page.screencastFrame", json!({})),
+        (
+            "Page.frameNavigated",
+            json!({"frame": {"url": "http://docs.example.test/"}}),
+        ),
+        ("Page.screencastFrame", json!({})),
         ("Page.loadEventFired", json!({})),
     ] {
         let event =
@@ -1243,6 +1244,7 @@ async fn chrome_bridge_live_origin_revoke_aborts_in_flight_read_without_restart_
     }
     for expected in [
         "Page.screencastFrame",
+        "Page.frameNavigated",
         "Page.frameNavigated",
         "Page.loadEventFired",
     ] {

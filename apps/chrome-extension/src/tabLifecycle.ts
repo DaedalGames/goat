@@ -485,9 +485,11 @@ export class TabLifecycleManager {
 
   private async emitTabUpdatedWithWindowState(
     tabId: number,
-    tab: chrome.tabs.Tab,
+    seen: chrome.tabs.Tab,
   ): Promise<void> {
-    const win = await this.api.getWindow(tab.windowId).catch(() => null);
+    const win = await this.api.getWindow(seen.windowId).catch(() => null);
+    // The update waited for the tab's commands: an address from back then could undo a later navigation at the host.
+    const tab = (await this.api.getTab(tabId).catch(() => null)) ?? seen;
     this.callbacks.emitTabUpdated({
       v: PROTOCOL_VERSION,
       t: "tab.updated",

@@ -89,17 +89,22 @@ pub(super) fn name_script(frame: &mut Value, method: &str) {
 }
 
 /// Takes the tab's origin from its main frame's navigation. tab.updated comes later, and live frames do not wait for it.
+/// A page without an origin a grant can name (plain http, about:blank) leaves the tab's origin unknown.
 pub(super) fn follow_navigation(inner: &BrokerInner, profile_key: &str, tab_id: i64, msg: &Value) {
     let frame = &msg["params"]["frame"];
     if msg["method"] == "Page.frameNavigated"
         && msg["sessionId"].is_null()
         && frame["parentId"].is_null()
-        && let Some(origin) = frame["url"]
-            .as_str()
-            .and_then(crate::secrets::normalize_secret_origin)
         && let Ok(mut map) = inner.tab_origins.lock()
     {
-        map.insert((profile_key.to_owned(), tab_id), origin);
+        let tab = (profile_key.to_owned(), tab_id);
+        match frame["url"]
+            .as_str()
+            .and_then(crate::secrets::normalize_secret_origin)
+        {
+            Some(origin) => map.insert(tab, origin),
+            None => map.remove(&tab),
+        };
     }
 }
 
