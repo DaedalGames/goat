@@ -42,3 +42,28 @@ Observed on Linux with Chromium 160, page of 1440x900:
 - The test of older frames fails without the 50 ms margin, and without the check of a frame's time.
 
 NOT RUN: any of this on macOS or Windows. The wrong page size of Chrome on macOS is covered by a scripted browser only.
+
+## Web and Desktop, 2026-12-31
+
+At `bb7743ebc1`, `apps/web/src/preview-sessions/livePictureSource.ts:220` discarded binary WebP.
+The recording loop in `apps/desktop/src/preview/captureRedactionPage.ts:753-761` moved existing masks
+without checking for new CSS hover content.
+
+- The full interactive view requests up to 45 fps from the connected host at 256 KiB. Other machines
+  keep their polling limits, passive cards keep JPEG, and a local Electron webview still draws its page directly.
+- As in GOAT 1 `916b5ccc1b2` at `packages/client-runtime/src/preview/serverBrowserStream.ts:513-563`,
+  a slow decoder finishes the current picture and keeps only the latest one waiting. The displayed image
+  owns the input mapping. Disconnects, private frames and tab changes discard pending work.
+- The recording world checks hover changes across roots before paint, then follows generated text and animations.
+  An incomplete scan or a mask it cannot place makes the frame private until a full check confirms recovery.
+
+Observed on the implementation at `1e98ca5a77` against `bb7743ebc1`:
+
+- `node --test apps/desktop/src/preview/captureRedactionGenerated.test.ts` passed 7 tests in Chromium.
+  The recording test sampled hover, delayed fade, joined text and a closed shadow root without the host timer.
+  It then checked refusal and recovery after a rotation that prevented placement.
+- The focused Web Vitest run (unit and unit-compiled) passed 70 tests. The media ticket test failed on
+  truncated JSON before the retry fix and passed with it. `node scripts/check-discipline.ts bb7743ebc1 HEAD`
+  reported zero findings.
+
+NOT RUN: end-to-end throughput against a live host, macOS or Windows.
