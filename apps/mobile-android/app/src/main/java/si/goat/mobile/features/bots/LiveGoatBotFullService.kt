@@ -107,6 +107,7 @@ internal class LiveGoatBotFullService(
     @Volatile private var cachedLibrarySupported: Boolean = true
     @Volatile private var cachedProactive: GoatBotProactiveState = GoatBotProactiveState()
     private val chatChoice = LiveGoatBotChatChoice()
+    @Volatile private var lastPoolRoute: BotTargetRoute? = null
     @Volatile private var lastThread: Pair<String?, String>? = null
     @Volatile private var pendingModelOverride: PendingBotModelOverride? = null
     @Volatile private var pendingDeferredSwitch: PendingBotDeferredSwitch? = null
@@ -117,8 +118,14 @@ internal class LiveGoatBotFullService(
 
     private fun freshCid(): String = "crq-${UUID.randomUUID()}"
 
-    private fun resolveRoute(): BotTargetRoute =
-        LiveGoatBotFullSupport.resolveRoute(botId, rosterEnvironmentId, runtime)
+    private fun resolveRoute(): BotTargetRoute {
+        val route = LiveGoatBotFullSupport.resolveRoute(botId, rosterEnvironmentId, runtime)
+        if (route.transportEnvId?.let(runtime::isDirectlyConnected) != true) {
+            return LiveGoatBotRouting.offlineRoute(route, lastPoolRoute, runtime)
+        }
+        if (route.hostStatus != null) lastPoolRoute = route.takeIf { it.isRemoteHub || route.hostStatus.poolOwner != null }
+        return route
+    }
 
     private fun directProfile(route: BotTargetRoute): LiveBotProfile? {
         val envId = route.transportEnvId ?: return null

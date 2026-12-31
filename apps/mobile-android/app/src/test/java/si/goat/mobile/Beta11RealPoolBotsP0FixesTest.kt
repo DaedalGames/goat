@@ -45,6 +45,7 @@ import si.goat.mobile.features.bots.BotTapAction
 import si.goat.mobile.features.bots.LiveGoatBotFullSupport
 import si.goat.mobile.features.bots.botTapAction
 import si.goat.mobile.features.bots.chat.GoatBotAvailability
+import si.goat.mobile.features.bots.chat.GoatBotDraftAttachment
 import si.goat.mobile.features.bots.chat.GoatBotEntry
 import si.goat.mobile.features.bots.chat.GoatBotFullService
 import si.goat.mobile.features.bots.chat.GoatBotFullSnapshot
@@ -852,41 +853,11 @@ class Beta11RealPoolBotsP0FixesTest {
         runCurrent()
 
         connectHost(bridge, "env-sec", "pen-env-sec-1", epoch = 1L, helloNodeId = "node-sec", label = "MacBook Air")
-        // Fleet frame lists hub-remote as an online peer (so runtime.isConnected("hub-remote") == true!).
-        bridge.emitInboundFrame(
-            "env-sec",
-            "pen-env-sec-1",
-            JSONObject()
-                .put("type", "fleet_summary")
-                .put(
-                    "machines",
-                    JSONArray().put(
-                        JSONObject()
-                            .put("nodeId", "hub-remote")
-                            .put("name", "Mac Studio Hub")
-                            .put("state", "online")
-                            .put("path", "relay"),
-                    ),
-                )
-                .toString(),
-        )
-        bridge.emitInboundFrame(
-            "env-sec",
-            "pen-env-sec-1",
-            JSONObject()
-                .put("type", "host_status")
-                .put("contractsVersion", 2)
-                .put(
-                    "poolOwner",
-                    JSONObject()
-                        .put("clusterId", "cls-r1")
-                        .put("generation", "3")
-                        .put("rosterRevision", "6")
-                        .put("nodeId", "hub-remote")
-                        .put("phase", "ready"),
-                )
-                .toString(),
-        )
+        val peer = JSONObject().put("nodeId", "hub-remote").put("name", "Mac Studio Hub").put("state", "online").put("path", "relay")
+        val fleet = JSONObject().put("type", "fleet_summary").put("machines", JSONArray().put(peer))
+        bridge.emitInboundFrame("env-sec", "pen-env-sec-1", fleet.toString())
+        val status = hubStatus.toString()
+        bridge.emitInboundFrame("env-sec", "pen-env-sec-1", status)
         runCurrent()
 
         // P0-1 C-Gate: Opening LiveGoatBotFullService("goat", "hub-remote") MUST route via attached env-sec!
@@ -917,26 +888,54 @@ class Beta11RealPoolBotsP0FixesTest {
         assertEquals(CoreActionResult.Accepted, client.reconnectActiveHost())
         val sock2 = bridge.openedManagedSockets.last().second.socketId
         connectHost(bridge, "env-sec", sock2, epoch = 2L, helloNodeId = "node-sec", label = "MacBook Air")
-        bridge.emitInboundFrame(
-            "env-sec",
-            sock2,
-            JSONObject()
-                .put("type", "host_status")
-                .put("contractsVersion", 2)
-                .put(
-                    "poolOwner",
-                    JSONObject()
-                        .put("clusterId", "cls-r1")
-                        .put("generation", "3")
-                        .put("rosterRevision", "6")
-                        .put("nodeId", "hub-remote")
-                        .put("phase", "ready"),
-                )
-                .toString(),
-        )
+        bridge.emitInboundFrame("env-sec", sock2, status)
         runCurrent()
         assertTrue("Fast reconnect within 15s cooldown MUST re-fetch list_bots", listBotsCalls.get() > callsBeforeDisconnect)
         assertEquals(BotRosterPhase.READY, client.botRoster.value.phase)
+    }
+
+    private val owner = JSONObject().put("clusterId", "cls-r1").put("generation", "3")
+        .put("rosterRevision", "6").put("nodeId", "hub-remote").put("phase", "ready")
+    private val hubStatus = JSONObject().put("type", "host_status").put("contractsVersion", 2).put("poolOwner", owner)
+
+    @Test
+    fun aFileQueuedForAPairedHubKeepsTheOwnerSeenThroughTheRelay() = runTest {
+        val bridge = FakeNativeClientBridge()
+        val store = InMemorySecretStore()
+        seedHosts(store, Triple("env-sec", "MacBook Air", emptyList()), Triple("hub-remote", "Mac Studio Hub", emptyList()))
+        bridge.rpcResponder = { rpc ->
+            val bot = JSONObject(botFrame("goat", "Studio", sessionThreadId = "thr-hub-pool")).getJSONObject("bot")
+            true to if (rpc.method == "list_bots") JSONObject().put("bots", JSONArray().put(bot)).toString() else "{}"
+        }
+        val app = si.goat.mobile.testsupport.foregroundApplication()
+        val client = LiveGoatCoreClient(PenChannel.DEV, bridge, store, UnconfinedTestDispatcher(testScheduler), applicationContext = app)
+        runCurrent()
+        connectHost(bridge, "env-sec", "pen-env-sec-1")
+        bridge.emitInboundFrame("env-sec", "pen-env-sec-1", hubStatus.toString())
+        val svc = client.goatBotFull("goat", "hub-remote")
+        val loaded = svc.loadSnapshot() as M4CResult.Success
+        assertEquals("thr-hub-pool", loaded.value.activeThreadId)
+        assertTrue(loaded.value.attachmentsSupported)
+        val file = java.io.File.createTempFile("plan", ".txt", app.filesDir)
+        try {
+            file.writeText("plan")
+            val files = listOf(GoatBotDraftAttachment("a", "plan.txt", "text/plain", 4, android.net.Uri.fromFile(file).toString()))
+            client.disconnectHost("env-sec")
+            assertTrue(svc.uploadAttachments(files) is M4CResult.Success)
+            assertTrue(svc.sendMessageWithAttachments("", files) is M4CResult.Success)
+            val queued = bridge.outbox.single()
+            assertEquals("hub-remote", queued.environmentId)
+            val payload = JSONObject(queued.payloadJson)
+            assertEquals("plan.txt", payload.getJSONArray("pendingAttachments").getJSONObject(0).getString("name"))
+            val params = payload.getJSONObject("params")
+            assertFalse(params.has("machine"))
+            val expected = params.getJSONObject("expectedPoolOwner")
+            for (key in listOf("clusterId", "generation", "rosterRevision", "nodeId")) {
+                assertEquals(owner.getString(key), expected.getString(key))
+            }
+        } finally {
+            file.delete()
+        }
     }
 
     @Test

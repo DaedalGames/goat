@@ -118,6 +118,27 @@ internal object LiveGoatBotRouting {
         )
     }
 
+    /** A queued message goes straight to the paired owner. The host verifies this same expectation on replay. */
+    fun offlineRoute(route: BotTargetRoute, lastPoolRoute: BotTargetRoute?, runtime: LiveGoatCoreClientRuntime): BotTargetRoute {
+        val paired = route.transportEnvId ?: return route
+        if (route.isRemoteHub) return route
+        val previous = lastPoolRoute?.takeIf { it.targetNodeId == route.targetNodeId }
+        val local = route.hostStatus?.poolOwner
+        if (previous == null && local == null && route.hostStatus?.poolMain == null) return route
+
+        val source = previous?.transportEnvId ?: paired
+        val status = runtime.frames.fleetState.hostStatus(source)
+        val owner = status?.poolOwner
+        val advertised = status?.poolMain?.nodeId
+        if (owner == null || !owner.isReady || !runtime.frames.isLocalEnvironmentNode(paired, owner.nodeId) ||
+            (advertised != null && advertised != owner.nodeId) || route.hostStatus?.poolMain != null ||
+            (previous != null && previous.expectedPoolOwner != owner) || (local != null && local != owner)
+        ) {
+            return route.copy(transportEnvId = null, isRemoteHub = true, expectedPoolOwner = null)
+        }
+        return route.copy(expectedPoolOwner = owner)
+    }
+
     private fun resolveCanonicalOwnerEnvId(cleanBotId: String?, runtime: LiveGoatCoreClientRuntime): String? {
         val machines = runtime.frames.botRoster.machines.value
         val activeEnv = runtime.activeEnvironmentId?.trim()?.takeIf { it.isNotEmpty() }

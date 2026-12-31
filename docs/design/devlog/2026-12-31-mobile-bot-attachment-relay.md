@@ -44,6 +44,14 @@ Merging `24877dd4b5f1` into `044b6f35fc56` touched the same busy update in
 attachment relay transitions and reconnects. The host-scoped tab projection and iOS tab rename handling
 from #8130 remain intact. The PR records the merged commit, focused checks and refreshed native captures.
 
+At `2a02366faf41`, Android 57, Swift 30 and Rust 13 focused checks passed. A separate review found
+that a file picked via A for an also-paired B could enter B’s offline queue without the owner required by
+`crates/goat2-host-core/src/core/commands/send_owner.rs:83–99`. An Android retry probe on that commit
+failed on the missing `expectedPoolOwner`. The service now remembers the last pool route for this chat.
+Before queuing directly to B it checks the owner against the original carrier’s status and B’s pairing.
+An unavailable or conflicting owner leaves the draft on the phone. The host checks the saved expectation
+again on delivery. The paired case has its own fixture so the existing one-computer reconnect stays intact.
+
 ## Verification
 
 - The Android routing regression failed on the original menu. On the candidate,
