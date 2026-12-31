@@ -37,7 +37,8 @@ function useEmptyChat({ threadId, engine, modePending, selectedModel, onOpenThre
   const pending = useSyncExternalStore(client.subscribeStart, client.isStartPending, client.isStartPending);
   const { instanceId, model } = engine.modelSelection;
   const { runtimeMode } = engine;
-  const changing = useModelChangePending(threadId) || modePending || selectedModel?.instanceId !== instanceId || selectedModel.model !== model;
+  const applying = useModelChangePending(threadId);
+  const changing = modePending || selectedModel?.instanceId !== instanceId || selectedModel.model !== model;
   const ready = isKnownRuntimeMode(runtimeMode) && !!instanceId && !!model;
   const start = async (button: HTMLElement) => {
     if (!ready || changing || modelChangePending(threadId) || client.isStartPending()) return;
@@ -48,7 +49,8 @@ function useEmptyChat({ threadId, engine, modePending, selectedModel, onOpenThre
     if (result.ok && result.value?.threadId) onOpenThread(result.value.threadId);
     else setError(result.error?.message ? localizeHostError(result.error.message) : t("workspaceTransfer.startFailed"));
   };
-  return { start, pending: pending || changing, ready, error: ready ? error : t("workspaceTransfer.startFailed") };
+  // A bot can show its next model until the current hold resolves. Consent still belongs to the held account.
+  return { start, pending: pending || applying, ready: ready && !changing, error: ready ? error : t("workspaceTransfer.startFailed") };
 }
 
 export function WorkspaceRefusalNotice(props: WorkspaceRefusalNoticeProps) {

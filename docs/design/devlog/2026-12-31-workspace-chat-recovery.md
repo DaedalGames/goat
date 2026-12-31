@@ -57,3 +57,13 @@ retries an unrelated switch. The command below passed 26 tests with zero failure
 ```sh
 pnpm --filter @goat2/web test src/bot-home/BotChat.test.tsx src/workspace-transfer/WorkspaceTransfer.test.tsx src/providers/ModelChip.resets.test.tsx --maxWorkers=1
 ```
+
+The compiler check on `14255dfa33` rejected a parameter default that read the engine selection.
+Both composer props are required at `b6098fb129`. Another review identified a deferred bot
+switch that prevented consent for the current hold. With that scenario added, the command
+below went from one failure to 12 passes. Only a fresh start waits for the displayed and
+committed selections to match. The original account can still receive its own verified consent.
+
+```sh
+pnpm --filter @goat2/web test src/workspace-transfer/WorkspaceTransfer.test.tsx --maxWorkers=1
+```

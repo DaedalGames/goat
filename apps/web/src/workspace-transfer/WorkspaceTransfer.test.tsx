@@ -145,7 +145,9 @@ it("settles the held send on the current account before a rejected model change"
   setRefusedSwitch("t1", { refusal: { kind: "blocked", connectors: ["gmail"], receiver: "Grok", instanceId: "grok" }, again });
   const current = { ...engine, modelSelection: { instanceId: "codex", model: "gpt-6.3-astra" } };
   const requests = held("This chat holds Google Workspace data (Gmail), and Codex needs your permission to receive it. Allow it, then try again.");
-  await show(<WorkspaceRefusal threadId="t1" machine={null} engine={current} modePending={false} selectedModel={current.modelSelection} onOpenThread={openThread} openRequests={requests} />);
+  const deferred = { instanceId: "claudeAgent", model: "claude" };
+  await show(<WorkspaceRefusal threadId="t1" machine={null} engine={current} modePending={false} selectedModel={deferred} onOpenThread={openThread} openRequests={requests} />);
+  expect(q("[data-workspace-new-chat]")).toHaveProperty("disabled", true);
   await press("[data-workspace-allow]");
   await press("[data-app-primary]");
   expect(calls).toEqual([{ path: CONSENT, body: { connectorId: "gmail", fingerprint: "print-1", consented: true } }]);
