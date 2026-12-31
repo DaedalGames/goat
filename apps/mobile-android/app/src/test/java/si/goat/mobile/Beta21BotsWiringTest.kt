@@ -213,7 +213,7 @@ class Beta21BotsWiringTest {
     private fun emit(frame: JSONObject) = bridge.emitInboundFrame("env-1", "sock-1", frame.toString())
 
     /** [before] runs on the kept view model before its screen is back. */
-    private fun openChat(authorizer: M4CBiometricAuthorizer? = null, tabs: List<String> = emptyList(), before: () -> Unit = {}) {
+    private fun openChat(tabs: List<String> = emptyList(), before: () -> Unit = {}, authorizer: M4CBiometricAuthorizer? = null) {
         bridge.rpcResponder = ::answer
         client = LiveGoatCoreClient(PenChannel.DEV, bridge, ioDispatcher = Dispatchers.Main.immediate)
         emit(JSONObject().put("type", "phone_hello").put("environmentId", "env-1"))
@@ -477,11 +477,11 @@ class Beta21BotsWiringTest {
         lines.put(JSONObject("""{"seq":2,"type":"run.started","runId":"run-1","at":"2026-12-23T08:00:00Z"}"""))
             .put(JSONObject("""{"seq":3,"type":"input.accepted","inputId":"inp-1","text":"Later please","mode":"followup","at":"2026-12-23T08:00:01Z"}"""))
         handOver("ship it")
-        openChat(tabs = listOf("thr-two")) {
+        openChat(tabs = listOf("thr-two"), before = {
             viewModel.load()
             idle(20)
             viewModel.editFailedMessage(viewModel.uiState.value.snapshot!!.entries.last { it is GoatBotEntry.User }.id)
-        }
+        })
         assertEquals("Later please" to "ship it", viewModel.uiState.value.composerText to dock[WorkspaceTab.BOTS])
     }
 
