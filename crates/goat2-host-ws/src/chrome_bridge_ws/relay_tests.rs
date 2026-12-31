@@ -138,6 +138,13 @@ impl Relayed {
 
 #[tokio::test]
 async fn a_paired_browser_comes_over_pen_with_its_own_key_only() {
+    // Waits for events that a regression would never send.
+    tokio::time::timeout(Duration::from_secs(60), over_pen())
+        .await
+        .expect("an event never came");
+}
+
+async fn over_pen() {
     let dir = tempfile::Builder::new()
         .prefix("w")
         .tempdir_in("/tmp")
