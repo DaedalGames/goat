@@ -198,8 +198,14 @@ describe("Desktop actions on real Chrome", { skip: TEST_CHROME === undefined ? "
     assert.deepEqual(await tab.evaluate("clicked.slice(2)"), ["a", "c", "in b"]);
     assert.deepEqual(await tab.run("click", { target: css(".many >> nth=3") }), { kind: "refused", reason: "field_mismatch" });
     assert.deepEqual(await tab.run("drag", { from: css("#deep"), to: css(".many") }), { kind: "refused", reason: "target_ambiguous" });
+    // The page draws other rows into its elements while the start is scrolled into view.
+    await tab.evaluate(`document.body.insertAdjacentHTML("beforeend", '<p id="low" style="position:absolute;top:3000px">Low</p><div style="position:fixed;top:0;right:0"><p data-id="1">a</p><p data-id="2">b</p></div>');
+      for (const row of document.querySelectorAll("[data-id]")) row.onmouseup = () => clicked.push("row " + row.dataset.id);
+      onscroll = () => { onscroll = null; for (const row of document.querySelectorAll("[data-id]")) row.dataset.id = 3 - row.dataset.id; };`);
+    assert.equal((await tab.run("drag", { from: css("#low"), to: css('[data-id="1"]') })).kind, "ok");
+    assert.equal(await tab.evaluate("clicked.at(-1)"), "row 1");
     // A layer of the page over the frame covers what is in it.
-    await tab.evaluate("document.body.insertAdjacentHTML('beforeend', '<div style=\"position:fixed;inset:0\"></div>')");
+    await tab.evaluate("scrollTo(0, 0); document.body.insertAdjacentHTML('beforeend', '<div style=\"position:fixed;inset:0\"></div>')");
     assert.deepEqual(await tab.run("click", { target: css("#framed") }), { kind: "refused", reason: "occluded" });
   });
 });

@@ -286,7 +286,10 @@ mod tests {
     use serde_json::json;
 
     const ROWS: &str = r#"<body><ul><li><button class="row" onclick="log.append(' one')">Row one</button></li>
-<li><button class="row" onclick="log.append(' two')">Row two</button></li></ul><p id="log">log:</p><script>
+<li><button class="row" onclick="log.append(' two')">Row two</button></li></ul><p id="log">log:</p>
+<p id="low" style="position:absolute;top:3000px">Low</p><div style="position:fixed;top:0;right:0"><p data-id="1">a</p><p data-id="2">b</p></div><script>
+for (const slot of document.querySelectorAll('[data-id]')) slot.onmouseup = () => log.append(' slot ' + slot.dataset.id);
+onscroll = () => { onscroll = null; for (const slot of document.querySelectorAll('[data-id]')) slot.dataset.id = 3 - slot.dataset.id; };
 for (const name of ['a', 'b']) {
   const root = document.body.appendChild(document.createElement('div')).attachShadow({mode: 'open'});
   root.innerHTML = '<button class="inside">Inside</button>';
@@ -322,10 +325,13 @@ for (const name of ['a', 'b']) {
             }
         }
         assert!(read_until(&port, &tab, "log: one two b one two").await);
-        // The end of a drag is looked up before its start is scrolled into view.
+        // Several ends of a drag are refused before its start is scrolled into view. One end is looked up after that:
+        // the page draws other rows into its elements while it scrolls.
         let end = |selector: &str| json!({"kind": "selector", "selector": selector});
-        let drag = json!({"op": "drag", "tabRef": tab, "from": end("#log"), "to": end(".row")});
-        assert_eq!(refusal(send(&port, drag).await), "target_ambiguous");
+        let drag = |to| json!({"op": "drag", "tabRef": tab, "from": end("#low"), "to": end(to)});
+        assert_eq!(refusal(send(&port, drag(".row")).await), "target_ambiguous");
+        ok_parts(send(&port, drag(r#"[data-id="1"]"#)).await);
+        assert!(read_until(&port, &tab, "slot 1").await);
         port.shutdown().await;
     }
 }

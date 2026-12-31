@@ -58,6 +58,8 @@ Several CSS matches (fourth pull request):
 - The refusal has no count and no names. The wire carries only a reason, and reading the names needs a script in the page.
 - The sign-in of GOAT looks for the password field with a general selector. It now asks for the first match by name, because a
   page with two password fields would refuse it otherwise.
+- The end of a drag is looked up twice: once before the start is scrolled, only to refuse several matches, and again after. A
+  review found that keeping the element of the first lookup dropped on the wrong row of a list that reuses its elements.
 - After an action has been sent, a lookup that finds several matches is never answered as "nothing was sent".
 
 ## Verification Proofs

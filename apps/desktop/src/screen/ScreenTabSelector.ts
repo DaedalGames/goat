@@ -27,6 +27,7 @@ export async function resolveSelector(
   if ("kind" in found) return found.reason;
   if (found.backendNodeId === null || named) return found;
   const second = await port.querySelector(tabRef, `${selector} >> nth=1`);
-  if ("kind" in second) return second.reason;
+  // A failed look for a second match is no answer. A wait may go on, as while the document changes.
+  if ("kind" in second) return second.reason === "unavailable" ? "field_mismatch" : second.reason;
   return second.backendNodeId === null ? found : "target_ambiguous";
 }
