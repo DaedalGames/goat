@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use goat2_aside_acp::config::AsideAcpConfig;
 use goat2_aside_acp::state::{ActiveSessionJournalEntry, StateStore};
 use serde_json::json;
-use support::TestClient;
+use support::{TestClient, cli_config};
 
 fn write_executable_script(dir: &Path, name: &str, body: &str) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
@@ -31,7 +31,9 @@ async fn fake_cli_full_lifecycle_streaming_handoff_cancel_delete_and_orphan_swee
         &format!(
             r#"#!/bin/sh
 echo "ARGV: $*" >> "{log}"
+[ "$*" != "usage --help" ] || exec echo "Usage: aside usage"
 case "$1" in
+  --version) echo 2.26.1229.110 ;;
   usage)
     echo '{{"plan":{{"slug":"free","name":"Free"}},"weekly":{{"remainingPercent":92}}}}'
     exit 0
@@ -46,7 +48,7 @@ case "$1" in
         ;;
       *)
         echo "Thinking: checking workspace" >&2
-        echo "browser_open(url: 'https://example.com') [tc_9]" >&2
+        printf '\n%s\n' "browser_open(url: 'https://example.com') [tc_9]" >&2
         echo " > page loaded" >&2
         printf "Hello from fake aside!"
         exit 0
@@ -112,16 +114,9 @@ speeds = ["standard", "fast", "ultrafast"]
         .expect("seed orphan");
 
     let cfg = AsideAcpConfig {
-        aside_bin: fake_cli,
-        api_token: None,
-        api_url: "https://api.aside.com".to_owned(),
         account: Some("u0".to_owned()),
-        profile: None,
-        host: None,
-        caller_agent: "other".to_owned(),
-        state_dir: state_dir.clone(),
         models_config_path: models_path,
-        aside_home: None,
+        ..cli_config(dir.path(), fake_cli)
     };
 
     let mut client = TestClient::start(cfg);

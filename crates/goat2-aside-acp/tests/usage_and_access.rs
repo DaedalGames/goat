@@ -1,6 +1,8 @@
 //! Usage, account selection, diagnostics and the Remote Control allowlist of `aside-acp`.
 
-use std::path::{Path, PathBuf};
+#[allow(dead_code)]
+mod support;
+
 use std::sync::Arc;
 
 use axum::extract::{Path as AxumPath, State};
@@ -13,25 +15,13 @@ use goat2_aside_acp::server::run_server;
 #[cfg(unix)]
 use serde_json::Value;
 use serde_json::json;
+use support::cli_config;
+#[cfg(unix)]
+use support::fake_cli;
 #[cfg(unix)]
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
-
-fn config(dir: &Path, aside_bin: PathBuf) -> AsideAcpConfig {
-    AsideAcpConfig {
-        aside_bin,
-        api_token: None,
-        api_url: "https://api.aside.com".to_owned(),
-        account: None,
-        profile: None,
-        host: None,
-        caller_agent: "other".to_owned(),
-        state_dir: dir.join("state"),
-        models_config_path: dir.join("missing-models.toml"),
-        aside_home: None,
-    }
-}
 
 async fn serve(app: Router) -> (String, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
@@ -78,18 +68,9 @@ async fn new_session_answer(config: AsideAcpConfig) -> Value {
     serde_json::from_str(&line).expect("json")
 }
 
-#[cfg(unix)]
-fn fake_cli(dir: &Path, body: &str) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
-    let path = dir.join("fake-aside");
-    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("write script");
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
-    path
-}
-
 /// Waits (bounded) until the fake child wrote `path`.
 #[cfg(unix)]
-async fn wait_for_file(path: PathBuf) {
+async fn wait_for_file(path: std::path::PathBuf) {
     let appeared = tokio::task::spawn_blocking(move || {
         (0..1000).any(|_| {
             if !path.exists() {
@@ -114,14 +95,14 @@ async fn a_usage_reply_that_takes_seventeen_seconds_is_still_read() {
     let cli = fake_cli(
         dir.path(),
         &format!(
-            r#": > "{}"
+            r#"[ "$1" != usage ] || : > "{}"
 while [ ! -e "{}" ]; do sleep 0.02; done
 echo '{{"plan":{{"slug":"pro","name":"Pro"}},"weekly":{{"remainingPercent":64}}}}'"#,
             started.display(),
             release.display()
         ),
     );
-    let session = tokio::spawn(new_session_answer(config(dir.path(), cli)));
+    let session = tokio::spawn(new_session_answer(cli_config(dir.path(), cli)));
     wait_for_file(started).await;
 
     // A running blocking task keeps the paused clock from advancing by itself.
@@ -152,7 +133,7 @@ async fn cli_usage_carries_used_percent_add_on_credits_and_the_trial() {
         dir.path(),
         r#"echo '{"plan":{"slug":"pro","name":"Pro","is_trial":true},"weekly":{"usedPercent":37.5,"resetsAt":"2027-01-01T00:00:00Z"},"addOnCredits":12.5}'"#,
     );
-    let meta = new_session_model_meta(config(dir.path(), cli)).await;
+    let meta = new_session_model_meta(cli_config(dir.path(), cli)).await;
     let usage = &meta["usage"];
     assert_eq!(usage["usedPercent"], 37, "{meta}");
     assert_eq!(usage["remainingPercent"], 63, "{meta}");
@@ -180,7 +161,7 @@ async fn the_subscription_reply_carries_the_same_facts() {
     let client = RemoteControlClient::from_config(&AsideAcpConfig {
         api_token: Some("test-rc-token".to_owned()),
         api_url,
-        ..config(dir.path(), "nonexistent-aside-cli".into())
+        ..cli_config(dir.path(), "nonexistent-aside-cli".into())
     })
     .expect("client");
     let usage = serde_json::to_value(client.fetch_usage().await.expect("usage")).expect("json");
@@ -207,10 +188,73 @@ async fn a_closed_browser_and_a_signed_out_account_are_told_apart() {
     ] {
         let dir = tempfile::tempdir().expect("tempdir");
         let cli = fake_cli(dir.path(), script);
-        let meta = new_session_model_meta(config(dir.path(), cli)).await;
+        let meta = new_session_model_meta(cli_config(dir.path(), cli)).await;
         assert_eq!(meta["catalogVerified"], json!(false), "{script}: {meta}");
         assert_eq!(meta["diagnostic"]["kind"], kind, "{script}: {meta}");
     }
+}
+
+/// A closed app is asked nothing, and an old CLI not for usage. In a running one the account of turns
+/// counts, which `aside usage` alone does not name after `aside login`.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_check_opens_nothing_and_reads_the_account_that_turns_use() {
+    let health = Router::new().route(
+        "/health",
+        get(|| async { Json(json!({"service": "aside-daemon", "ready": true})) }),
+    );
+    let (open, server) = serve(health).await;
+    let closed = "http://127.0.0.1:9";
+    let (current, old) = ("2.26.1229.110", "1.26.906.1630");
+    let (first, chosen) = (json!("other_account_signed_in"), Value::Null);
+    let ask_first = "account list --json|usage --json --account u0";
+    let ask_chosen = "usage --json --account u1";
+    for (app, version, account, kind, asked) in [
+        (closed, current, None, json!("browser_closed"), ""),
+        (&open, old, None, json!("cli_outdated"), ""),
+        (&open, current, None, first, ask_first),
+        (&open, current, Some("u1"), chosen, ask_chosen),
+    ] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let log = dir.path().join("argv.log");
+        let cli = fake_cli(
+            dir.path(),
+            &format!(
+                r#"echo "$*" >> "{}"
+case "$*" in
+  "account list --json") echo '{{"currentAccountId":0,"accounts":[{{"id":0}},{{"id":1,"hasSession":true}}]}}' ;;
+  *u0) echo 'Error: Account u0 is signed out. Sign in to it in Aside Browser.' >&2; exit 1 ;;
+  *) echo '{{"plan":{{"name":"Pro"}}}}' ;;
+esac"#,
+                log.display()
+            ),
+        );
+        let script = std::fs::read_to_string(&cli).expect("script");
+        let cmd = ["aside usage", "aside [options]"][usize::from(version == old)];
+        let script = script.replace(current, version).replace("aside usage", cmd);
+        std::fs::write(&cli, script).expect("version");
+        let cfg = AsideAcpConfig {
+            account: account.map(str::to_owned),
+            local_app: Some(app.to_owned()),
+            ..cli_config(dir.path(), cli)
+        };
+        let meta = new_session_model_meta(cfg.clone()).await;
+        assert_eq!(meta["diagnostic"]["kind"], kind, "{meta}");
+        assert_eq!(meta["cliVersion"], version, "{meta}");
+        let calls = std::fs::read_to_string(&log).unwrap_or_default();
+        // The skills are asked for beside the account.
+        let counts = |call: &&str| !call.starts_with("skills");
+        let calls: Vec<_> = calls.lines().filter(counts).collect();
+        assert_eq!(calls.join("|"), asked);
+        if app == closed {
+            let report = goat2_aside_acp::ext::collect_diagnostics(&cfg).await;
+            let errors = report.discovery_errors.iter();
+            let kinds: Vec<_> = errors.map(|error| json!(error.kind)).collect();
+            assert_eq!(kinds, [kind.clone(), kind.clone(), kind]);
+            assert!(!log.exists(), "nothing was asked");
+        }
+    }
+    server.abort();
 }
 
 /// The CLI refuses an account selector beside a token, which names its own account.
@@ -240,7 +284,7 @@ esac"#,
             // Nothing listens there: Remote Control fails at once and the CLI answers.
             api_url: "http://127.0.0.1:9".to_owned(),
             account: Some("u0".to_owned()),
-            ..config(dir.path(), cli)
+            ..cli_config(dir.path(), cli)
         };
         goat2_aside_acp::cli::stop_session(&cfg, "ses_1")
             .await
@@ -280,7 +324,7 @@ async fn remote_control_sends_only_allowlisted_procedures() {
     let client = RemoteControlClient::from_config(&AsideAcpConfig {
         api_token: Some("test-rc-token".to_owned()),
         api_url,
-        ..config(dir.path(), "nonexistent-aside-cli".into())
+        ..cli_config(dir.path(), "nonexistent-aside-cli".into())
     })
     .expect("client");
     for procedure in ["settings.listFolderGrants", "settings.revokeFolderGrant"] {
@@ -317,7 +361,7 @@ async fn a_token_the_cli_repeats_never_reaches_the_session() {
         let cfg = AsideAcpConfig {
             api_token: Some(token.to_owned()),
             api_url: "http://127.0.0.1:9".to_owned(),
-            ..config(dir.path(), fake_cli(dir.path(), &script))
+            ..cli_config(dir.path(), fake_cli(dir.path(), &script))
         };
         let meta = new_session_model_meta(cfg).await;
         assert_eq!(meta["diagnostic"]["kind"], "signed_out", "{meta}");
@@ -344,14 +388,14 @@ async fn a_silent_remote_control_hands_over_to_the_cli_within_seventeen_seconds(
     let cli = fake_cli(
         dir.path(),
         &format!(
-            r#": > "{}"; echo '{{"plan":{{"name":"Pro"}}}}'"#,
+            r#"[ "$1" != usage ] || : > "{}"; echo '{{"plan":{{"name":"Pro"}}}}'"#,
             started.display()
         ),
     );
     let session = tokio::spawn(new_session_answer(AsideAcpConfig {
         api_token: Some("test-rc-token".to_owned()),
         api_url,
-        ..config(dir.path(), cli)
+        ..cli_config(dir.path(), cli)
     }));
     wait_for_file(asked).await;
     let (hold, held) = std::sync::mpsc::channel::<()>();

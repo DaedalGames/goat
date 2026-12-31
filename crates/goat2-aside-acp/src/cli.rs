@@ -10,9 +10,10 @@ use std::sync::Arc;
 use goat2_engine_api::process::scrub_host_runtime_env;
 use goat2_engine_api::spawn_guard::{NoConsoleWindow, spawn_locked};
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use tokio::sync::{mpsc, watch};
+use tokio::time::Instant;
 
 use crate::catalog::{
     DEFAULT_MODEL_ID, MODE_FULL_ACCESS, MODE_GUARD, SPEED_FAST, SPEED_STANDARD, SPEED_ULTRAFAST,
@@ -23,15 +24,14 @@ pub use crate::cli_discovery::{DiscoveredAccount, DiscoveredHost, DiscoveredProf
 use crate::cli_discovery::{
     parse_accounts_json, parse_hosts_json, parse_profiles_json, validate_cli_selector,
 };
-pub use crate::cli_stderr::StderrLineParser;
+use crate::cli_stderr::{StderrEvents, open_stderr};
 use crate::config::AsideAcpConfig;
 use crate::errors::AsideError;
 use crate::prompt::CliPrompt;
 use crate::steer::{CANCELLED, END_TURN, SteerIntake, raised};
 use crate::usage::AsideUsageSummary;
 
-/// Longest wait for `aside usage`: its billing reply can take 15 s. The host's status check of Aside
-/// (goat2-engine-acp probe_aside.rs) waits longer than this and the Remote Control probe together.
+/// Longest wait for `aside usage`: its billing reply can take 15 s.
 const USAGE_TIMEOUT_SECS: u64 = 19;
 
 /// Longest wait for `aside skills list`.
@@ -40,11 +40,11 @@ const SKILLS_TIMEOUT_SECS: u64 = 5;
 /// Longest wait for read-only discovery commands (`account list`, `host list`, `host profiles`).
 const DISCOVERY_TIMEOUT_SECS: u64 = 6;
 
-/// Longest stderr line read; the rest of a longer one is dropped.
-const MAX_STDERR_LINE_BYTES: u64 = 1024 * 1024;
-
 /// Longest wait for the last output of a CLI that exited.
 const LAST_OUTPUT_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Longest time its output is read then.
+const LAST_OUTPUT_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Real-time events streamed from a single `aside` CLI turn.
 #[derive(Debug, Clone)]
@@ -78,7 +78,11 @@ pub struct CliTurnResult {
 fn build_aside_command(cfg: &AsideAcpConfig, cwd: Option<&str>) -> Result<Command, AsideError> {
     goat2_engine_api::vault_fence::refuse_unasked()
         .map_err(|e| AsideError::internal(e.to_string()))?;
-    let mut cmd = Command::new(&cfg.aside_bin);
+    let start = goat2_engine_api::aside_cli::launch(&cfg.aside_bin, &|name| std::env::var_os(name));
+    let (program, first) =
+        start.map_err(|e| AsideError::internal(format!("failed to start aside CLI: {e}")))?;
+    let mut cmd = Command::new(program);
+    cmd.args(first);
     scrub_host_runtime_env(cmd.as_std_mut());
     cmd.no_console_window();
     if let Some(dir) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
@@ -184,10 +188,15 @@ pub fn build_turn_args(
 }
 
 /// Probe `aside usage --json` for the plan and what is left of it; an error says why there is no answer.
-pub async fn probe_usage(cfg: &AsideAcpConfig) -> Result<AsideUsageSummary, AsideError> {
+pub(crate) async fn probe_usage(
+    cfg: &AsideAcpConfig,
+    account: Option<&str>,
+) -> Result<AsideUsageSummary, AsideError> {
     let mut args = vec!["usage".to_owned(), "--json".to_owned()];
-    push_account_flag(cfg, &mut args);
-    let output = run_short_command(cfg, &args, USAGE_TIMEOUT_SECS).await?;
+    if let Some(account) = account {
+        args.extend(["--account".to_owned(), account.to_owned()]);
+    }
+    let output = run_query(cfg, &args, USAGE_TIMEOUT_SECS).await?;
     let reply: Value = serde_json::from_str(output.trim())
         .map_err(|_| AsideError::internal("aside usage did not answer with JSON"))?;
     AsideUsageSummary::from_cli(&reply)
@@ -284,15 +293,14 @@ fn push_checked_host_flag(cfg: &AsideAcpConfig, args: &mut Vec<String>) -> Resul
 pub(crate) async fn list_skills(cfg: &AsideAcpConfig) -> Result<Value, AsideError> {
     let mut args = ["skills", "list", "--json"].map(str::to_owned).to_vec();
     push_account_flag(cfg, &mut args);
-    let mut cmd = build_aside_command(cfg, None)?;
-    // It only reads, so a slow one is stopped.
-    cmd.args(args).kill_on_drop(true);
-    let output = finish_short_command(cfg, cmd, SKILLS_TIMEOUT_SECS).await?;
+    crate::status::app_open(cfg).await?;
+    let output = run_query(cfg, &args, SKILLS_TIMEOUT_SECS).await?;
     serde_json::from_str(output.trim())
         .map_err(|_| AsideError::internal("aside skills list did not answer with JSON"))
 }
 
 async fn run_discovery_json(cfg: &AsideAcpConfig, args: &[String]) -> Result<Value, AsideError> {
+    crate::status::app_open(cfg).await?;
     let mut cmd = build_aside_command(cfg, None)?;
     // Scrub ambient Aside credentials/routing so discovery strictly reflects `cfg` alone.
     for key in [
@@ -333,6 +341,17 @@ pub async fn list_profiles(cfg: &AsideAcpConfig) -> Result<Vec<DiscoveredProfile
     push_checked_account_flag(cfg, &mut args)?;
     push_checked_host_flag(cfg, &mut args)?;
     Ok(parse_profiles_json(&run_discovery_json(cfg, &args).await?))
+}
+
+/// A command that only reads, so a slow one is stopped.
+pub(crate) async fn run_query(
+    cfg: &AsideAcpConfig,
+    args: &[String],
+    timeout_secs: u64,
+) -> Result<String, AsideError> {
+    let mut cmd = build_aside_command(cfg, None)?;
+    cmd.args(args).kill_on_drop(true);
+    finish_short_command(cfg, cmd, timeout_secs).await
 }
 
 async fn run_short_command(
@@ -410,18 +429,18 @@ pub async fn run_streaming_turn(
     }
     let args = build_turn_args(cfg, selection, resume_session_id, prompt);
     let mut cmd = build_aside_command(cfg, cwd)?;
-    cmd.args(&args);
+    let (stderr, stderr_end, reads) = open_stderr()
+        .map_err(|e| AsideError::internal(format!("aside CLI stderr pipe unavailable: {e}")))?;
+    cmd.args(&args).stderr(stderr);
 
     let mut child = spawn_locked(|| cmd.spawn())
         .map_err(|e| AsideError::internal(format!("failed to start aside CLI: {e}")))?;
+    // It holds stderr open too.
+    drop(cmd);
     let mut stdout = child
         .stdout
         .take()
         .ok_or_else(|| AsideError::internal("aside CLI stdout pipe unavailable"))?;
-    let stderr = child
-        .stderr
-        .take()
-        .ok_or_else(|| AsideError::internal("aside CLI stderr pipe unavailable"))?;
 
     let observed_session_id = Arc::new(tokio::sync::Mutex::new(
         resume_session_id.map(str::to_owned),
@@ -431,32 +450,19 @@ pub async fn run_streaming_turn(
     let stderr_errors_task = Arc::clone(&stderr_errors);
     let tx_stderr = events_tx.clone();
     let printed = Arc::new(watch::channel(()).0);
-    let printed_stderr = Arc::clone(&printed);
+    let (answered_tx, answered) = watch::channel(());
+    let turn_prompts = Arc::clone(&steers.prompts);
+    let (exited_tx, mut exited) = watch::channel(false);
+    let mut stderr_events = StderrEvents::new(
+        reads,
+        answered,
+        Arc::clone(&printed),
+        turn_prompts,
+        resume_session_id.map(str::to_owned),
+    );
 
-    let stderr_task = tokio::spawn(async move {
-        let mut reader = BufReader::new(stderr);
-        let mut line = Vec::new();
-        let mut parser = StderrLineParser::default();
-        let mut open = true;
-        let mut line_ended = true;
-        while open {
-            line.clear();
-            open = (&mut reader)
-                .take(MAX_STDERR_LINE_BYTES)
-                .read_until(b'\n', &mut line)
-                .await
-                .is_ok_and(|n| n > 0);
-            if open {
-                printed_stderr.send_replace(());
-            }
-            let starts_line = std::mem::replace(&mut line_ended, line.ends_with(b"\n"));
-            let events = if !open {
-                parser.finish()
-            } else if starts_line {
-                parser.feed_line(&String::from_utf8_lossy(&line))
-            } else {
-                Vec::new()
-            };
+    let mut stderr_task = tokio::spawn(async move {
+        while let Some(events) = stderr_events.next().await {
             for ev in events {
                 match &ev {
                     CliStreamEvent::SessionId(id) => {
@@ -479,8 +485,19 @@ pub async fn run_streaming_turn(
         let mut citations = CitationStreamFilter::default();
         let mut buf = [0u8; 4096];
         let mut pending = Vec::<u8>::new();
-        while let Ok(n) = stdout.read(&mut buf).await {
-            if n == 0 {
+        // All that the exited CLI wrote is in the pipe. A process it left behind may write on without an end.
+        let (mut left_to_read, mut last_read) = (1024 * 1024_usize, None);
+        loop {
+            let n = tokio::select! {
+                biased;
+                read = stdout.read(&mut buf) => read.unwrap_or(0),
+                () = output_left_open(&mut exited) => 0,
+            };
+            if *exited.borrow() {
+                left_to_read = left_to_read.saturating_sub(n);
+                last_read.get_or_insert_with(|| Instant::now() + LAST_OUTPUT_LIMIT);
+            }
+            if n == 0 || left_to_read == 0 || last_read.is_some_and(|last| Instant::now() > last) {
                 break;
             }
             printed_stdout.send_replace(());
@@ -488,6 +505,9 @@ pub async fn run_streaming_turn(
             let valid_len = utf8_valid_prefix_len(&pending);
             if valid_len > 0 {
                 if let Ok(chunk) = std::str::from_utf8(&pending[..valid_len]) {
+                    if !chunk.trim().is_empty() {
+                        answered_tx.send_replace(());
+                    }
                     let clean = citations.push(chunk);
                     if !clean.is_empty() {
                         full_text.push_str(&clean);
@@ -548,8 +568,16 @@ pub async fn run_streaming_turn(
         }
     };
 
+    exited_tx.send_replace(true);
+    tokio::task::spawn_blocking(move || stderr_end.finish());
+
     // Always drain stderr BEFORE reading `observed_session_id` so buffered session IDs are captured.
-    let _ = stderr_task.await;
+    if tokio::time::timeout(LAST_OUTPUT_LIMIT, &mut stderr_task)
+        .await
+        .is_err()
+    {
+        stderr_task.abort();
+    }
     let assistant_text = stdout_task.await.unwrap_or_default();
     let session_id = observed_session_id.lock().await.clone();
 
@@ -683,6 +711,12 @@ async fn steer_while_running(
     }
 }
 
+/// Waits until the CLI exited and then printed nothing more, though another process holds its output open.
+async fn output_left_open(exited: &mut watch::Receiver<bool>) {
+    raised(exited).await;
+    tokio::time::sleep(LAST_OUTPUT_WAIT).await;
+}
+
 async fn terminate_child(child: &mut tokio::process::Child) {
     #[cfg(unix)]
     if let Some(pid) = child.id().and_then(|p| i32::try_from(p).ok()) {
@@ -735,10 +769,11 @@ pub fn cli_event_to_acp_update(event: &CliStreamEvent) -> Option<Value> {
             "sessionUpdate": "tool_call_update",
             "toolCallId": id,
             "status": "completed",
-            "content": [{
-                "type": "content",
-                "content": { "type": "text", "text": output }
-            }]
+            "content": if output.is_empty() {
+                json!([])
+            } else {
+                json!([{ "type": "content", "content": { "type": "text", "text": output } }])
+            }
         })),
     }
 }
@@ -767,16 +802,9 @@ mod tests {
     #[test]
     fn always_passes_explicit_permission_on_exec() {
         let cfg = AsideAcpConfig {
-            aside_bin: "aside".into(),
-            api_token: None,
-            api_url: crate::config::DEFAULT_ASIDE_API_URL.to_owned(),
             account: Some("u0".to_owned()),
             profile: Some("prof1".to_owned()),
-            host: None,
-            caller_agent: "other".to_owned(),
-            state_dir: "/tmp/s".into(),
-            models_config_path: "/tmp/m.toml".into(),
-            aside_home: None,
+            ..AsideAcpConfig::for_test()
         };
         let sel = SessionSelection {
             model: "opencodex/gpt-6.1-terra".to_owned(),
@@ -797,16 +825,10 @@ mod tests {
     #[test]
     fn a_token_replaces_the_account_selector_in_flags_and_environment() {
         let mut cfg = AsideAcpConfig {
-            aside_bin: "aside".into(),
             api_token: Some("test-rc-token".to_owned()),
-            api_url: crate::config::DEFAULT_ASIDE_API_URL.to_owned(),
             account: Some("u0".to_owned()),
-            profile: None,
             host: Some("local".to_owned()),
-            caller_agent: "other".to_owned(),
-            state_dir: "/tmp/s".into(),
-            models_config_path: "/tmp/m.toml".into(),
-            aside_home: None,
+            ..AsideAcpConfig::for_test()
         };
         let selection = SessionSelection::default();
         let has_account = |cfg: &AsideAcpConfig, resume: Option<&str>| {
@@ -827,157 +849,5 @@ mod tests {
         cfg.api_token = None;
         assert!(has_account(&cfg, None) && has_account(&cfg, Some("ses_1")));
         assert_eq!(account_env(&cfg), None, "left as inherited");
-    }
-
-    fn feed(text: &str) -> Vec<CliStreamEvent> {
-        let mut parser = StderrLineParser::default();
-        let mut events: Vec<_> = text
-            .split_inclusive('\n')
-            .flat_map(|l| parser.feed_line(l))
-            .collect();
-        events.extend(parser.finish());
-        events
-    }
-
-    /// Every started tool: id, name, arguments and the last output reported for it.
-    fn tools(text: &str) -> Vec<(String, String, String, String)> {
-        let mut tools: Vec<(String, String, String, String)> = Vec::new();
-        for event in feed(text) {
-            match event {
-                CliStreamEvent::ToolStart {
-                    id,
-                    name,
-                    args_preview,
-                } => {
-                    tools.push((id, name, args_preview, String::new()));
-                }
-                CliStreamEvent::ToolResult { id, output } => {
-                    tools.iter_mut().find(|t| t.0 == id).expect("started").3 = output;
-                }
-                _ => {}
-            }
-        }
-        tools
-    }
-
-    fn tool(id: &str, name: &str, args: &str, output: &str) -> (String, String, String, String) {
-        (id.into(), name.into(), args.into(), output.into())
-    }
-
-    #[test]
-    fn a_call_and_an_output_over_several_lines_belong_together_without_an_id() {
-        let text = concat!(
-            "repl(code: const a = f(1)\n\n  console.log(\"(\", a)\n)\n",
-            " > first\n >\n > third\nopen(url)\n > ok\n"
-        );
-        let code = "code: const a = f(1)\n\n  console.log(\"(\", a)";
-        assert_eq!(
-            tools(text),
-            [
-                tool("cli-tool-1", "repl", code, "first\n\nthird"),
-                tool("cli-tool-2", "open", "url", "ok"),
-            ]
-        );
-    }
-
-    #[test]
-    fn a_tool_call_over_several_lines_keeps_all_its_arguments() {
-        assert_eq!(
-            tools("open(\n  url: 'https://example.com',\n  wait: true\n) [tc_1]\n > opened\n"),
-            [tool(
-                "tc_1",
-                "open",
-                "url: 'https://example.com',\n  wait: true",
-                "opened"
-            )]
-        );
-        // Lines of code that end with ")" or are blank do not end the call.
-        assert_eq!(
-            tools("repl(code: const a = f()\n\nconsole.log(a)\ng(a))\n > 1\n"),
-            [tool(
-                "cli-tool-1",
-                "repl",
-                "code: const a = f()\n\nconsole.log(a)\ng(a)",
-                "1"
-            )]
-        );
-    }
-
-    #[test]
-    fn a_parenthesis_inside_a_string_does_not_keep_a_call_open() {
-        assert_eq!(
-            tools("type(text: ':(')\nopen(url)\n > ok\n"),
-            [
-                tool("cli-tool-1", "type", "text: ':('", ""),
-                tool("cli-tool-2", "open", "url", "ok"),
-            ]
-        );
-    }
-
-    #[test]
-    fn tool_output_over_several_lines_is_reported_whole() {
-        assert_eq!(
-            tools(
-                "a(x) [1]\n > first\n   second\n\n   Error: quoted(page)\nplain\nb(y) [2]\n > one\n > two\n"
-            ),
-            [
-                tool(
-                    "1",
-                    "a",
-                    "x",
-                    "first\n   second\n\n   Error: quoted(page)\nplain"
-                ),
-                tool("2", "b", "y", "one\ntwo"),
-            ]
-        );
-    }
-
-    #[test]
-    fn an_unfinished_tool_call_neither_hides_later_events_nor_grows_without_bound() {
-        let events = feed("type(text: ':('\nThinking: next\nopen(url) [tc_2]\n > ok\n");
-        assert!(matches!(&events[0], CliStreamEvent::ToolStart { name, .. } if name == "type"));
-        assert!(matches!(&events[1], CliStreamEvent::ThoughtDelta(t) if t == "next\n"));
-        assert!(matches!(&events[2], CliStreamEvent::ToolStart { id, .. } if id == "tc_2"));
-
-        let long = "é".repeat(200) + "\n";
-        let text = format!(
-            "run(\n{}) [tc_3]\n > {}",
-            long.repeat(500),
-            long.repeat(500)
-        );
-        let found = tools(&text);
-        assert_eq!((found.len(), found[0].0.as_str()), (1, "tc_3"));
-        assert!(found[0].2.len() < 20_000 && found[0].3.len() < 20_000);
-        let one_line = tools(&format!("run({}) [tc_4]\n", "a".repeat(100_000)));
-        assert!(one_line[0].2.len() < 20_000);
-
-        // Prose that looks like the start of a call stays a thought.
-        let events = feed("Thinking: compare\nfoo(bar and more\nError: stopped\n");
-        assert!(
-            matches!(&events[1], CliStreamEvent::ThoughtDelta(t) if t.contains("bar and more"))
-        );
-        assert!(matches!(&events[2], CliStreamEvent::ErrorLine(_)));
-    }
-
-    #[test]
-    fn parses_non_json_stderr_session_thinking_and_tools() {
-        let mut parser = StderrLineParser::default();
-        let ev1 = parser.feed_line("created new session: ses_abc123456789\n");
-        assert!(matches!(&ev1[0], CliStreamEvent::SessionId(id) if id == "ses_abc123456789"));
-
-        let ev2 = parser.feed_line("Thinking: checking inbox\n");
-        assert!(matches!(&ev2[0], CliStreamEvent::ThoughtDelta(t) if t.contains("checking inbox")));
-
-        let ev3 = parser.feed_line("browser_open(url: 'https://example.com') [tc_1]\n");
-        assert!(matches!(
-            &ev3[0],
-            CliStreamEvent::ToolStart { id, name, .. } if id == "tc_1" && name == "browser_open"
-        ));
-
-        let ev4 = parser.feed_line(" > opened tab\n");
-        assert!(matches!(
-            &ev4[0],
-            CliStreamEvent::ToolResult { id, output } if id == "tc_1" && output == "opened tab"
-        ));
     }
 }

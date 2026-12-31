@@ -30,10 +30,9 @@ impl Fixture {
                 r#"#!/bin/sh
 root="{}"
 # One write per call: the bridge runs some calls at the same time.
-call=$(printf '%s' "$*" | tr '\n' ' ')
-printf '%s \n' "$call" >> "$root/argv.log"
-case "$1" in
-  usage) echo '{{"plan":{{"slug":"free","name":"Free"}},"weekly":{{"remainingPercent":92}}}}' ;;
+printf '%s \n' "$(printf '%s' "$*" | tr '\n' ' ')" >> "$root/argv.log"
+[ "$*" != "usage --help" ] || exec echo "Usage: aside usage"; case "$1" in
+  --version) echo 2.26.1229.110 ;; usage) echo '{{"plan":{{"slug":"free","name":"Free"}},"weekly":{{"remainingPercent":92}}}}' ;;
   exec)
     case "$*" in *HANG_PLEASE) : > "$root/hanging"; while :; do sleep 0.02; done ;; esac
     echo x >> "$root/execs"
@@ -59,6 +58,7 @@ esac
             state_dir: dir.path().join("state"),
             models_config_path: dir.path().join("models.toml"),
             aside_home: Some(dir.path().join("aside-home")),
+            local_app: None,
         };
         Self { dir, config }
     }
@@ -182,7 +182,7 @@ impl Client {
         self.call("session/new", json!({"cwd": ""})).await["result"].clone()
     }
 
-    async fn set(&mut self, session: &str, option: &str, value: &str) {
+    async fn set(&mut self, session: &str, option: &str, value: &str) -> Value {
         let answer = self
             .call(
                 "session/set_config_option",
@@ -190,6 +190,7 @@ impl Client {
             )
             .await;
         assert!(answer.get("error").is_none(), "{answer}");
+        answer["result"].clone()
     }
 
     async fn prompt(&mut self, session: &str, text: &str) -> Value {
@@ -433,7 +434,7 @@ async fn a_running_bridge_offers_a_model_added_later_without_asking_for_usage_ag
     let after = option(&client.new_session().await, "model");
     assert!(ids(&after).contains(&"opencodex/new".to_owned()), "{after}");
     assert_eq!(after["_meta"]["usage"], before["_meta"]["usage"]);
-    assert_eq!(fx.calls("usage").len(), 1);
+    assert_eq!(fx.calls("usage --json").len(), 1);
 }
 
 #[tokio::test]
@@ -600,14 +601,16 @@ async fn provider_metadata_name_overrides_raw_slug_and_sanitizes_invalid_labels(
     assert_eq!(by_id("ctrl-name/m2").source_label, "Ctrl-name");
 
     let model = fx.model_option().await;
-    let sources = model["_meta"]["providerSources"]
-        .as_array()
-        .expect("providerSources");
-    let gw_source = sources
-        .iter()
-        .find(|s| s["id"] == "gw-team")
-        .expect("gw-team source");
-    assert_eq!(gw_source["label"], "Team Opencodex");
+    let label = |model: &Value| {
+        let mut sources = model["_meta"]["providerSources"]
+            .as_array()
+            .into_iter()
+            .flatten();
+        sources
+            .find(|s| s["id"] == "gw-team")
+            .map(|s| s["label"].clone())
+    };
+    assert_eq!(label(&model), Some(json!("Team Opencodex")));
     let gw_group = model["options"]
         .as_array()
         .expect("groups")
@@ -622,14 +625,7 @@ async fn provider_metadata_name_overrides_raw_slug_and_sanitizes_invalid_labels(
     )
     .expect("write toml");
     let model = fx.model_option().await;
-    let sources = model["_meta"]["providerSources"]
-        .as_array()
-        .expect("providerSources");
-    let gw_source = sources
-        .iter()
-        .find(|s| s["id"] == "gw-team")
-        .expect("gw-team source");
-    assert_eq!(gw_source["label"], "TOML Override");
+    assert_eq!(label(&model), Some(json!("TOML Override")));
 }
 
 #[tokio::test]
@@ -696,43 +692,19 @@ async fn model_speed_capabilities_expose_fast_and_ultrafast_options_locally() {
 
     let mut client = Client::start(&fx.config);
     let session = client.new_session().await;
-    let session_id = session["sessionId"].as_str().expect("sessionId").to_owned();
-    let speed = option(&session, "serviceTier");
-    assert_eq!(speed["currentValue"], "ultrafast", "{session}");
-    let tier_values: Vec<&str> = speed["options"]
-        .as_array()
-        .expect("speed options")
-        .iter()
-        .map(|o| o["value"].as_str().expect("value"))
-        .collect();
-    assert_eq!(tier_values, ["standard", "fast", "ultrafast"]);
-
-    // Switching to fast-only model clamps speed from ultrafast -> fast.
-    let switched = client
-        .call(
-            "session/set_config_option",
-            json!({"sessionId": session_id, "configId": "model", "value": "opencodex/fast-model"}),
-        )
-        .await["result"]
-        .clone();
-    let fast_speed = option(&switched, "serviceTier");
-    assert_eq!(fast_speed["currentValue"], "fast", "{switched}");
-    let fast_values: Vec<&str> = fast_speed["options"]
-        .as_array()
-        .expect("speed options")
-        .iter()
-        .map(|o| o["value"].as_str().expect("value"))
-        .collect();
-    assert_eq!(fast_values, ["standard", "fast"]);
-
-    // Switching to standard-only model omits serviceTier option.
-    let standard = client
-        .call(
-            "session/set_config_option",
-            json!({"sessionId": session_id, "configId": "model", "value": "opencodex/standard-only"}),
-        )
-        .await["result"]
-        .clone();
+    let id = session["sessionId"].as_str().expect("sessionId");
+    let speeds = |answer: &Value| {
+        let speed = option(answer, "serviceTier");
+        let choices = speed["options"].as_array().into_iter().flatten();
+        let choices: Vec<Value> = choices.map(|choice| choice["value"].clone()).collect();
+        json!([speed["currentValue"], choices])
+    };
+    let all = json!(["ultrafast", ["standard", "fast", "ultrafast"]]);
+    assert_eq!(speeds(&session), all);
+    // A model without the chosen speed takes the next slower one, and one without a choice offers none.
+    let switched = client.set(id, "model", "opencodex/fast-model").await;
+    assert_eq!(speeds(&switched), json!(["fast", ["standard", "fast"]]));
+    let standard = client.set(id, "model", "opencodex/standard-only").await;
     assert_eq!(option(&standard, "serviceTier"), Value::Null, "{standard}");
 }
 

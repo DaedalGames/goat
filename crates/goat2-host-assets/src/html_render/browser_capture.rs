@@ -9,6 +9,7 @@
 //! fds 3 (Chrome reads) and 4 (Chrome writes), which std cannot place without a hook, so
 //! [spawn_browser] does it with `posix_spawn_file_actions_adddup2`.
 
+use goat2_host_kit::chromium::SandboxProblem;
 use std::path::Path;
 #[cfg(any(unix, test))]
 use std::{collections::HashMap, time::Duration};
@@ -54,8 +55,8 @@ const MAX_CAPTURE_HEIGHT: u32 = 4000;
 #[error("Headless Chrome could not render the page: {0}.")]
 pub struct BrowserCaptureError(pub String);
 
-const ROOT_ERROR: &str = "GOAT server is running as root; Chrome's sandbox cannot start. Run GOAT as a nonroot user. Otherwise set `GOAT_SERVER_BROWSER_SANDBOX=0` in the GOAT server's environment and restart the server; this disables Chrome's sandbox. `goat browser setup` cannot fix root sandboxing";
-const SANDBOX_ERROR: &str = "This host blocks the sandbox GOAT's browser runs in (AppArmor on Ubuntu 23.10+). Install an AppArmor profile at /etc/apparmor.d/goat-chrome-headless-shell containing:\nabi <abi/4.0>,\ninclude <tunables/global>\nprofile goat-chrome-headless-shell /**/tools/chrome-headless-shell/*/*/chrome-headless-shell flags=(unconfined) {\n  userns,\n  include if exists <local/goat-chrome-headless-shell>\n  include if exists <local/t3-chrome-headless-shell>\n}\nThen run `sudo apparmor_parser -r /etc/apparmor.d/goat-chrome-headless-shell` and try again. If using a system browser, its executable needs a matching AppArmor profile";
+const ROOT_ERROR: &str = SandboxProblem::Root.help();
+const SANDBOX_ERROR: &str = SandboxProblem::Blocked.help();
 
 impl BrowserCaptureError {
     pub fn is_setup_error(&self) -> bool {
@@ -65,16 +66,8 @@ impl BrowserCaptureError {
 
 #[cfg(any(unix, test))]
 fn diagnose_stderr(stderr: &[u8], root: bool) -> Option<BrowserCaptureError> {
-    let text = String::from_utf8_lossy(stderr);
-    if text.contains("Running as root without --no-sandbox")
-        || (root && text.contains("No usable sandbox"))
-    {
-        Some(BrowserCaptureError(ROOT_ERROR.into()))
-    } else if text.contains("No usable sandbox") {
-        Some(BrowserCaptureError(SANDBOX_ERROR.into()))
-    } else {
-        None
-    }
+    SandboxProblem::find(&String::from_utf8_lossy(stderr), root)
+        .map(|problem| BrowserCaptureError(problem.help().into()))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -243,6 +236,8 @@ fn spawn_pooled(key: &PoolKey) -> Result<PooledBrowser, BrowserCaptureError> {
     let profile = super::browser_install::PoolProfile::create(&key.root)
         .map_err(|_| BrowserCaptureError("the browser profile could not be created".into()))?;
     let executable = &key.executable;
+    let use_lock = goat2_host_kit::chromium::use_lock(executable)
+        .map_err(|_| BrowserCaptureError("the browser is being replaced".into()))?;
     let profile_directory = &profile.0;
     let no_sandbox = key.no_sandbox;
     let mut args: Vec<std::ffi::OsString> = [
@@ -250,6 +245,10 @@ fn spawn_pooled(key: &PoolKey) -> Result<PooledBrowser, BrowserCaptureError> {
         "--remote-debugging-pipe",
         "--no-first-run",
         "--no-default-browser-check",
+        "--disable-breakpad",
+        // The full browser would ask for this person's keychain or keyring.
+        "--password-store=basic",
+        "--use-mock-keychain",
         "--hide-scrollbars",
         "--window-size=1440,900",
         "--mute-audio",
@@ -324,6 +323,7 @@ fn spawn_pooled(key: &PoolKey) -> Result<PooledBrowser, BrowserCaptureError> {
         child,
         stderr_task: Some(stderr_task),
         profile,
+        _use_lock: use_lock,
     })
 }
 
@@ -341,6 +341,7 @@ struct PooledBrowser {
     child: BrowserProcess,
     stderr_task: Option<tokio::task::JoinHandle<Vec<u8>>>,
     profile: super::browser_install::PoolProfile,
+    _use_lock: Option<goat2_host_kit::chromium::BrowserLock>,
 }
 
 #[cfg(unix)]
