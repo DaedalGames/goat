@@ -18,8 +18,8 @@ import type { TabLifecycleManager, TabLifecycleSessionSnapshot } from "./tabLife
 import type { UrlGuard } from "./urlGuard.ts";
 
 export const SESSION_STATE_KEY = "goatBridge.sessionState";
-/** In local storage, so a pause outlives an update and a browser restart: the tabs it took, or null without a pause. */
-export const AGENT_PAUSE_KEY = "goatBridge.agentPause";
+/** In local storage: a pause outlives an update and a browser restart. The tabs it took do not, and stay in the session. */
+export const AGENT_PAUSED_KEY = "goatBridge.agentPaused";
 
 export interface PersistedSessionState {
   readonly agentTabIds: readonly number[];
@@ -37,6 +37,7 @@ export interface PersistedSessionState {
   readonly profileLabel: string;
   readonly epoch: string | null;
   readonly updatePending: boolean;
+  readonly tabsTakenByPause: readonly number[];
 }
 
 export interface BridgeStateDeps {
@@ -188,9 +189,9 @@ export async function buildUiSnapshotHelper(deps: BridgeStateDeps): Promise<Brid
 
 export async function rehydrateSessionStateHelper(deps: BridgeStateDeps): Promise<void> {
   // A pause that cannot be read may be there, so it counts as one.
-  const kept = await deps.api.storage.local.get([AGENT_PAUSE_KEY]).catch(() => ({ [AGENT_PAUSE_KEY]: [] }));
-  const taken = kept[AGENT_PAUSE_KEY];
-  deps.humanYield.rehydrateAgentPause(Array.isArray(taken) ? taken.filter((v): v is number => typeof v === "number") : null);
+  const kept = await deps.api.storage.local.get([AGENT_PAUSED_KEY]).catch(() => ({ [AGENT_PAUSED_KEY]: true }));
+  const isPaused = kept[AGENT_PAUSED_KEY] === true;
+  deps.humanYield.rehydrateAgentPause(isPaused ? [] : null);
   const sessionArea = deps.api.storage.session;
   if (!sessionArea) return;
   try {
@@ -221,6 +222,9 @@ export async function rehydrateSessionStateHelper(deps: BridgeStateDeps): Promis
     };
     deps.tabLifecycle.rehydrate(snapshot);
     if (data["updatePending"] === true) deps.restoreUpdatePending();
+    if (isPaused && Array.isArray(data["tabsTakenByPause"])) {
+      deps.humanYield.rehydrateAgentPause(data["tabsTakenByPause"].filter((v): v is number => typeof v === "number"));
+    }
 
     if (Array.isArray(data["pausedTabIds"])) {
       const paused = data["pausedTabIds"].filter((v): v is number => typeof v === "number");
@@ -278,6 +282,7 @@ export async function persistSessionStateHelper(deps: BridgeStateDeps): Promise<
     profileLabel: deps.getCachedIdentity()?.profileLabel ?? "Profile",
     epoch: deps.nativePort.getEpoch(),
     updatePending: deps.isUpdatePending(),
+    tabsTakenByPause: deps.humanYield.getTabsTakenByPause(),
   };
   try {
     await sessionArea.set({ [SESSION_STATE_KEY]: state });

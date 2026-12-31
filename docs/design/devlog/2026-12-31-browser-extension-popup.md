@@ -28,11 +28,12 @@ Second change, on `goat2` at `97138a6d6c`.
 
 - "Pause GOAT" takes every tab GOAT controls and refuses `open_tab` and `claim_user_tab` with `user_in_control` and nothing sent.
   "Resume GOAT" hands back the tabs the pause took. A tab the person had taken over before the pause stays theirs.
-- During a pause the fence of `HumanYieldManager` refuses commands for every tab, also one that GOAT never claimed or that was just being
-  opened. Only a tab the person hands back during the pause is open to GOAT. That list is not saved, so a restarted worker refuses it again.
+- A tab that was just being opened when the person paused is closed again, unless they are looking at it.
+- During a pause the fence of `HumanYieldManager` refuses commands for every tab, also one that GOAT never claimed. Only a tab the person hands back during the pause is open to GOAT. That list is not saved, so a restarted worker refuses it again.
 - Two popups can ask for opposite things, so changes run one after the other. A saved state that cannot be read counts as a pause.
 - The pause is kept in `storage.local`. It outlives the service worker, an update of the extension and a restart of the browser.
-  `storage.session` would end it with an update, without the person asking for that.
+  `storage.session` would end it with an update, without the person asking for that. Which tabs the pause took is kept in the session,
+  because tab IDs mean nothing in the next one. After an update or a browser restart "Resume GOAT" therefore hands back no single tab.
 - The state belongs to `HumanYieldManager`, which already fences what a person controls.
 - The extension's hello says `fileSchemeAccess`, and the bridge status passes it on per profile. Chrome reloads the extension when the
   person changes the switch, so the value of the hello stays true. An older extension or a browser without the switch sends nothing, and

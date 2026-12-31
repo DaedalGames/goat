@@ -34,6 +34,8 @@ let controlledTabs: readonly ControlledTabUiInfo[] = [];
 let action: PopupView["action"] = "reconnect";
 let pending = 0;
 let acting = false;
+/** What went wrong with the person's last action, until they do something else. */
+let notice = "";
 
 /** Writes only a change, so a refresh is not read out again. */
 function setText(el: HTMLElement, text: string): void {
@@ -97,7 +99,7 @@ function render(snapshot: BridgeUiSnapshot | null): void {
 
   getEl("hero").dataset["connection"] = view.connection;
   setText(getEl("status-title"), view.title);
-  setText(getEl("status-detail"), view.detail);
+  setText(getEl("status-detail"), notice || view.detail);
   const primary = getEl<HTMLButtonElement>("primary-btn");
   setText(primary, view.actionLabel);
   primary.disabled = false;
@@ -108,10 +110,16 @@ function render(snapshot: BridgeUiSnapshot | null): void {
   if (snapshot) setText(getEl("profile-meta"), `${snapshot.profileLabel} · v${snapshot.extensionVersion}`);
 }
 
+function failureNotice(message: UiMessage): string {
+  return message.type === "goat.ui.set_agent_paused" && message.paused
+    ? "The pause could not be saved. It may end when the browser restarts."
+    : "That did not work. Try again.";
+}
+
 /** Sends the message, then shows the state after it: an older answer must not undo a newer one. */
 async function run(message?: UiMessage): Promise<void> {
   pending += 1;
-  if (message) await sendUiMessage(message);
+  if (message) notice = (await sendUiMessage(message)) ? "" : failureNotice(message);
   const snapshot = await sendUiMessage({ type: "goat.ui.get_status" });
   pending -= 1;
   if (pending === 0) render(snapshot);

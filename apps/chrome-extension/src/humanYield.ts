@@ -253,7 +253,7 @@ export class HumanYieldManager {
     return this.agentPause !== null;
   }
 
-  /** The tabs the pause took that nobody handed back since. */
+  /** The tabs the pause took that are still held for it alone: one handed back, or taken by the person since, is not. */
   getTabsTakenByPause(): number[] {
     return [...(this.agentPause ?? [])].filter((tabId) => this.pausedTabs.has(tabId));
   }
@@ -352,9 +352,10 @@ export class HumanYieldManager {
     reason: HumanYieldReason,
     options: { readonly alreadyDetached?: boolean } = {},
   ): Promise<void> {
+    this.releasedTabs.delete(tabId);
+    this.agentPause?.delete(tabId);
     const atMs = this.clock.wallNow();
     this.pausedTabs.set(tabId, { reason, atMs });
-    this.releasedTabs.delete(tabId);
     this.activeOverlayTabs.delete(tabId);
     this.activeWatcherTabs.delete(tabId);
     this.callbacks.cancelPendingInput?.(tabId);

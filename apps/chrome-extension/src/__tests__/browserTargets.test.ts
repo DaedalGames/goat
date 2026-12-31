@@ -229,8 +229,7 @@ describe("browserRuntime & auth: cross-browser detection and safe boot without C
     const pause = tell({ type: "goat.ui.set_agent_paused", paused: true });
     await tell({ type: "goat.ui.set_agent_paused", paused: false });
     expect([5, 6].map((tabId) => controller.humanYield.isPaused(tabId))).toEqual([true, false]);
-    expect(await pause).toMatchObject({ ok: true });
-    expect(await tell({ type: "goat.ui.set_agent_paused", paused: true })).toMatchObject({ data: { agentPaused: true } });
+    expect([await pause, await tell({ type: "goat.ui.set_agent_paused", paused: true })]).toMatchObject([{ ok: true }, { data: { agentPaused: true } }]);
     const next = new BridgeController(minimalSafariApi);
     await next.start();
     next.nativePort.disconnect();
@@ -240,8 +239,10 @@ describe("browserRuntime & auth: cross-browser detection and safe boot without C
   it("keeps every tab from a paused agent but those handed back since, one that was being opened too", async () => {
     const humanYield = new HumanYieldManager({ emitYield: vi.fn(), emitResume: vi.fn(), detachTabOnYield: async () => {} });
     const openTab = vi.fn(async () => (humanYield.setAgentPause([]), { externalTabId: 7 }));
-    const open = () => handleLifecycleReqHelper({ humanYield, tabLifecycle: { openTab } } as never, { v: 1, t: "lifecycle.req", reqId: "r", deadlineMs: 0, budgetMs: 0, op: "open_tab", payload: { url: "https://example.com/" } });
-    await open();
+    const closeTab = vi.fn();
+    const open = () => handleLifecycleReqHelper({ humanYield, tabLifecycle: { openTab, closeTab } } as never, { v: 1, t: "lifecycle.req", reqId: "r", deadlineMs: 0, budgetMs: 0, op: "open_tab", payload: { url: "https://example.com/" } });
+    await expect(open()).rejects.toMatchObject({ code: "user_in_control", nothingSent: false });
+    expect(closeTab).toHaveBeenCalledWith(7, { unlessWatched: true });
     humanYield.handBack(8);
     expect([7, 8, 9].map((tabId) => humanYield.isPaused(tabId))).toEqual([true, false, true]);
     expect(() => humanYield.assertCommandAllowed(9, "Accessibility.getFullAXTree")).toThrow(expect.objectContaining({ code: "user_in_control" }));

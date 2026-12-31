@@ -241,8 +241,8 @@ export class BridgeController {
 
     this.registerBrowserListeners();
     try {
-      this.cachedIdentity = await this.identityStore.loadOrCreate();
       await rehydrateSessionStateHelper(this.stateDeps());
+      this.cachedIdentity = await this.identityStore.loadOrCreate();
       if (typeof this.api.extension?.isAllowedFileSchemeAccess === "function") {
         try {
           this.cachedFileSchemeAllowed = (await this.api.extension.isAllowedFileSchemeAccess()) === true;
