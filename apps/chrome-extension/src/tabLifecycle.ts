@@ -249,7 +249,10 @@ export class TabLifecycleManager {
     const summary = await this.buildSummary(refreshed, check.normalizedOrigin, assignedGroupId);
     if (withdrawals !== this.withdrawals) {
       // One that another thread took over belongs to that thread.
-      if (this.threadByTabId.get(tabId) === threadKey) await this.closeTab(tabId, { unlessWatched: true });
+      if (this.threadByTabId.get(tabId) === threadKey) {
+        this.threadByTabId.delete(tabId);
+        await this.closeTab(tabId, { unlessTaken: true });
+      }
       this.assertStillWanted(withdrawals, false);
     }
     return summary;
@@ -379,7 +382,7 @@ export class TabLifecycleManager {
    */
   async closeTab(
     externalTabId: number,
-    options: { readonly allowUserOwned?: boolean; readonly unusedByPerson?: boolean; readonly unlessWatched?: boolean } = {},
+    options: { readonly allowUserOwned?: boolean; readonly unusedByPerson?: boolean; readonly unlessTaken?: boolean } = {},
   ): Promise<void> {
     this.assertCanCloseTab(externalTabId, options);
 
@@ -389,16 +392,17 @@ export class TabLifecycleManager {
       return;
     }
 
-    // Asked right before each step, also after a drag: a tab the person went to, dragged out or took is theirs to keep.
-    const isTheirs = async (): Promise<boolean> => {
-      if (options.unlessWatched !== true) return false;
+    // Asked right before each step, also after a drag. Kept is a tab a thread claimed meanwhile, or the person went to, dragged out or took.
+    const isTaken = async (): Promise<boolean> => {
+      if (options.unlessTaken !== true) return false;
       const now = await this.api.getTab(externalTabId);
-      return now?.active === true || (now !== null && this.isOutOfGroup(externalTabId, now)) || this.callbacks.isHeldByPerson?.(externalTabId) === true;
+      if (this.threadByTabId.has(externalTabId) || this.callbacks.isHeldByPerson?.(externalTabId) === true) return true;
+      return now !== null && (now.active || this.isOutOfGroup(externalTabId, now));
     };
     let isKept = false;
     await this.enqueueGroupOp(() =>
       onceDropped(async () => {
-        isKept = await isTheirs();
+        isKept = await isTaken();
         if (isKept || tab.groupId === undefined || tab.groupId === TAB_GROUP_ID_NONE) return;
         // Clear expected group before ungrouping so our own ungroup does not look like a user drag-out.
         const expected = this.expectedGroupByTabId.get(externalTabId);
@@ -415,7 +419,7 @@ export class TabLifecycleManager {
     const skipsQuestion = this.isAgentOwned(externalTabId) && options.unusedByPerson === true;
     const unloaded = skipsQuestion ? await this.api.discardTab?.(externalTabId).catch(() => undefined) : undefined;
     await onceDropped(async () => {
-      isKept = await isTheirs();
+      isKept = await isTaken();
       if (!isKept) await this.api.removeTab(unloaded?.id ?? externalTabId);
     });
     if (isKept) return;
