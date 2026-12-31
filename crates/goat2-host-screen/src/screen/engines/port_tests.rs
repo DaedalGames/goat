@@ -2,6 +2,7 @@
 //! rule, lazy readiness checks, recorded fallbacks and per-tab affinity.
 
 use super::*;
+use crate::screen::engines::chrome_authorizer::TestChromeAuthorizer;
 use goat2_contracts::screen_relay::{
     ScreenRelayTabId, ScreenRelayUrl, ScreenRelayValue, ScreenTabRef,
 };
@@ -712,6 +713,7 @@ async fn only_an_engine_that_could_not_serve_falls_through() {
         (refused(ScreenTabRefusalReason::MethodNotAllowed), false),
         (refused(ScreenTabRefusalReason::Disconnected), true),
         (refused(ScreenTabRefusalReason::TabLimit), true),
+        (refused(ScreenTabRefusalReason::ExtensionNotConnected), true),
         (TabSend::NotSent, true),
         (TabSend::Unavailable, true),
     ];
@@ -824,17 +826,31 @@ async fn a_builtin_claim_goes_to_goat_browser_and_reports_its_backend() {
         choice.backend,
         Some(goat2_contracts::EngineBackend::Desktop)
     );
-    for (engine, reason) in [
-        (
-            BrowserEngine::Chrome,
-            ScreenTabRefusalReason::Unknown("chrome_access_refused".into()),
-        ),
-        (BrowserEngine::Aside, ScreenTabRefusalReason::Unavailable),
-    ] {
+    for engine in [BrowserEngine::Chrome, BrowserEngine::Aside] {
         let sent = port.send(&thread(), claim(engine), soon()).await;
         assert!(
-            matches!(&sent, TabSend::Answered(ScreenTabOutcome::Refused { reason: got, .. }) if *got == reason),
+            format!("{sent:?}").contains("chrome_access_refused"),
             "{sent:?}"
         );
     }
+}
+
+/// Without a connected Aside its CLI serves a named open, behind the same consent, and it has no named profiles.
+#[tokio::test]
+async fn a_named_aside_open_falls_back_to_its_cli() {
+    let aside = FakeExternal::serving(BrowserEngine::Aside, EngineDiagnosisState::Ready);
+    let (port, builtin) = routing_port(EngineSelection::Auto, vec![aside.clone()]);
+    let named = |profile: Option<&str>| ScreenTabRequest::OpenInEngine {
+        url: ScreenRelayUrl::new("https://example.com/").unwrap(),
+        engine: BrowserEngine::Aside,
+        profile: profile.and_then(ScreenRelayShortText::new),
+    };
+    assert!(!is_ok(&port.send(&thread(), named(None), soon()).await));
+    port.set_chrome_authorizer(Arc::new(TestChromeAuthorizer));
+    assert!(!is_ok(
+        &port.send(&thread(), named(Some("Work")), soon()).await
+    ));
+    assert!(aside.ops().is_empty() && builtin.ops().is_empty());
+    assert!(is_ok(&port.send(&thread(), named(None), soon()).await));
+    assert_eq!(aside.ops(), ["open"]);
 }

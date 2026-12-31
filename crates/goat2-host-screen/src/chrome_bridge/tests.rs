@@ -39,7 +39,7 @@ const VALID_EXT_ORIGIN: &str = "chrome-extension://abcdefghijklmnopabcdefghijklm
 const VALID_INSTANCE_A: &str = "0123456789abcdef0123456789abcdef";
 const VALID_INSTANCE_B: &str = "fedcba9876543210fedcba9876543210";
 
-fn short_temp_dir() -> tempfile::TempDir {
+pub(crate) fn short_temp_dir() -> tempfile::TempDir {
     // Keep Unix socket paths comfortably under macOS's 104-byte sun_path limit.
     #[cfg(unix)]
     {
@@ -460,14 +460,16 @@ async fn send_hello(
     stream
 }
 
-async fn connect_fake_extension(
+pub(crate) async fn connect_fake_extension(
     data_dir: &std::path::Path,
+    browser_family: &str,
     instance_id: &str,
     profile_label: &str,
     existing_pair_key: Option<BridgeSecret>,
 ) -> (super::ipc::IpcStream, BridgeSecret, String) {
     let bridge_secret = read_bridge_secret(data_dir).expect("read bridge secret");
     let hello = HelloFrame {
+        browser_family: browser_family.to_owned(),
         instance_id: instance_id.to_owned(),
         profile_label: profile_label.to_owned(),
         capabilities: vec!["cdp_flat_session_125".to_owned(), "tab_groups".to_owned()],
@@ -534,7 +536,7 @@ async fn broker_handles_multiprofile_superseding_and_2mib_chunked_rpc() {
 
     // Connect Profile A (Personal).
     let (mut ext_a, pair_a, key_a) =
-        connect_fake_extension(tmp.path(), VALID_INSTANCE_A, "Personal", None).await;
+        connect_fake_extension(tmp.path(), "chrome", VALID_INSTANCE_A, "Personal", None).await;
     let ev = tokio::time::timeout(Duration::from_secs(2), events.recv())
         .await
         .expect("connected event timeout")
@@ -547,7 +549,7 @@ async fn broker_handles_multiprofile_superseding_and_2mib_chunked_rpc() {
 
     // Connect Profile B (Work).
     let (_ext_b, _pair_b, key_b) =
-        connect_fake_extension(tmp.path(), VALID_INSTANCE_B, "Work", None).await;
+        connect_fake_extension(tmp.path(), "chrome", VALID_INSTANCE_B, "Work", None).await;
     let _ = tokio::time::timeout(Duration::from_secs(2), events.recv())
         .await
         .expect("profile b event");
@@ -566,8 +568,14 @@ async fn broker_handles_multiprofile_superseding_and_2mib_chunked_rpc() {
     );
 
     // Supersede Profile A with a second SW connection using the persisted pair_a (no bootstrap key!).
-    let (mut ext_a2, _, key_a2) =
-        connect_fake_extension(tmp.path(), VALID_INSTANCE_A, "Personal", Some(pair_a)).await;
+    let (mut ext_a2, _, key_a2) = connect_fake_extension(
+        tmp.path(),
+        "chrome",
+        VALID_INSTANCE_A,
+        "Personal",
+        Some(pair_a),
+    )
+    .await;
     assert_eq!(key_a2, key_a);
 
     // Old connection receives replaced_by_newer_connection frame.
@@ -705,11 +713,13 @@ fn installer_3os_targets_install_status_doctor_uninstall_roundtrip() {
     let fake_bin = tmp.path().join("goat2-host");
     std::fs::write(&fake_bin, b"#!/bin/sh\n").expect("fake bin");
 
-    // macOS: 10 browsers enumerated; install writes detected browsers + wrapper.
+    // macOS: 11 browsers enumerated; install writes detected browsers + wrapper.
     let chrome_dir = home.join("Library/Application Support/Google/Chrome");
     let arc_dir = home.join("Library/Application Support/Arc/User Data");
+    let aside_dir = home.join("Library/Application Support/Aside");
     std::fs::create_dir_all(&chrome_dir).expect("chrome dir");
     std::fs::create_dir_all(&arc_dir).expect("arc dir");
+    std::fs::create_dir_all(&aside_dir).expect("aside dir");
 
     let mac_env = InstallEnv {
         os: TargetOs::MacOs,
@@ -719,7 +729,7 @@ fn installer_3os_targets_install_status_doctor_uninstall_roundtrip() {
         data_dir: data.clone(),
         host_binary: fake_bin.clone(),
     };
-    assert_eq!(mac_env.browser_targets(BridgeChannel::Stable).len(), 10);
+    assert_eq!(mac_env.browser_targets(BridgeChannel::Stable).len(), 11);
 
     let install_rep = install(
         &mac_env,
@@ -739,7 +749,7 @@ fn installer_3os_targets_install_status_doctor_uninstall_roundtrip() {
         .filter(|b| b.installed)
         .map(|b| b.browser_id.as_str())
         .collect();
-    assert_eq!(installed_ids, vec!["chrome", "arc"]);
+    assert_eq!(installed_ids, vec!["chrome", "arc", "aside"]);
 
     // Status matches installed manifests and wrapper.
     let st = status(&mac_env, BridgeChannel::Stable);
@@ -897,7 +907,7 @@ async fn review_r1_regressions_unverified_bootstrap_not_persisted_and_token_remo
 
     // Attempt 3: retry must STILL receive a fresh bootstrap_pair_key and complete cleanly.
     let (_stream, _pair_key, profile_key) =
-        connect_fake_extension(tmp.path(), VALID_INSTANCE_A, "Personal", None).await;
+        connect_fake_extension(tmp.path(), "chrome", VALID_INSTANCE_A, "Personal", None).await;
     assert!(profile_key.starts_with("chrome:"));
 
     // P1-4: broker shutdown must remove live chrome-bridge.token.
@@ -913,7 +923,7 @@ async fn review_r1_regression_cancel_safe_concurrent_chunked_traffic() {
     let broker = ChromeBridgeBroker::start(tmp.path(), "0.1.0").expect("start broker");
     let handle = broker.handle();
     let (stream, _, profile_key) =
-        connect_fake_extension(tmp.path(), VALID_INSTANCE_A, "Personal", None).await;
+        connect_fake_extension(tmp.path(), "chrome", VALID_INSTANCE_A, "Personal", None).await;
     let (mut ext_read, mut ext_write) = tokio::io::split(stream);
 
     // Concurrently push 3 large chunked RPC calls from host while extension streams pings and
@@ -1132,7 +1142,7 @@ async fn chrome_bridge_live_origin_revoke_aborts_in_flight_read_without_restart_
     let handle = broker.handle();
 
     let (mut ext_stream, _pair_key, profile_key) =
-        connect_fake_extension(tmp.path(), VALID_INSTANCE_A, "Work", None).await;
+        connect_fake_extension(tmp.path(), "chrome", VALID_INSTANCE_A, "Work", None).await;
 
     // Grant two origins live on this profile session.
     handle

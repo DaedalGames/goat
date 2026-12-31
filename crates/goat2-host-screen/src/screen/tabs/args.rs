@@ -191,7 +191,7 @@ pub(super) fn refusal_step(reason: &str) -> &'static str {
             "Another element covers the target, so the click was not sent. Close or dismiss the covering layer, observe again, then click."
         }
         "extension_not_connected" => {
-            "No Chrome MV3 extension profile is connected to GOAT. Open Chrome with the GOAT Browser Bridge extension enabled (or run `goat2-host chrome-bridge doctor`), then retry."
+            "No Chrome or Aside profile is connected to GOAT. Open that browser with the GOAT Browser Bridge extension enabled. If the bridge was never set up, the person installs the extension and runs `goat2-host chrome-bridge install --extension-id <id>` (`goat2-host chrome-bridge doctor` shows what is missing), then retry."
         }
         "profile_selection_required" => {
             "Multiple Chrome profiles are connected. Pass `profile: \"<label>\"` to select the target Chrome profile."

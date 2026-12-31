@@ -69,6 +69,10 @@ impl TabPort for RoutingTabPort {
             return TabSend::Unavailable;
         };
         self.apply_external_browser_policy().await;
+        let request = match self.pin_profile(thread, request) {
+            Ok(request) => request,
+            Err(reason) => return refused(reason),
+        };
         if matches!(request, ScreenTabRequest::Open { .. }) {
             return self
                 .open(thread, &thread_key, request, deadline, upload_roots)
