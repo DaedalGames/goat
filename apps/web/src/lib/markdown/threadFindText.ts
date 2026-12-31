@@ -28,6 +28,8 @@ import {
 import { parseAssistantCitationHref } from "@goat2/client/runtime/shared/assistantCitations";
 import type { OrchestrationV2ConversationMessage } from "@goat2/contracts";
 import { proposedPlanTitle, stripDisplayedPlanMarkdown } from "@goat2/client/proposed-plan-text";
+import { resolveUserMessagePresentation } from "@goat2/client/runtime/userMessage";
+import { parseRemoteReports } from "@goat2/client/remote-reports";
 import { unified } from "unified";
 import remarkParse from "remark-parse";
 import remarkRehype from "remark-rehype";
@@ -235,13 +237,23 @@ export function searchablePlanSegments(markdown: string, cwd?: string): readonly
 }
 
 export function searchableMessageSegments(
-  message: Pick<OrchestrationV2ConversationMessage, "role" | "text" | "streaming" | "context">,
+  message: Pick<OrchestrationV2ConversationMessage, "role" | "text" | "streaming" | "context"> &
+    Partial<Pick<OrchestrationV2ConversationMessage, "id" | "createdBy" | "creationSource" | "scheduledTaskId">>,
   cwd?: string,
   skills: readonly InlineSkill[] = [],
 ): readonly string[] | null {
   if (message.role === "user") {
     // Clients hide this prompt, so find must not match text nobody can see.
     if (isAttachmentOnlyBootstrapPrompt(message.text)) return [];
+    if (message.createdBy === "agent") {
+      const { attribution, text } = resolveUserMessagePresentation(message);
+      const frame = attribution === "agent" || attribution === "goat2" ? parseRemoteReports(text) : null;
+      if (frame) {
+        return [...frame.reports.map((report) => report.body), frame.outside].flatMap((body) =>
+          markdownThreadFindText(body, false, undefined, [], true),
+        );
+      }
+    }
     const text = message.context ? message.text : upgradeLegacyContextMessage(message.text).text;
     return markdownThreadFindText(text, true, cwd, skills);
   }
