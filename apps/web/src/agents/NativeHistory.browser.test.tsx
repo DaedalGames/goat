@@ -60,10 +60,12 @@ it('recovers an unlisted native agent when restoring Full View with the panel cl
   const f = await fixture(true)
   try {
     expect(f.host.textContent).toContain('Loading agent activity')
-    f.answer(0, 1, 300, false)
+    f.answer(0, 101, 300, true)
+    await vi.waitFor(() => expect(f.requests).toHaveLength(2))
+    f.answer(1, 1, 100, false)
     await vi.waitFor(() => expect(f.host.querySelector('[data-chat-column] [aria-label="Agent detail"]')).not.toBeNull())
     expect(f.host.querySelector('[aria-label="Agents"]')).toBeNull()
-    expect(f.requests).toHaveLength(1)
+    expect(f.requests).toHaveLength(2)
   } finally { f.cleanup() }
 })
 
