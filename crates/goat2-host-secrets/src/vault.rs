@@ -21,7 +21,7 @@ use goat2_contracts::{
     HostSecret, KeychainTier, MAX_MANAGED_SECRET_DESCRIPTION_UTF16,
     MAX_MANAGED_SECRET_DOMAIN_CHARS, MAX_MANAGED_SECRET_NAME_UTF16, MAX_MANAGED_SECRET_VALUE_BYTES,
     ManagedSecretEntry, SecretPlaintext, SecretScope, SecretSourceKind, VaultAgentAccessPolicy,
-    VaultBackendKind, VaultItemKind,
+    VaultAuditAction, VaultBackendKind, VaultItemKind,
 };
 use serde::{Deserialize, Serialize};
 
@@ -30,9 +30,10 @@ use super::migration::{managed_record, plaintext_names};
 use super::requests::{Clock, normalize_secret_origin};
 use super::store::{FileSecretStore, write_verified};
 use envelope::Format;
-use items::{Identity, VaultItem, is_listed_by_name, is_read_by_name};
+use items::{Identity, VaultItem, fits_site, is_listed_by_name, is_never_shared, is_read_by_name};
 use records::{MigrationState, VaultCore};
 
+mod audit;
 pub(crate) mod envelope;
 pub mod items;
 pub(crate) mod records;
@@ -187,8 +188,16 @@ enum Content {
     Item(VaultItem),
 }
 
+/// What a person picked: a raw value, or an item with everything in it.
+pub(crate) enum Picked {
+    Value(HostSecret<Vec<u8>>),
+    Item(VaultItem),
+}
+
 /// A value with the places it may go, all from the one record that was opened.
 pub(crate) struct NamedSecret {
+    /// `None` for a raw value, which has no rule.
+    pub access: Option<VaultAgentAccessPolicy>,
     pub domain: Option<String>,
     pub allowed_hosts: Vec<String>,
     pub value: SecretPlaintext,
@@ -309,6 +318,7 @@ impl ManagedSecretsVault {
                 };
                 NamedSecret {
                     domain: item.domain.clone(),
+                    access: Some(item.access.clone()),
                     allowed_hosts: item.allowed_hosts().to_vec(),
                     value: SecretPlaintext::new(value.as_str().trim()),
                 }
@@ -319,6 +329,7 @@ impl ManagedSecretsVault {
                 let value = std::str::from_utf8(value.expose()).map_err(|_| VaultError::Storage)?;
                 NamedSecret {
                     domain: entry.domain.clone(),
+                    access: None,
                     allowed_hosts: Vec::new(),
                     value: SecretPlaintext::new(value.trim()),
                 }
@@ -328,15 +339,35 @@ impl ManagedSecretsVault {
         Ok(None)
     }
 
-    /// The value of secret `id` for a request from `canonical_origin` ([normalize_secret_origin]'s
-    /// output), only when the secret is saved for exactly that site or an API key allows its host: a domain that is an origin
-    /// must equal it, a bare host matches https on its default port, and a secret without a domain
-    /// matches nothing. The value stays in the host and never goes to a client.
+    /// The value of secret `id` for another machine that asks for `canonical_origin`, by the rule of
+    /// [Self::pick_for_origin]. Refuses logins, cards and code generators.
     pub fn resolve_for_origin(
         &self,
         id: &str,
         canonical_origin: &str,
     ) -> Result<HostSecret<Vec<u8>>, ResolveSecretError> {
+        let value = match self.pick_for_origin(id, canonical_origin)? {
+            Picked::Value(value) => value,
+            Picked::Item(item) => match item.single_value() {
+                Some(value) if is_read_by_name(&item.kind()) => {
+                    HostSecret::new(value.as_str().as_bytes().to_vec())
+                }
+                _ => return Err(VaultError::Refused.into()),
+            },
+        };
+        self.record_use(id, None, canonical_origin)?;
+        Ok(value)
+    }
+
+    /// What a person picked for a request from `canonical_origin` ([normalize_secret_origin]'s output), only when it is
+    /// saved for exactly that site: a domain that is an origin must equal it, a bare host matches https on its default
+    /// port, and a secret without a domain matches nothing. An API key also matches its allowed hosts, and a card without
+    /// a site matches every site. The value stays in the host and never goes to a client.
+    pub(crate) fn pick_for_origin(
+        &self,
+        id: &str,
+        canonical_origin: &str,
+    ) -> Result<Picked, ResolveSecretError> {
         let id = validate_id(id)?;
         let _dir_guard = self.dir_lock.lock().unwrap_or_else(|p| p.into_inner());
         let index = self.read_index()?;
@@ -348,39 +379,46 @@ impl ManagedSecretsVault {
         if self.core.is_item(&managed_record(entry))? {
             let item = self.read_item(entry)?;
             let mut hosts = item.allowed_hosts().iter();
-            if !saved_for_origin(item.domain.as_deref(), canonical_origin)
+            if !fits_site(&item.kind(), item.domain.as_deref(), canonical_origin)
                 && !hosts.any(|host| saved_for_origin(Some(host), canonical_origin))
             {
                 return Err(ResolveSecretError::OriginMismatch);
             }
-            return match item.single_value() {
-                Some(value) if item.access != VaultAgentAccessPolicy::NeverShare => {
-                    Ok(HostSecret::new(value.as_str().as_bytes().to_vec()))
-                }
-                _ => Err(VaultError::Refused.into()),
-            };
+            if item.access == VaultAgentAccessPolicy::NeverShare {
+                return Err(VaultError::Refused.into());
+            }
+            return Ok(Picked::Item(item));
         }
         if !saved_for_origin(entry.domain.as_deref(), canonical_origin) {
             return Err(ResolveSecretError::OriginMismatch);
         }
-        self.core
-            .open_record(&managed_record(entry))?
-            .ok_or(ResolveSecretError::Vault(VaultError::NotFound))
+        let value = self.core.open_record(&managed_record(entry))?;
+        Ok(Picked::Value(value.ok_or(VaultError::NotFound)?))
     }
 
-    /// The metadata of every secret saved for exactly this site, by the rule of [Self::resolve_for_origin].
-    /// Reads no value and leaves out what the list says is never shared.
+    /// The metadata of every secret that [Self::resolve_for_origin] would give another machine for this site, by the list
+    /// alone. Reads no value.
     pub fn items_for_origin(
         &self,
         canonical_origin: &str,
     ) -> Result<Vec<ManagedSecretEntry>, VaultError> {
         let mut entries = self.list()?;
         entries.retain(|entry| {
-            let access = entry.vault.as_ref().and_then(|v| v.agent_access.as_ref());
-            access != Some(&VaultAgentAccessPolicy::NeverShare)
+            is_listed_by_name(entry)
+                && !is_never_shared(entry)
                 && saved_for_origin(entry.domain.as_deref(), canonical_origin)
         });
         Ok(entries)
+    }
+
+    /// What the owner lets an agent do with the value [Self::read_secret_value_by_name] reads, from the sealed item. A
+    /// secret without a rule, one this build does not know, and one that is not there all count as "ask every time".
+    pub fn agent_access(&self, name: &str) -> Result<VaultAgentAccessPolicy, VaultError> {
+        let access = self.read_named(name)?.and_then(|named| named.access);
+        Ok(match access {
+            None | Some(VaultAgentAccessPolicy::Unknown(_)) => VaultAgentAccessPolicy::AskEveryTime,
+            Some(access) => access,
+        })
     }
 
     /// The backend and key in use. Reads no key.
@@ -417,15 +455,26 @@ impl ManagedSecretsVault {
         self.core.verify_passphrase(candidate)
     }
 
-    /// Whether [Self::read_secret_value_by_name] would look for a value under this name, by the list alone.
+    /// The rule the list gives for this name, for display. [Self::agent_access] reads the sealed one.
+    pub fn listed_access(&self, name: &str) -> Result<Option<VaultAgentAccessPolicy>, VaultError> {
+        let entry = match self.find_by_name(name) {
+            Err(VaultError::InvalidName) => None,
+            found => found?,
+        };
+        Ok(entry.and_then(|entry| entry.vault?.agent_access))
+    }
+
+    /// Whether [Self::find_by_name] finds an entry.
     pub fn has_secret_by_name(&self, name: &str) -> Result<bool, VaultError> {
+        Ok(self.find_by_name(name)?.is_some())
+    }
+
+    /// The entry [Self::read_secret_value_by_name] would read, by the list alone. Never a login, card or code generator with
+    /// the same name.
+    pub fn find_by_name(&self, name: &str) -> Result<Option<ManagedSecretEntry>, VaultError> {
         let name = validate_name(name)?;
-        let _dir_guard = self.dir_lock.lock().unwrap_or_else(|p| p.into_inner());
-        let index = self.read_index()?;
-        Ok(index
-            .entries
-            .iter()
-            .any(|e| e.name.eq_ignore_ascii_case(&name) && is_listed_by_name(e)))
+        let mut entries = self.list()?.into_iter();
+        Ok(entries.find(|e| e.name.eq_ignore_ascii_case(&name) && is_listed_by_name(e)))
     }
 
     /// Creates a new secret: its value as a sealed record, only metadata in `managed-secrets.json`.
@@ -517,6 +566,7 @@ impl ManagedSecretsVault {
                 || self.write_index(&index),
                 || self.put_index_back(&before),
             )?;
+            self.record_change(VaultAuditAction::Created, &entry.id);
             Ok(entry.clone())
         })
     }
@@ -588,6 +638,7 @@ impl ManagedSecretsVault {
                 || self.write_index(&index),
                 || self.put_index_back(&before),
             )?;
+            self.record_change(VaultAuditAction::Changed, &updated.id);
             Ok(updated)
         })
     }
@@ -613,6 +664,7 @@ impl ManagedSecretsVault {
         index.entries.remove(pos);
         self.write_index(&index)?;
         self.core.count_removal(&held);
+        self.record_change(VaultAuditAction::Deleted, &id);
         Ok(id)
     }
 
@@ -669,7 +721,7 @@ pub(crate) fn normalized_binding_origin(domain: Option<&str>) -> String {
 }
 
 /// See [ManagedSecretsVault::resolve_for_origin].
-pub(crate) fn saved_for_origin(domain: Option<&str>, canonical_origin: &str) -> bool {
+pub fn saved_for_origin(domain: Option<&str>, canonical_origin: &str) -> bool {
     if normalize_secret_origin(canonical_origin).as_deref() != Some(canonical_origin) {
         return false;
     }

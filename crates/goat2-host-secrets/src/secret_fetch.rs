@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use base64::Engine;
-use goat2_contracts::SecretPlaintext;
+use goat2_contracts::{SecretPlaintext, ThreadId};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use url::Url;
 use zeroize::Zeroizing;
@@ -102,6 +102,8 @@ pub trait SecretFetchVault: Send + Sync {
         &self,
         name: &str,
     ) -> Result<Option<(SecretBinding, SecretPlaintext)>, SecretFetchError>;
+    /// Writes down that the value goes to the site of `url`. After an error it must not go.
+    fn record_use(&self, name: &str, url: &Url) -> Result<(), SecretFetchError>;
 }
 
 #[async_trait]
@@ -124,11 +126,21 @@ impl HostResolver for SystemHostResolver {
 
 pub struct ManagedSecretsVaultAdapter<'a> {
     vault: &'a ManagedSecretsVault,
+    thread: Option<ThreadId>,
 }
 
 impl<'a> ManagedSecretsVaultAdapter<'a> {
     pub fn new(vault: &'a ManagedSecretsVault) -> Self {
-        Self { vault }
+        Self {
+            vault,
+            thread: None,
+        }
+    }
+
+    /// The thread whose agent asks, for the Vault's history.
+    pub fn for_thread(mut self, thread: ThreadId) -> Self {
+        self.thread = Some(thread);
+        self
     }
 }
 
@@ -169,6 +181,18 @@ impl SecretFetchVault for ManagedSecretsVaultAdapter<'_> {
                 };
                 (binding, named.value)
             }))
+    }
+
+    fn record_use(&self, name: &str, url: &Url) -> Result<(), SecretFetchError> {
+        let origin = url.origin().ascii_serialization();
+        let entry = self.vault.find_by_name(name).ok().flatten();
+        entry
+            .and_then(|entry| {
+                self.vault
+                    .record_use(&entry.id, self.thread.as_ref(), &origin)
+                    .ok()
+            })
+            .ok_or(SecretFetchError::VaultUnavailable)
     }
 }
 
@@ -338,6 +362,7 @@ where
                 if !sent.as_ref().is_none_or(same) {
                     return Err(SecretFetchError::HostNotAllowed);
                 }
+                vault.record_use(&request.secret, &url)?;
                 Ok((addresses, saved, secret))
             };
             // After the first hop a site has the value. The error must not say that nothing was sent, because then the

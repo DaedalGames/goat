@@ -7,7 +7,9 @@ use crate::auth::{ACTIVE_OUTSIDE_CLIENT, ClientTokenGrant, ClientTokenMode};
 use crate::mcp::control_extended::{
     fit_secret_fetch_reply, handle_host, handle_secret_fetch_when, run_ended,
 };
+use crate::secrets::vault::items::{ApiKeyPayload, VaultItem, VaultPayload};
 use crate::secrets::{CreateManagedSecretInput, ManagedSecretsVault, system_clock};
+use goat2_contracts::VaultAgentAccessPolicy;
 
 const PATH: &str = "secret.fetch";
 
@@ -25,24 +27,32 @@ fn call_args() -> Value {
     })
 }
 
-fn save_secret_without_site(host: &Host) {
-    ManagedSecretsVault::open(host.options().data_dir.join("secrets"), system_clock())
-        .unwrap()
-        .create(CreateManagedSecretInput {
-            name: "SHOP_KEY".into(),
-            scope: goat2_contracts::SecretScope::Global,
-            domain: None,
-            description: None,
-            value: goat2_contracts::SecretPlaintext::new("shop-canary-value-123456"),
-        })
-        .unwrap();
+fn vault_of(host: &Host) -> ManagedSecretsVault {
+    ManagedSecretsVault::open(host.options().data_dir.join("secrets"), system_clock()).unwrap()
+}
+
+/// An API key without a site.
+fn save_key(host: &Host, name: &str, access: VaultAgentAccessPolicy) {
+    let key = ApiKeyPayload {
+        value: "shop-canary-value-123456".into(),
+        allowed_hosts: Vec::new(),
+    };
+    let item = VaultItem {
+        name: name.into(),
+        domain: None,
+        access,
+        payload: VaultPayload::ApiKey(key),
+    };
+    let scope = goat2_contracts::SecretScope::Global;
+    vault_of(host).create_item(scope, None, item).unwrap();
 }
 
 async fn person_run(mode: RuntimeMode) -> (Host, tempfile::TempDir, ThreadId, Caller) {
     let (host, codex, dir) = make_host(sample_probe(None, vec![])).await;
     let cwd = dir.path().display().to_string();
     let (id, caller) = start_person_run(&host, &codex, "secret-fetch", mode, &cwd).await;
-    save_secret_without_site(&host);
+    // Even with this rule nothing but an enforced session skips the card.
+    save_key(&host, "SHOP_KEY", VaultAgentAccessPolicy::AutoUse);
     (host, dir, id, caller)
 }
 
@@ -73,6 +83,20 @@ async fn full_access_asks_a_person_for_every_request() {
     resolve_request(&host, &id, &second, RequestOutcome::Decline).await;
     let (code, _, _) = err_parts(fetch(&host, &caller, next).await);
     assert_eq!(code, ErrorCode::PermissionDenied);
+}
+
+#[tokio::test]
+async fn a_secret_that_is_never_shared_is_refused_without_asking_a_person() {
+    let (host, _dir, id, caller) = person_run(RuntimeMode::FullAccess).await;
+    save_key(&host, "NEVER_KEY", VaultAgentAccessPolicy::NeverShare);
+    let mut args = call_args();
+    args["secret"] = json!("NEVER_KEY");
+    let (code, reason, _) = err_parts(fetch(&host, &caller, args).await);
+    assert_eq!(
+        (code, &*reason),
+        (ErrorCode::PermissionDenied, "secret_never_shared")
+    );
+    assert!(opened_grant_requests(&host, &id).is_empty());
 }
 
 #[tokio::test]
@@ -396,6 +420,26 @@ exec \"$@\"
             "asks"
         };
         assert_eq!(reason(&host, &caller, "enforced").await, passes);
+        // The owner's rule still holds in such a session. A raw value has none, so it asks.
+        save_key(&host, "ASK_KEY", VaultAgentAccessPolicy::AskEveryTime);
+        save_key(&host, "ONCE_KEY", VaultAgentAccessPolicy::AlwaysAskOnce);
+        let raw = CreateManagedSecretInput {
+            name: "RAW_KEY".into(),
+            scope: goat2_contracts::SecretScope::Global,
+            domain: None,
+            description: None,
+            value: goat2_contracts::SecretPlaintext::new("shop-canary-value-123456"),
+        };
+        vault_of(&host).create(raw).unwrap();
+        for name in ["ASK_KEY", "ONCE_KEY", "RAW_KEY", "NO_SUCH_KEY"] {
+            let mut args = call_args();
+            (args["secret"], args["clientRequestId"]) = (json!(name), json!(name));
+            let asked = fetch(&host, &caller, args).await;
+            assert!(
+                matches!(asked, SurfaceResult::NeedsHuman { .. }),
+                "{name}: {asked:?}"
+            );
+        }
         turn(&host, false);
         assert_eq!(reason(&host, &caller, "off").await, "asks");
         turn(&host, true);

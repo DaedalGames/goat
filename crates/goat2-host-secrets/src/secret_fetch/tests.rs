@@ -14,6 +14,8 @@ use super::*;
 
 #[derive(Clone)]
 struct FakeVault {
+    /// How many uses can still be written down.
+    uses_left: Arc<AtomicUsize>,
     binding: Option<SecretBinding>,
     value: Option<&'static str>,
     reads: Arc<AtomicUsize>,
@@ -34,6 +36,14 @@ impl SecretFetchVault for FakeVault {
         self.reads.fetch_add(1, Ordering::SeqCst);
         let binding = self.find_binding(name)?;
         Ok(binding.zip(self.value.map(SecretPlaintext::from)))
+    }
+    fn record_use(&self, _: &str, _: &Url) -> Result<(), SecretFetchError> {
+        let one_less = |left: usize| left.checked_sub(1);
+        let (seen, left) = (Ordering::SeqCst, &self.uses_left);
+        let written = left.fetch_update(seen, seen, one_less);
+        written
+            .map(drop)
+            .map_err(|_| SecretFetchError::VaultUnavailable)
     }
 }
 
@@ -66,6 +76,7 @@ fn vault(domain: &str, value: &'static str) -> FakeVault {
             domain: domain.into(),
             ..Default::default()
         }),
+        uses_left: Arc::new(AtomicUsize::new(100)),
         value: Some(value),
         reads: Arc::new(AtomicUsize::new(0)),
     }
@@ -118,6 +129,7 @@ async fn request_checks_happen_before_secret_read() {
             domain: "api.example".into(),
             ..Default::default()
         }),
+        uses_left: Arc::new(AtomicUsize::new(100)),
         value: Some("marker-secret"),
         reads: reads.clone(),
     };
@@ -542,6 +554,30 @@ async fn a_redirect_is_followed_only_to_a_place_the_secret_may_go() {
     }
 }
 
+#[tokio::test]
+async fn a_use_that_cannot_be_written_down_is_not_sent() {
+    for (uses, sent, error) in [
+        (0, 0, SecretFetchError::VaultUnavailable),
+        (1, 1, SecretFetchError::RedirectRefused),
+    ] {
+        let (address, root, server) = tls_server_for(vec![TO_SELF, DONE]).await;
+        let (mut vault, resolver, request) = local_request(address, "/v1");
+        vault.binding.as_mut().unwrap().allowed_hosts = vec!["files.example".into()];
+        vault.uses_left.store(uses, Ordering::SeqCst);
+        let connections = Arc::new(AtomicUsize::new(0));
+        let count = connections.clone();
+        let trusted = trust(root);
+        let client = move |builder| {
+            count.fetch_add(1, Ordering::SeqCst);
+            trusted(builder)
+        };
+        let result = fetch_with_policy(&vault, &resolver, request, |_| true, client).await;
+        assert_eq!(result.unwrap_err(), error);
+        assert_eq!(connections.load(Ordering::SeqCst), sent);
+        server.abort();
+    }
+}
+
 /// Another value, or another place, from the second read on.
 struct ChangedVault(FakeVault, FakeVault);
 
@@ -555,6 +591,9 @@ impl SecretFetchVault for ChangedVault {
     ) -> Result<Option<(SecretBinding, SecretPlaintext)>, SecretFetchError> {
         let first = self.0.reads.load(Ordering::SeqCst) == 0;
         if first { &self.0 } else { &self.1 }.read_secret_value(name)
+    }
+    fn record_use(&self, _: &str, _: &Url) -> Result<(), SecretFetchError> {
+        Ok(())
     }
 }
 
@@ -702,6 +741,9 @@ impl SecretFetchVault for ReplacedVault {
         name: &str,
     ) -> Result<Option<(SecretBinding, SecretPlaintext)>, SecretFetchError> {
         vault("new.example", "value-for-the-new-site").read_secret_value(name)
+    }
+    fn record_use(&self, _: &str, _: &Url) -> Result<(), SecretFetchError> {
+        Ok(())
     }
 }
 
