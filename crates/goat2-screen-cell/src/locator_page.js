@@ -279,8 +279,9 @@
   if (nodes.length === 0) return { status: 'missing' };
   if (nodes.length > 1) {
     // A name is whole or left out: the host cannot recognise half a secret, and a field's words were typed.
+    const boxes = '[role="textbox"], [role="searchbox"]';
     const nameOf = (el) => {
-      const name = el.isContentEditable || el.querySelector('input, textarea, [contenteditable]') ? '' : accessibleName(el);
+      const name = el.isContentEditable || el.matches(boxes) || el.querySelector('input, textarea, [contenteditable], ' + boxes) ? '' : accessibleName(el);
       return name.length > 80 ? '' : name;
     };
     const candidates = nodes.slice(0, 5).map((el) => ({ role: implicitRole(el) || el.tagName.toLowerCase(), name: nameOf(el) }));

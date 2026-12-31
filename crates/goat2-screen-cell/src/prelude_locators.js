@@ -48,6 +48,7 @@ const __splitSelector = (selector) => {
       parts[last] += ch + (selector[at + 1] ?? '');
       at += 1;
     } else if (quote === '' && ch === '>' && selector[at + 1] === '>') {
+      if (selector[at + 2] === '>') throw __locatorProblem('locator does not take >>>; >> already looks inside open shadow roots');
       parts.push('');
       at += 1;
     } else {
@@ -58,15 +59,16 @@ const __splitSelector = (selector) => {
   }
   return parts.map((part) => part.trim());
 };
-const __parseSelectorPart = (part) => {
+const __parseSelectorPart = (part, chained) => {
   if (part.length === 0) throw __locatorProblem('locator has an empty part; write for example "li >> nth=-1"');
   if (part.startsWith('nth=')) {
     if (!/^nth=-?\d{1,6}$/.test(part)) throw __locatorProblem('nth= takes a whole number, such as nth=0 or nth=-1');
     return { kind: 'nth', index: Number(part.slice(4)) };
   }
+  if (part.startsWith('role=') && chained) throw __locatorProblem('role= stands alone; use locator(...).getByRole(role, { name }) in a chain');
   if (!part.startsWith('text=')) return { kind: 'css', selector: part.startsWith('css=') ? part.slice(4).trim() : part };
   const given = part.slice(5).trim();
-  if (/^\/.+\/[a-z]*$/.test(given)) throw __locatorProblem('locator does not take text=/pattern/; use getByText(/pattern/)');
+  if (/^\/.+\/[gimsuy]*$/.test(given)) throw __locatorProblem('locator does not take text=/pattern/; use getByText(/pattern/)');
   const quoted = given.length > 1 && (given[0] === '"' || given[0] === "'") && given.endsWith(given[0]);
   const text = quoted ? given.slice(1, -1).replace(/\\(.)/g, '$1') : given;
   return __parseTextStep('text', 'locator text=', text, { exact: quoted });
@@ -74,13 +76,14 @@ const __parseSelectorPart = (part) => {
 const __parseSelectorSteps = (selector, scoped = false) => {
   if (typeof selector !== 'string' || selector.trim().length === 0)
     throw __locatorProblem('locator requires a nonempty CSS selector string');
-  const steps = __splitSelector(selector).map(__parseSelectorPart);
+  const parts = __splitSelector(selector);
+  const steps = parts.map((part) => __parseSelectorPart(part, scoped || parts.length > 1));
   if (!scoped && steps[0].kind === 'nth') throw __locatorProblem('nth= narrows a selector before it, such as "li >> nth=0"');
   return steps;
 };
 // Whether a target string needs the locator chain; any other string is the host's CSS selector.
 const __isChainSelector = (target) =>
-  typeof target === 'string' && (/^\s*(?:text|css)=/.test(target) || __splitSelector(target).length > 1);
+  typeof target === 'string' && (/^\s*(?:text|css|nth)=/.test(target) || __splitSelector(target).length > 1);
 
 const __describeSteps = (steps) => 'locator ' + __safeStringify(steps);
 const __combineCss = (steps) =>
@@ -187,18 +190,37 @@ const __findLocator = async (page, steps, mode, waitMs) => {
   }
 };
 const __NO_ELEMENT = new Set(['target_missing', 'field_mismatch']);
-// Runs an action on a selector. When the host finds no element and has sent nothing, the action waits
-// for one to appear and runs once more.
+const __foundNone = (answer, code) => Boolean(answer) && answer.nothingSent === true && __NO_ELEMENT.has(code);
+// Runs an action on a selector. While the host finds no element and has sent nothing, the action waits
+// for one to appear and runs again, until the time is up.
 const __onSelector = async (page, steps, selector, waitMs, run) => {
-  try {
-    const done = await run(selector);
-    if (waitMs === 0 || !done || done.verdict !== 'refused' || done.nothingSent !== true || !__NO_ELEMENT.has(done.refusalCode)) return done;
-  } catch (error) {
-    if (waitMs === 0 || !(error instanceof ScreenError) || error.nothingSent !== true || !__NO_ELEMENT.has(error.code)) throw error;
+  const end = __locatorNow() + waitMs;
+  for (let turn = 0; ; turn += 1) {
+    let settle;
+    try {
+      const done = await run(selector, Math.max(1, end - __locatorNow()));
+      if (!done || done.verdict !== 'refused' || !__foundNone(done, done.refusalCode)) return done;
+      settle = () => done;
+    } catch (error) {
+      if (!(error instanceof ScreenError) || !__foundNone(error, error.code)) throw error;
+      settle = () => { throw error; };
+    }
+    if (waitMs === 0) return settle();
+    const left = end - __locatorNow();
+    if (turn > 0) {
+      if (left <= 0) return settle();
+      await __sleep(Math.min(left, __LOCATOR_DELAYS_MS[Math.min(turn, __LOCATOR_DELAYS_MS.length - 1)]));
+      continue;
+    }
+    try {
+      const { met } = await page.common.waitFor({ target: selector, state: 'attached' }, { timeoutMs: Math.max(1, left) });
+      if (!met) throw __missing(steps, waitMs);
+    } catch (error) {
+      // The host does not wait for some selectors, such as [href*="/cart"]. The action itself then asks again.
+      if (!(error instanceof ScreenError) || error.code !== 'params_not_allowed' || error.nothingSent !== true) throw error;
+    }
+    if (left <= 0) return settle();
   }
-  const { met } = await page.common.waitFor({ target: selector, state: 'attached' }, { timeoutMs: waitMs });
-  if (!met) throw __missing(steps, waitMs);
-  return run(selector);
 };
 
 const __locatorMethod = (fn, allowRegex = false) => (...args) => {
@@ -255,14 +277,14 @@ const __makeLocator = (page, steps) => {
   loc.getByPlaceholder = __locatorMethod((text, options = {}) => next(__parseTextStep('placeholder', 'getByPlaceholder', text, options)), true);
   loc.getByTestId = __locatorMethod((id) => next(__parseTestIdStep(id)));
   // click and hover also give the host the time they were given, for a target that is covered or still moving.
-  const timed = ({ options, waitMs }, given) => (given && given.timeoutMs > 0 ? { ...options, timeoutMs: waitMs } : options);
+  const timed = ({ options, waitMs }, given, left = waitMs) => (given && given.timeoutMs > 0 ? { ...options, timeoutMs: left } : options);
   loc.click = __locatorMethod(async (given = {}) => {
     const parsed = __locatorOptions('click options', given, ['button', 'count', 'send', 'verify', 'modifiers', 'throwOnRefusal', 'checked']);
-    return act(parsed.waitMs, (target) => page.common.click(target, timed(parsed, given)));
+    return act(parsed.waitMs, (target, left) => page.common.click(target, timed(parsed, given, left)));
   });
   loc.hover = __locatorMethod(async (given = {}) => {
     const parsed = __locatorOptions('hover options', given, []);
-    return act(parsed.waitMs, (target) => page.common.hover(target, timed(parsed, given)));
+    return act(parsed.waitMs, (target, left) => page.common.hover(target, timed(parsed, given, left)));
   });
   loc.type = __locatorMethod(async (text, given = {}) => {
     const { options, waitMs } = __locatorOptions('type options', given, ['send', 'verify', 'throwOnRefusal']);

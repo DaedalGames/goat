@@ -1998,8 +1998,9 @@ fn a_locator_waits_for_its_element_and_refuses_several() {
           await tab.locator('.late').fill('x');
           const none = await refusal(() => tab.locator('.none').click({ timeoutMs: 0 }));
           await tab.click('li >> text="Save"');
+          await tab.click('css=[href*="/cart"]');
           const bad = [];
-          for (const target of ['li >> nth=x', 'text=/a/', 'li >> ']) bad.push((await refusal(() => tab.click(target)))[0]);
+          for (const target of ['li >> nth=x', 'text=/a/', 'li >> ', 'nth=0', 'a >>> b', 'ul >> role=button']) bad.push((await refusal(() => tab.click(target)))[0]);
           bad.push((await refusal(() => tab.locator('nth=0')))[0], (await refusal(() => tab.locator('.row').click({ timeoutMs: -1 })))[0]);
           return { late, several, gone: gone[0], none: none[0], bad };
         })()"##,
@@ -2021,7 +2022,11 @@ fn a_locator_waits_for_its_element_and_refuses_several() {
           ["set_value", {"selector":".late"}, {"v":{},"c":"confirmed"}],
           ["click", {"selector":".none","timeoutMs":null}, {"code":"field_mismatch","effectStarted":false}],
           ["tab_evaluate", {}, {"v":{"result":{"status":"ok","selector":"html > li"}}}],
-          ["click", {"selector":"html > li"}, {"v":{},"c":"confirmed"}]
+          ["click", {"selector":"html > li"}, {"v":{},"c":"confirmed"}],
+          ["click", {"selector":"[href*=\"/cart\"]"}, {"code":"field_mismatch","effectStarted":false}],
+          ["wait_for", {}, {"code":"params_not_allowed","effectStarted":false}],
+          ["click", {}, {"code":"field_mismatch","effectStarted":false}],
+          ["click", {"selector":"[href*=\"/cart\"]"}, {"v":{},"c":"confirmed"}]
         ]"##,
     );
     let value = p.next_work()["value"].take();
@@ -2043,7 +2048,7 @@ fn a_locator_waits_for_its_element_and_refuses_several() {
             true,
             "target_missing",
             "field_mismatch",
-            vec!["invalid_argument"; 5]
+            vec!["invalid_argument"; 8]
         ]),
     );
 }
