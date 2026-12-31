@@ -379,12 +379,20 @@ class LiveTF4AndroidTermPreviewAuthPushTest {
             assertNull(vm.uiState.value.frame)
             assertEquals("privacy_curtain", vm.uiState.value.streamUnavailableReason)
 
-            // A second connection takes the place of the first without a break. The view goes on with one stream over the new one.
-            bridge.emitChange(NativeClientChange(NativeChangeKind.SOCKET_STATE_CHANGED, "env-1", socketId = "sock-4", connected = true, revision = 10L))
+            // A second connection takes the place of the first without a break, and a third one before the view has its stream over the
+            // second. The view goes on with one stream over the last one.
+            fun takeOver(socket: String) = bridge.emitChange(NativeClientChange(NativeChangeKind.SOCKET_STATE_CHANGED, "env-1", socketId = socket, connected = true, revision = 10L))
+            bridge.onSubscribe = {
+                if (bridge.sentSubscriptions.last().let { it.topic == "subscribe_preview_frames" && it.socketId == "sock-5" }) {
+                    bridge.onSubscribe = null
+                    takeOver("sock-4")
+                }
+            }
+            takeOver("sock-5")
             runCurrent()
             assertTrue(bridge.closedSocketIds.any { it.first == "sock-1" } && live.workspace.value.hosts.any { it.id == "env-1" && it.isOnline })
             val taken = bridge.sentSubscriptions.withIndex().filter { it.value.topic == "subscribe_preview_frames" }
-            assertEquals(listOf("sock-1", "sock-4"), taken.map { it.value.socketId })
+            assertEquals(listOf("sock-1", "sock-5", "sock-4"), taken.map { it.value.socketId })
             assertEquals(listOf("sub-${taken.last().index + 1}"), taken.map { "sub-${it.index + 1}" } - bridge.unsubscribedIds.toSet())
             preview("sock-4", "sub-${taken.last().index + 1}", picture(8))
             assertEquals(8L, vm.uiState.value.frame?.seq)

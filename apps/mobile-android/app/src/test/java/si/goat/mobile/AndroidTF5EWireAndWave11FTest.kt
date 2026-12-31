@@ -457,28 +457,12 @@ class AndroidTF5EWireAndWave11FTest {
         val client = FakeLiveRpcClient(rpcHandler = { _, method, _, _ ->
             when (method) {
                 "live_view_take_control" -> CoreValueResult.Success(
-                    JSONObject().put(
-                        "liveViewControl",
-                        JSONObject()
-                            .put("controller", "you")
-                            .put("canOperate", true)
-                            .put("generation", 9L)
-                            .put("tabId", "tab-7")
-                            .put("viewportWidth", 1280)
-                            .put("viewportHeight", 800),
-                    ).toString(),
+                    JSONObject().put("liveViewControl", JSONObject().put("controller", "you").put("canOperate", true).put("generation", 9L)
+                        .put("tabId", "tab-7").put("viewportWidth", 1280).put("viewportHeight", 800)).toString(),
                 )
                 "live_view_navigate" -> CoreValueResult.Success(
-                    JSONObject()
-                        .put("openedTabId", "tab-8")
-                        .put(
-                            "liveViewControl",
-                            JSONObject()
-                                .put("controller", "you")
-                                .put("canOperate", true)
-                                .put("generation", 10L)
-                                .put("tabId", "tab-8"),
-                        ).toString(),
+                    JSONObject().put("openedTabId", "tab-8")
+                        .put("liveViewControl", JSONObject().put("controller", "you").put("canOperate", true).put("generation", 10L).put("tabId", "tab-8")).toString(),
                 )
                 else -> CoreValueResult.Success("{}")
             }

@@ -43,8 +43,19 @@ Round 3 at `db1b94e416`: GO, with the takeover below named as open.
 The design audit of #8124 asked for that one before landing. When a second socket takes the place of the first without a break, the machine
 never shows as away. The host ends the stream with the older socket, and the view kept its last picture. `goat2` sent the request again,
 but under an id that no listener knew, so the picture stood still there too. A takeover now tells the live pictures of that connection that
-they are cut off, and a view that hears so asks for its stream again at once. In a real disconnect that request finds no socket, and the
-view waits for its machine as before. The picture is gone for a moment, and control has to be taken again.
+they are cut off, and the view asks for its stream again. The picture is gone for a moment, and control has to be taken again.
+
+Round 4 at `2ed041812d`: NO-GO for two findings in the first form of that fix. A tab picked at the same moment could start a second request
+beside the first, and one of the two streams then ran on after the view had closed. And a machine that lost its socket while the next was on
+its way could be back before the view saw it away, so nothing asked again. Both changed by structure:
+
+- One worker per view asks for streams, one at a time, and reads the wanted tab anew each time.
+- A view without a stream looks again every second, so it depends on no single event.
+- Every opened view names its streams for itself. The end of an old view cannot end the stream of a new one.
+- A socket that goes between the request and its listener is noticed when the listener registers.
+
+The tests cover a takeover during the request of another one, a socket that is replaced unseen, and a tab picked during a request. Each fails on
+`2ed041812d`.
 
 ## Verification Proofs
 
@@ -64,5 +75,6 @@ NOT RUN: the rate on a phone. The host part that lets a viewer follow the screen
 
 - A moving page can take up to 6 MB a second, the limit of the host. The phones ask for the same rate on mobile data.
 - Android makes a new bitmap for every picture.
-- A socket that is replaced in the moment between the request for a stream and its listener is not heard of. The view then has no picture
-  until its tab or machine changes. Read from the code.
+- A picture that arrives after the request and before its listener is dropped. A page at rest would then stay blank until its tab or
+  connection changes. The two steps follow each other at once and the picture has to come from the machine, so this is read from the code
+  only. It is so on `goat2` too.

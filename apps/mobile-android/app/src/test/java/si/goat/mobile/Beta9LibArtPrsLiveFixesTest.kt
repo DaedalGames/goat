@@ -23,6 +23,7 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
@@ -93,6 +94,8 @@ import si.goat.mobile.features.liveview.overlay.liveWave11FServices
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserControlState
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserController
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserSurface
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserTabOwner
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserTab
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserViewModel
 import si.goat.mobile.features.liveview.remotebrowser.findActiveThreadAutomation
 import si.goat.mobile.features.pairing.flow.PASTE_NOT_PASTED_COPY
@@ -588,16 +591,20 @@ class Beta9LibArtPrsLiveFixesTest {
         val subCounter = AtomicInteger(0)
         val listeners = ConcurrentHashMap<String, (JSONObject) -> Unit>()
         val subscribedIds = CopyOnWriteArrayList<String>()
+        val running = LinkedHashMap<String, String>()
+        var hasSocket = true
+        var onSubscribe = {}
 
         val fakeClient = object : GoatCoreClient by PreviewGoatCoreClient(), LiveViewHostRpc {
             override val workspace: StateFlow<WorkspaceSnapshot> = workspaceFlow
             override val liveViewDispatcher: CoroutineDispatcher = dispatcher
             override suspend fun performLiveViewRpc(environmentId: String?, method: String, params: JSONObject, clientRequestId: String?) = CoreValueResult.Success("{}")
             override fun subscribeLiveViewTopicWithId(scopeId: String, environmentId: String?, topic: String, params: JSONObject?): String? {
-                if (!workspaceFlow.value.hosts.first().isOnline) return null
-                return "sub-${subCounter.incrementAndGet()}".also { subscribedIds.add(it) }
+                if (!workspaceFlow.value.hosts.first().isOnline || !hasSocket) return null
+                onSubscribe()
+                return "sub-${subCounter.incrementAndGet()}".also { subscribedIds.add(it); running[it] = params!!.getString("tabId") }
             }
-            override fun unsubscribeLiveViewTopic(environmentId: String?, subId: String) = Unit
+            override fun unsubscribeLiveViewTopic(environmentId: String?, subId: String) { running.remove(subId) }
             override fun registerPreviewFrameListener(subId: String, listener: (JSONObject) -> Unit): AutoCloseable {
                 listeners[subId] = listener
                 return AutoCloseable { listeners.remove(subId) }
@@ -617,7 +624,23 @@ class Beta9LibArtPrsLiveFixesTest {
         listeners["sub-2"]?.invoke(JSONObject().put("event", JSONObject().put("type", "frame").put("seq", 7L).put("width", 640).put("height", 360).put("mime", "image/jpeg").put("data", "AQIDBA==")))
         assertEquals(7L, vm.uiState.value.frame?.seq)
         assertNull(vm.uiState.value.unavailableReason)
+
+        // The socket goes and another comes, so fast that the machine never shows as away.
+        hasSocket = false
+        listeners.getValue("sub-2")(JSONObject().put("event", JSONObject().put("type", "unavailable").put("reason", "disconnected")))
+        runCurrent()
+        assertTrue(running.isEmpty())
+        hasSocket = true
+        advanceTimeBy(1_100)
+        assertEquals(mapOf("sub-3" to "tab-1"), running)
+        // The person picks another tab while the stream of this one is asked for again.
+        vm.onTabs(listOf("tab-1", "tab-2").map { RemoteBrowserTab(it, RemoteBrowserTabOwner.AGENT) }, ownersReady = true)
+        onSubscribe = { onSubscribe = {}; vm.selectTab("tab-2") }
+        listeners.getValue("sub-3")(JSONObject().put("event", JSONObject().put("type", "unavailable").put("reason", "disconnected")))
+        runCurrent()
+        assertEquals(mapOf("sub-5" to "tab-2"), running)
         handle.close()
+        assertTrue(running.isEmpty())
     }
 
     // ---- P1: PairingPenFlow Android-accurate clipboard copy ----

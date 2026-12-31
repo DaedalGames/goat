@@ -61,6 +61,8 @@ internal class LiveHostRpcSessionCoordinator(
         val topic: String,
         var paramsJson: String?,
         var cursor: String?,
+        /** The socket that the first request went out on. */
+        val socketId: String = "",
         var ffiSubscriptionId: String? = null,
         var bridgeSubscriptionId: String? = null,
         /** The id the subscriber got; a reconnect gives the scope a new one, but it still ends it with this one. */
@@ -172,7 +174,7 @@ internal class LiveHostRpcSessionCoordinator(
             }
         }
         val ownEpoch = epochByEnv[environmentId] ?: attachmentEpoch ?: 1L
-        val desired = DesiredSubscription(scopeId, environmentId, topic, paramsJson, cursor)
+        val desired = DesiredSubscription(scopeId, environmentId, topic, paramsJson, cursor, socketId)
         val rustSub = if (socketId.isBlank()) null else runCatching {
             ffi?.subscribe(scopeId, environmentId, socketId, ownEpoch, topic, paramsJson, cursor)
         }.onFailure { err ->
@@ -219,9 +221,10 @@ internal class LiveHostRpcSessionCoordinator(
         sub.bridgeSubscriptionId?.takeIf { it.isNotBlank() } ?: sub.ffiSubscriptionId?.takeIf { it.isNotBlank() }
     }
 
-    /** The connection that carries a subscription. For a computer behind a hub that is the hub. */
-    fun environmentOf(subscriptionId: String): String? = synchronized(lock) {
-        desiredByEnv.entries.firstOrNull { (_, subs) -> subs.values.any { it.bridgeSubscriptionId == subscriptionId } }?.key
+    /** The connection that carries a subscription, and the socket it was asked for on. For a computer behind a hub that is the hub. */
+    fun carrierOf(subscriptionId: String): Pair<String, String>? = synchronized(lock) {
+        desiredByEnv.values.firstNotNullOfOrNull { subs -> subs.values.firstOrNull { it.bridgeSubscriptionId == subscriptionId } }
+            ?.let { it.environmentId to it.socketId }
     }
 
     fun updateSubscriptionCursor(environmentId: String, scopeId: String, cursor: String?) = synchronized(lock) {
