@@ -133,7 +133,7 @@ export async function buildUiSnapshotHelper(deps: BridgeStateDeps): Promise<Brid
       origin,
       agentOwned: deps.tabLifecycle.isAgentOwned(tabId),
       attached: deps.debuggerManager.isAttached(tabId),
-      paused: pause !== undefined || canceled,
+      paused: deps.humanYield.isPaused(tabId) || canceled,
       ...(pause !== undefined
         ? { pauseReason: pause.reason }
         : canceled

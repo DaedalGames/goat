@@ -15,7 +15,6 @@ import {
   isRecord,
   type BridgeUiSnapshot,
   type CdpCallFrame,
-  type ExternalTabSummary,
   type LifecycleReqFrame,
   type UiMessage,
 } from "./protocol.ts";
@@ -118,21 +117,13 @@ export function isUiMessage(value: unknown): value is UiMessage {
   return typeof type === "string" && type.startsWith("goat.ui.");
 }
 
-/** Gets the agent a tab unless the person paused it. One that was on its way when they did is theirs at once. */
-async function takeTabUnlessPaused(
-  { humanYield }: BridgeRoutesDeps,
-  take: () => Promise<ExternalTabSummary>,
-): Promise<ExternalTabSummary> {
-  if (humanYield.isAgentPaused()) {
-    throw new BridgeOperationError({
-      code: "user_in_control",
-      message: "The person paused GOAT in this browser. Wait until they resume it.",
-      nothingSent: true,
-    });
-  }
-  const tab = await take();
-  if (humanYield.isAgentPaused()) await humanYield.triggerYield(tab.externalTabId, "take_over_button");
-  return tab;
+function assertAgentNotPaused({ humanYield }: BridgeRoutesDeps): void {
+  if (!humanYield.isAgentPaused()) return;
+  throw new BridgeOperationError({
+    code: "user_in_control",
+    message: "The person paused GOAT in this browser. Wait until they resume it.",
+    nothingSent: true,
+  });
 }
 
 /** Pauses or resumes the agent as a whole, and gives every tab it controls to the person or back. */
@@ -141,7 +132,7 @@ async function setAgentPaused(deps: BridgeRoutesDeps, paused: boolean): Promise<
   const { controlledTabs } = await deps.buildUiSnapshot();
   await Promise.all(
     controlledTabs
-      .filter((tab) => tab.paused !== paused)
+      .filter((tab) => (tab.pauseReason === undefined) === paused)
       .map(({ tabId }) => (paused ? deps.humanYield.triggerYield(tabId, "take_over_button") : deps.humanYield.handBack(tabId))),
   );
   await deps.api.storage.local.set({ [AGENT_PAUSED_KEY]: paused });
@@ -154,27 +145,27 @@ export async function handleLifecycleReqHelper(
   const payload = req.payload ?? {};
   switch (req.op) {
     case "open_tab": {
+      assertAgentNotPaused(deps);
       const threadKey = readString(payload, "threadKey", "default");
       const url = readRequiredString(payload, "url");
-      return takeTabUnlessPaused(deps, () => deps.tabLifecycle.openTab(threadKey, url));
+      return deps.tabLifecycle.openTab(threadKey, url);
     }
     case "list_tabs":
       return deps.tabLifecycle.listTabs();
     case "claim_user_tab": {
+      assertAgentNotPaused(deps);
       const threadKey = readString(payload, "threadKey", "default");
       const externalTabId = readRequiredNumber(payload, "externalTabId", "tabId");
       const expectedUrl = readOptionalString(payload, "expectedUrl");
       const expectedOrigin = readOptionalString(payload, "expectedOrigin");
       const expectedTitle = readOptionalString(payload, "expectedTitle");
-      return takeTabUnlessPaused(deps, () =>
-        deps.tabLifecycle.claimUserTab({
-          threadKey,
-          externalTabId,
-          ...(expectedUrl !== undefined ? { expectedUrl } : {}),
-          ...(expectedOrigin !== undefined ? { expectedOrigin } : {}),
-          ...(expectedTitle !== undefined ? { expectedTitle } : {}),
-        }),
-      );
+      return deps.tabLifecycle.claimUserTab({
+        threadKey,
+        externalTabId,
+        ...(expectedUrl !== undefined ? { expectedUrl } : {}),
+        ...(expectedOrigin !== undefined ? { expectedOrigin } : {}),
+        ...(expectedTitle !== undefined ? { expectedTitle } : {}),
+      });
     }
     case "attach_tab": {
       const tabId = readRequiredNumber(payload, "externalTabId", "tabId");

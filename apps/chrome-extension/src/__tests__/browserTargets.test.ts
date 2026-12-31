@@ -237,13 +237,14 @@ describe("browserRuntime & auth: cross-browser detection and safe boot without C
     expect(next.humanYield.isAgentPaused()).toBe(true);
   });
 
-  it("gives the person a tab that was being opened when they paused, and opens no other", async () => {
-    const emitYield = vi.fn();
-    const humanYield = new HumanYieldManager({ emitYield, emitResume: vi.fn(), detachTabOnYield: async () => {} });
+  it("keeps every tab from a paused agent but those handed back since, one that was being opened too", async () => {
+    const humanYield = new HumanYieldManager({ emitYield: vi.fn(), emitResume: vi.fn(), detachTabOnYield: async () => {} });
     const openTab = vi.fn(async () => (humanYield.setAgentPaused(true), { externalTabId: 7 }));
     const open = () => handleLifecycleReqHelper({ humanYield, tabLifecycle: { openTab } } as never, { v: 1, t: "lifecycle.req", reqId: "r", deadlineMs: 0, budgetMs: 0, op: "open_tab", payload: { url: "https://example.com/" } });
     await open();
-    expect(emitYield).toHaveBeenCalledWith(expect.objectContaining({ tabId: 7 }));
+    humanYield.handBack(8);
+    expect([7, 8, 9].map((tabId) => humanYield.isPaused(tabId))).toEqual([true, false, true]);
+    expect(() => humanYield.assertCommandAllowed(9, "Accessibility.getFullAXTree")).toThrow(expect.objectContaining({ code: "user_in_control" }));
     await expect(open()).rejects.toMatchObject({ code: "user_in_control", nothingSent: true });
     expect(openTab).toHaveBeenCalledTimes(1);
   });

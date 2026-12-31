@@ -26,9 +26,10 @@ A person sees in the browser and in GOAT whether the extension works, what GOAT 
 ## Pause and file URL access
 Second change, on `goat2` at `97138a6d6c`.
 
-- "Pause GOAT" takes every tab GOAT controls and refuses `open_tab` and `claim_user_tab` with `user_in_control` and nothing sent. A tab
-  that was being opened at that moment goes to the person at once. "Resume GOAT" hands back every tab.
-- A single tab can still be handed back during a pause. GOAT can then use that tab and no other.
+- "Pause GOAT" takes every tab GOAT controls and refuses `open_tab` and `claim_user_tab` with `user_in_control` and nothing sent.
+  "Resume GOAT" hands back every tab.
+- During a pause the fence of `HumanYieldManager` refuses commands for every tab, also one that GOAT never claimed or that was just being
+  opened. Only a tab the person hands back during the pause is open to GOAT. That list is not saved, so a restarted worker refuses it again.
 - The pause is kept in `storage.local`. It outlives the service worker, an update of the extension and a restart of the browser.
   `storage.session` would end it with an update, without the person asking for that.
 - The state belongs to `HumanYieldManager`, which already fences what a person controls.

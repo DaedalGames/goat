@@ -218,6 +218,8 @@ export class HumanYieldManager {
   private readonly activeWatcherTabs = new Set<number>();
   private readonly unusedTabs = new Set<number>();
   private agentPaused = false;
+  /** The tabs handed back one by one while the agent as a whole is paused. */
+  private readonly releasedTabs = new Set<number>();
 
   constructor(callbacks: HumanYieldCallbacks, clock: ClockAdapter = SYSTEM_CLOCK) {
     this.callbacks = callbacks;
@@ -244,13 +246,14 @@ export class HumanYieldManager {
     this.agentPaused = paused;
   }
 
-  /** Whether the person keeps the agent from opening and claiming tabs. Each tab has its own pause besides. */
+  /** Whether the person paused the agent as a whole. No tab is the agent's then but those handed back since. */
   isAgentPaused(): boolean {
     return this.agentPaused;
   }
 
   setAgentPaused(paused: boolean): void {
     this.agentPaused = paused;
+    this.releasedTabs.clear();
     this.callbacks.onPauseStateChanged?.(this.getPausedTabIds());
   }
 
@@ -267,7 +270,7 @@ export class HumanYieldManager {
   }
 
   isPaused(tabId: number): boolean {
-    return this.pausedTabs.has(tabId);
+    return this.pausedTabs.has(tabId) || (this.agentPaused && !this.releasedTabs.has(tabId));
   }
 
   isMustLookAgain(tabId: number): boolean {
@@ -287,11 +290,10 @@ export class HumanYieldManager {
     params?: Record<string, unknown>,
     effect: CommandEffect = "act",
   ): void {
-    const pause = this.pausedTabs.get(tabId);
-    if (pause !== undefined) {
+    if (this.isPaused(tabId)) {
       throw new BridgeOperationError({
         code: "user_in_control",
-        message: `Tab ${tabId} is under user control (${pause.reason}). Wait for Hand back before continuing.`,
+        message: `Tab ${tabId} is under user control (${this.pausedTabs.get(tabId)?.reason ?? "paused"}). Wait for Hand back before continuing.`,
         nothingSent: true,
       });
     }
@@ -338,6 +340,7 @@ export class HumanYieldManager {
   ): Promise<void> {
     const atMs = this.clock.wallNow();
     this.pausedTabs.set(tabId, { reason, atMs });
+    this.releasedTabs.delete(tabId);
     this.activeOverlayTabs.delete(tabId);
     this.activeWatcherTabs.delete(tabId);
     this.callbacks.cancelPendingInput?.(tabId);
@@ -362,6 +365,7 @@ export class HumanYieldManager {
    */
   handBack(tabId: number): void {
     this.pausedTabs.delete(tabId);
+    if (this.agentPaused) this.releasedTabs.add(tabId);
     this.mustLookAgainTabs.add(tabId);
     this.callbacks.onPauseStateChanged?.(this.getPausedTabIds());
     this.callbacks.onMustLookAgainChanged?.(this.getMustLookAgainTabIds());
@@ -379,6 +383,7 @@ export class HumanYieldManager {
 
   clearTab(tabId: number): void {
     const wasPaused = this.pausedTabs.delete(tabId);
+    this.releasedTabs.delete(tabId);
     const wasLookAgain = this.mustLookAgainTabs.delete(tabId);
     this.activeOverlayTabs.delete(tabId);
     this.activeWatcherTabs.delete(tabId);
