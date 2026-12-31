@@ -401,7 +401,10 @@ async fn remove_paired_browsers(state: &AccountHttpState) -> Option<DeleteAccoun
     Some(DeleteAccountStepPayload {
         step: "remove_paired_browsers".to_owned(),
         status: "failed".to_owned(),
-        detail: Some("Remove the paired browsers in Settings.".to_owned()),
+        detail: Some(
+            "The paired browsers may return when GOAT restarts. Check them in Settings then."
+                .to_owned(),
+        ),
     })
 }
 
@@ -415,7 +418,19 @@ pub(super) async fn handle_delete_core(
         Err(r) => return *r,
         Ok(b) => b,
     };
-    let req = match serde_json::from_slice::<DeleteAccountRequestBody>(&bytes) {
+    // Outlives the request: Pen closes the connection of the phone that asked, and then goes on.
+    let state = state.clone();
+    let deletion = tokio::spawn(async move { delete_account(&state, &bytes).await });
+    deletion.await.unwrap_or_else(|_| {
+        json_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({ "error": "account_deletion_status_unknown", "message": "Account deletion stopped unexpectedly. Check your account status." }),
+        )
+    })
+}
+
+async fn delete_account(state: &AccountHttpState, bytes: &[u8]) -> Response {
+    let req = match serde_json::from_slice::<DeleteAccountRequestBody>(bytes) {
         Err(_) => {
             return json_response(
                 StatusCode::BAD_REQUEST,

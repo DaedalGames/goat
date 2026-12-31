@@ -228,7 +228,13 @@ impl WsBridge {
                 state.remote_run += 1;
             });
             // Tells the browsers that are here to forget the address.
-            self.route.send_modify(|route| *route = Err(String::new()));
+            self.route.send_if_modified(|route| {
+                let off = !self.state.borrow().remote;
+                if off {
+                    *route = Err(String::new());
+                }
+                off
+            });
             return saved.map(|()| true);
         }
         let since = self.state.borrow().epoch;
@@ -264,7 +270,10 @@ impl WsBridge {
     }
 
     pub fn remove_all(&self) -> io::Result<()> {
-        self.restrict(|state| state.browsers.clear())
+        let saved = self.restrict(|state| state.browsers.clear());
+        // After the list was cleared: a code made meanwhile saw the browsers of before.
+        *lock(&self.code) = None;
+        saved
     }
 
     /// A new pairing code, in place of any earlier one. None while off or with [MAX_BROWSERS] paired.

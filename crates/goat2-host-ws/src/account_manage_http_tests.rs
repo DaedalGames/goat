@@ -592,3 +592,73 @@ async fn remote_logout_and_unbind_are_blocked_before_pen() {
     );
     handle.abort();
 }
+
+/// Answers once it was told to, without blocking the caller, so the caller can be cancelled meanwhile.
+struct SlowPenClient {
+    working: tokio::sync::Notify,
+    finish: tokio::sync::Notify,
+    deleted: AtomicBool,
+}
+
+#[async_trait]
+impl PenAccountClient for SlowPenClient {
+    async fn call(&self, request: Value, _timeout: Duration) -> Result<Value, PenAccountError> {
+        if request["op"] == "account.delete" {
+            self.working.notify_one();
+            self.finish.notified().await;
+            self.deleted.store(true, Ordering::SeqCst);
+            let steps = json!([{ "step": "delete_remote_account", "status": "ok" }]);
+            return Ok(json!({ "completed": true, "steps": steps }));
+        }
+        let here = !self.deleted.load(Ordering::SeqCst);
+        let who = json!([{ "provider": "google", "email": "a@example.com", "displayName": "A" }]);
+        Ok(
+            json!({ "bound": here, "signedIn": here, "deleting": false, "accountId": "a", "provider": "google", "account_identities": who }),
+        )
+    }
+}
+
+/// As when a phone deletes the account: Pen closes that phone's connection before the deletion is done.
+#[tokio::test]
+async fn a_deletion_finishes_after_the_one_who_asked_is_gone() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cached = tmp.path().join("account").join("state.json");
+    std::fs::create_dir_all(cached.parent().unwrap()).unwrap();
+    std::fs::write(&cached, "{}").unwrap();
+    let pen = Arc::new(SlowPenClient {
+        working: Default::default(),
+        finish: Default::default(),
+        deleted: Default::default(),
+    });
+    let mut app = router_with_client_and_host(
+        pen.clone(),
+        Some(tmp.path().to_path_buf()),
+        None,
+        AccountHttpEnv::for_test(false, false, DEFAULT_LOGIN_URL),
+        "tok".to_owned(),
+        HttpGuard::for_server(1),
+    );
+    let body =
+        r#"{"confirm":true,"confirmPhrase":"DELETE ACCOUNT","confirmEmail":"a@example.com"}"#;
+    let request = axum::http::Request::post("/api/account/delete")
+        .header("host", "127.0.0.1:1")
+        .header("authorization", "Bearer tok")
+        .header("content-type", "application/json")
+        .body(Body::from(body))
+        .unwrap();
+    {
+        let asked = tower_service::Service::call(&mut app, request);
+        tokio::select! {
+            _ = asked => panic!("Pen has not answered"),
+            () = pen.working.notified() => {}
+        }
+    }
+    pen.finish.notify_one();
+    let cleaned = async {
+        while cached.exists() {
+            tokio::task::yield_now().await;
+        }
+    };
+    let cleaned = tokio::time::timeout(Duration::from_secs(20), cleaned).await;
+    cleaned.expect("the deletion was cut off");
+}
