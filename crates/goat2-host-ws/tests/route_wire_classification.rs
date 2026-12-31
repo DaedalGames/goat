@@ -933,7 +933,6 @@ fn evidence_problems(
 fn says_no_store(src: &str) -> bool {
     let src = without_comments(src);
     src.contains("no-store")
-        // The helpers that set it: attach_, finish_ and the webhook listener's.
         || src.contains("no_store")
         || (src.contains("account_http::") && src.contains("json_response"))
 }
