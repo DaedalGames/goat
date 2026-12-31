@@ -54,12 +54,9 @@ const MAX_DISMISSED = 200;
 
 const CONTROL_OR_BIDI = /[\p{Cc}\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu;
 
+const cleanUsername = (name: string): string => name.replace(CONTROL_OR_BIDI, "").trim();
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
-const originOf = (url: string): string | null => {
-  const parsed = URL.parse(url);
-  return parsed?.protocol === "https:" ? parsed.origin : null;
-};
 const bytesOf = (value: unknown): Buffer =>
   value instanceof Uint8Array ? Buffer.from(value.buffer, value.byteOffset, value.byteLength) : Buffer.alloc(0);
 
@@ -85,245 +82,249 @@ interface Guest {
   probeDelay: number;
 }
 
-export const createBrowserLoginOfferBroker = (ports: LoginOfferPorts) => {
-  const { writer } = ports;
-  const guests = new Map<number, Guest>();
-  const dismissed = new Set<string>();
-  let lastRequest = 0;
+const publicOffer = (held: HeldLogin): DesktopPreviewLoginOffer | null =>
+  held.state === "verifying" || held.state === "checking"
+    ? null
+    : { ...held.offer, username: held.username, update: held.update, state: held.state };
+/** The writer reads its own copy, so a page that closes meanwhile can wipe the held one. */
+const withLogin = async <A>(held: HeldLogin, call: (login: VaultLogin) => Promise<A>): Promise<A> => {
+  const password = Buffer.from(held.password);
+  try {
+    return await call({ origin: held.offer.origin, username: held.username, password });
+  } finally {
+    password.fill(0);
+  }
+};
 
-  const fail = (held: HeldLogin, errorCode: string): void =>
-    ports.log(`login offer offerId=${held.offer.offerId} canonicalOrigin=${held.offer.origin} errorCode=${errorCode}`);
-  const publicOffer = (held: HeldLogin): DesktopPreviewLoginOffer | null =>
-    held.state === "verifying" || held.state === "checking"
-      ? null
-      : { ...held.offer, username: held.username, update: held.update, state: held.state };
-  const send = (guest: Guest, control: LoginControl): void => {
+/** One per app. Holds at most one login for each page. */
+export class BrowserLoginOfferBroker {
+  readonly #ports: LoginOfferPorts;
+  readonly #writer: VaultLoginWriter | null;
+  readonly #guests = new Map<number, Guest>();
+  readonly #dismissed = new Set<string>();
+  readonly #offAvailability: (() => void) | undefined;
+  #lastRequest = 0;
+
+  constructor(ports: LoginOfferPorts) {
+    this.#ports = ports;
+    this.#writer = ports.writer;
+    this.#offAvailability = ports.writer?.onAvailabilityChange(() => {
+      for (const guest of this.#guests.values()) {
+        if (!ports.writer?.available()) this.#release(guest);
+        this.#arm(guest);
+      }
+    });
+  }
+
+  /** Safe to call again for a guest that is attached. A private session never gets an offer. */
+  attachGuest(contents: Electron.WebContents): void {
+    const { id } = contents;
+    if (!this.#writer || this.#guests.has(id) || contents.isDestroyed() || !contents.session.isPersistent()) return;
+    const guest: Guest = {
+      contents, tokens: [], agentTouched: false, held: null, request: 0, probe: undefined, probeDelay: FIRST_PROBE_MS,
+    };
+    const settled = () => { if (guest.held?.state === "verifying") this.#probeAfter(guest, SETTLED_PROBE_MS); };
+    this.#guests.set(id, guest);
+    contents.ipc.on(LOGIN_CAPTURE_CHANNEL, (event, raw: unknown) => this.#onCapture(guest, event, raw));
+    contents.ipc.on(LOGIN_STATE_CHANNEL, (event, raw: unknown) => this.#onState(guest, event, raw));
+    contents.on("dom-ready", () => this.#arm(guest));
+    contents.on("did-navigate", (_event, _url, status) => {
+      guest.agentTouched = false;
+      if (guest.held?.state !== "verifying") return;
+      if (status >= 400) this.#drop(guest, "discarded");
+      else this.#stopProbes(guest);
+    });
+    contents.on("did-navigate-in-page", settled);
+    contents.on("did-stop-loading", settled);
+    contents.on("render-process-gone", () => this.#release(guest));
+    contents.once("destroyed", () => { this.#release(guest); this.#guests.delete(id); });
+    this.#arm(guest);
+  }
+
+  /** An agent acted in the page: nothing typed in this document is offered. */
+  noteAgent(webContentsId: number): void {
+    const guest = this.#guests.get(webContentsId);
+    if (!guest) return;
+    guest.agentTouched = true;
+    if (guest.held?.state === "verifying") this.#drop(guest, "discarded");
+  }
+
+  list(): DesktopPreviewLoginOffer[] {
+    return [...this.#guests.values()].flatMap(({ held }) => (held ? (publicOffer(held) ?? []) : []));
+  }
+
+  async respond(offerId: string, response: DesktopPreviewLoginOfferResponse): Promise<DesktopPreviewLoginOfferResult> {
+    const guest = [...this.#guests.values()].find(({ held }) => held?.offer.offerId === offerId && publicOffer(held));
+    const held = guest?.held;
+    if (!guest || !held || !this.#writer) return "gone";
+    if (held.state === "saving") return "busy";
+    if (response.action === "dismiss") {
+      if (this.#dismissed.size >= MAX_DISMISSED) this.#dismissed.clear();
+      this.#dismissed.add(held.offer.origin + " " + held.username);
+      this.#drop(guest, "dismissed");
+      return "dismissed";
+    }
+    if (response.username !== undefined) held.username = cleanUsername(response.username);
+    this.#show(guest, held, "saving");
+    try {
+      return await this.#commit(guest, held, this.#writer);
+    } catch {
+      this.#fail(held, "save_failed");
+      this.#show(guest, held, "failed");
+      return "failed";
+    }
+  }
+
+  dispose(): void {
+    this.#offAvailability?.();
+    for (const guest of this.#guests.values()) this.#release(guest);
+  }
+
+  #fail(held: HeldLogin, errorCode: string): void {
+    this.#ports.log(`login offer offerId=${held.offer.offerId} canonicalOrigin=${held.offer.origin} errorCode=${errorCode}`);
+  }
+
+  #send(guest: Guest, control: LoginControl): void {
     try {
       if (!guest.contents.isDestroyed()) guest.contents.send(LOGIN_CONTROL_CHANNEL, control);
     } catch { /* The page is going away, and its next document is armed on dom-ready. */ }
-  };
+  }
 
-  const stopProbes = (guest: Guest): void => {
-    if (guest.probe !== undefined) ports.clearTimeout(guest.probe);
-    guest.probe = undefined;
-    guest.request = 0;
-  };
-  const drop = (guest: Guest, outcome: DesktopPreviewLoginOfferOutcome): void => {
-    const held = guest.held;
+  #arm(guest: Guest): void {
+    if (guest.contents.isDestroyed()) return;
+    if (this.#ports.isAgentActive(guest.contents.id)) guest.agentTouched = true;
+    const url = URL.parse(guest.contents.getURL());
+    if (this.#writer?.available() !== true || url?.protocol !== "https:") return this.#send(guest, { type: "disarm" });
+    const token = randomUUID();
+    guest.tokens = [{ token, origin: url.origin }, ...guest.tokens.slice(0, 1)];
+    this.#send(guest, { type: "arm", token });
+  }
+
+  #release(guest: Guest): void {
+    this.#drop(guest, "discarded");
+    guest.tokens = [];
+  }
+
+  #drop(guest: Guest, outcome: DesktopPreviewLoginOfferOutcome): void {
+    const { held } = guest;
     if (!held) return;
     guest.held = null;
-    stopProbes(guest);
-    ports.clearTimeout(held.expiry);
+    this.#stopProbes(guest);
+    this.#ports.clearTimeout(held.expiry);
     held.password.fill(0);
-    if (publicOffer(held)) ports.emit({ type: "settled", offerId: held.offer.offerId, outcome });
-  };
-  const show = (guest: Guest, held: HeldLogin, state: DesktopPreviewLoginOffer["state"]): void => {
+    if (publicOffer(held)) this.#ports.emit({ type: "settled", offerId: held.offer.offerId, outcome });
+  }
+
+  #show(guest: Guest, held: HeldLogin, state: DesktopPreviewLoginOffer["state"]): void {
     held.state = state;
     const offer = publicOffer(held);
-    if (guest.held === held && offer) ports.emit({ type: "offer", offer });
-  };
-  const expireIn = (guest: Guest, held: HeldLogin, delayMs: number): void => {
-    ports.clearTimeout(held.expiry);
-    held.expiry = ports.setTimeout(() => drop(guest, "expired"), delayMs);
-  };
-  /** The writer reads its own copy, so a page that closes meanwhile can wipe the held one. */
-  const withLogin = async <A>(held: HeldLogin, call: (login: VaultLogin) => Promise<A>): Promise<A> => {
-    const password = Buffer.from(held.password);
-    try {
-      return await call({ origin: held.offer.origin, username: held.username, password });
-    } finally {
-      password.fill(0);
-    }
-  };
+    if (guest.held === held && offer) this.#ports.emit({ type: "offer", offer });
+  }
 
-  const probeAfter = (guest: Guest, delayMs: number): void => {
-    stopProbes(guest);
-    guest.probe = ports.setTimeout(() => {
-      guest.request = ++lastRequest;
-      send(guest, { type: "probe", request: guest.request });
-      const { request } = guest;
+  #expireIn(guest: Guest, held: HeldLogin, delayMs: number): void {
+    this.#ports.clearTimeout(held.expiry);
+    held.expiry = this.#ports.setTimeout(() => this.#drop(guest, "expired"), delayMs);
+  }
+
+  #stopProbes(guest: Guest): void {
+    if (guest.probe !== undefined) this.#ports.clearTimeout(guest.probe);
+    guest.probe = undefined;
+    guest.request = 0;
+  }
+
+  #probeAfter(guest: Guest, delayMs: number): void {
+    this.#stopProbes(guest);
+    guest.probe = this.#ports.setTimeout(() => {
+      guest.request = ++this.#lastRequest;
+      this.#send(guest, { type: "probe", request: guest.request });
       guest.probeDelay = Math.min(guest.probeDelay * 2, MAX_PROBE_MS);
-      guest.probe = ports.setTimeout(() => { if (guest.request === request) probeAfter(guest, 0); }, guest.probeDelay);
+      guest.probe = this.#ports.setTimeout(() => this.#probeAfter(guest, 0), guest.probeDelay);
     }, delayMs);
-  };
-  const isVerifying = (guest: Guest): boolean => guest.held?.state === "verifying";
+  }
 
-  const offerIfNew = async (guest: Guest, held: HeldLogin, vault: VaultLoginWriter): Promise<void> => {
-    stopProbes(guest);
-    held.state = "checking";
-    let answer: Awaited<ReturnType<VaultLoginWriter["check"]>> | "failed";
+  #onCapture(guest: Guest, event: Electron.IpcMainEvent, raw: unknown): void {
+    if (!isRecord(raw)) return;
+    const username = bytesOf(raw["username"]);
+    const password = bytesOf(raw["password"]);
+    let owned = false;
     try {
-      answer = await withLogin(held, (login) => vault.check(login));
-    } catch {
-      answer = "failed";
+      if (event.senderFrame === guest.contents.mainFrame && this.#writer?.available() === true) {
+        owned = this.#accept(guest, raw, username, password);
+      }
+    } finally {
+      username.fill(0);
+      if (!owned) password.fill(0);
     }
-    if (guest.held !== held) return;
-    if (answer === "failed") fail(held, "check_failed");
-    if (answer === "same" || guest.agentTouched) return drop(guest, "discarded");
-    if (answer === "new" || answer === "changed") held.checked = held.username;
-    held.update = answer === "changed";
-    expireIn(guest, held, OFFER_TTL_MS);
-    show(guest, held, "offered");
-  };
-
-  const onState = (guest: Guest, event: Electron.IpcMainEvent, raw: unknown): void => {
-    const held = guest.held;
-    if (event.senderFrame !== guest.contents.mainFrame || !isRecord(raw) || !held || !writer) return;
-    if (guest.request === 0 || raw["request"] !== guest.request || !isVerifying(guest)) return;
-    if (raw["passwordVisible"] === true) {
-      if (raw["error"] === true) drop(guest, "discarded");
-      return;
-    }
-    if (raw["passwordVisible"] === false && raw["loading"] === false) void offerIfNew(guest, held, writer);
-  };
+  }
 
   /** Takes over the password and answers whether it did. */
-  const accept = (guest: Guest, raw: Record<string, unknown>, username: Buffer, password: Buffer): boolean => {
+  #accept(guest: Guest, raw: Record<string, unknown>, username: Buffer, password: Buffer): boolean {
     const issued = guest.tokens.find(({ token }) => token === raw["token"]);
     if (!issued || issued.origin !== raw["origin"]) return false;
     guest.tokens = guest.tokens.filter((entry, index) => index === 0 || entry !== issued);
-    if (guest.agentTouched || ports.isAgentControlled(guest.contents.id)) return false;
+    if (guest.agentTouched || this.#ports.isAgentControlled(guest.contents.id)) return false;
     if (username.length > MAX_USERNAME_BYTES || password.length > MAX_PASSWORD_BYTES) return false;
-    const name = username.toString("utf8").replace(CONTROL_OR_BIDI, "").trim();
-    if (password.length === 0 || guest.held?.state === "saving" || dismissed.has(issued.origin + " " + name)) return false;
-    drop(guest, "discarded");
+    const name = cleanUsername(username.toString("utf8"));
+    if (password.length === 0 || guest.held?.state === "saving" || this.#dismissed.has(issued.origin + " " + name)) return false;
+    this.#drop(guest, "discarded");
     const held: HeldLogin = {
       offer: { offerId: randomUUID(), webContentsId: guest.contents.id, origin: issued.origin },
       password, username: name, update: false, checked: null, state: "verifying", expiry: undefined,
     };
     guest.held = held;
     guest.probeDelay = FIRST_PROBE_MS;
-    expireIn(guest, held, VERIFY_TTL_MS);
-    probeAfter(guest, FIRST_PROBE_MS);
+    this.#expireIn(guest, held, VERIFY_TTL_MS);
+    this.#probeAfter(guest, FIRST_PROBE_MS);
     return true;
-  };
-  const onCapture = (guest: Guest, event: Electron.IpcMainEvent, raw: unknown): void => {
-    if (!isRecord(raw)) return;
-    const username = bytesOf(raw["username"]);
-    const password = bytesOf(raw["password"]);
-    let owned = false;
+  }
+
+  #onState(guest: Guest, event: Electron.IpcMainEvent, raw: unknown): void {
+    const { held } = guest;
+    if (event.senderFrame !== guest.contents.mainFrame || !isRecord(raw) || held?.state !== "verifying") return;
+    if (guest.request === 0 || raw["request"] !== guest.request) return;
+    if (raw["passwordVisible"] === true && raw["error"] === true) this.#drop(guest, "discarded");
+    if (raw["passwordVisible"] === false && raw["loading"] === false) void this.#offerIfNew(guest, held);
+  }
+
+  async #offerIfNew(guest: Guest, held: HeldLogin): Promise<void> {
+    this.#stopProbes(guest);
+    held.state = "checking";
+    let answer: Awaited<ReturnType<VaultLoginWriter["check"]>> | undefined;
     try {
-      if (event.senderFrame === guest.contents.mainFrame && writer?.available() === true) {
-        owned = accept(guest, raw, username, password);
-      }
-    } finally {
-      username.fill(0);
-      if (!owned) password.fill(0);
-    }
-  };
-
-  const arm = (guest: Guest): void => {
-    if (guest.contents.isDestroyed()) return;
-    if (ports.isAgentActive(guest.contents.id)) guest.agentTouched = true;
-    const origin = originOf(guest.contents.getURL());
-    if (writer?.available() !== true || origin === null) return send(guest, { type: "disarm" });
-    const token = randomUUID();
-    guest.tokens = [{ token, origin }, ...guest.tokens.slice(0, 1)];
-    send(guest, { type: "arm", token });
-  };
-  const release = (guest: Guest): void => {
-    drop(guest, "discarded");
-    guest.tokens = [];
-  };
-
-  /** Safe to call again for a guest that is attached. A private session never gets an offer. */
-  const attachGuest = (contents: Electron.WebContents): void => {
-    if (!writer || guests.has(contents.id) || contents.isDestroyed() || !contents.session.isPersistent()) return;
-    const guest: Guest = {
-      contents, tokens: [], agentTouched: false, held: null, request: 0, probe: undefined, probeDelay: FIRST_PROBE_MS,
-    };
-    const settled = () => { if (isVerifying(guest)) probeAfter(guest, SETTLED_PROBE_MS); };
-    const { id } = contents;
-    guests.set(id, guest);
-    contents.ipc.on(LOGIN_CAPTURE_CHANNEL, (event, raw: unknown) => onCapture(guest, event, raw));
-    contents.ipc.on(LOGIN_STATE_CHANNEL, (event, raw: unknown) => onState(guest, event, raw));
-    contents.on("dom-ready", () => arm(guest));
-    contents.on("did-navigate", (_event, _url, status) => {
-      guest.agentTouched = false;
-      if (!isVerifying(guest)) return;
-      if (status >= 400) drop(guest, "discarded");
-      else stopProbes(guest);
-    });
-    contents.on("did-navigate-in-page", settled);
-    contents.on("did-stop-loading", settled);
-    contents.on("render-process-gone", () => release(guest));
-    contents.once("destroyed", () => { release(guest); guests.delete(id); });
-    arm(guest);
-  };
-
-  const find = (offerId: string): { readonly guest: Guest; readonly held: HeldLogin } | null => {
-    for (const guest of guests.values()) {
-      if (guest.held?.offer.offerId === offerId && publicOffer(guest.held)) return { guest, held: guest.held };
-    }
-    return null;
-  };
-
-  const commit = async (guest: Guest, held: HeldLogin, vault: VaultLoginWriter): Promise<DesktopPreviewLoginOfferResult> => {
-    show(guest, held, "saving");
-    try {
-      if (held.checked !== held.username) {
-        const answer = await withLogin(held, (login) => vault.check(login));
-        if (guest.held !== held) return "gone";
-        if (answer === "same") { drop(guest, "unchanged"); return "unchanged"; }
-        if (answer !== "locked") {
-          held.checked = held.username;
-          held.update = answer === "changed";
-          if (held.update) { show(guest, held, "offered"); return "confirm-update"; }
-        }
-      }
-      const outcome = held.checked === held.username ? await withLogin(held, (login) => vault.save(login)) : "locked";
-      if (outcome === "locked") {
-        if (guest.held !== held) return "gone";
-        expireIn(guest, held, OFFER_TTL_MS);
-        show(guest, held, "locked");
-        return "locked";
-      }
-      if (guest.held === held) drop(guest, outcome);
-      return outcome;
+      answer = await withLogin(held, async (login) => this.#writer?.check(login));
     } catch {
-      fail(held, "save_failed");
-      show(guest, held, "failed");
-      return "failed";
+      this.#fail(held, "check_failed");
     }
-  };
+    if (guest.held !== held) return;
+    if (answer === "same" || guest.agentTouched) return this.#drop(guest, "discarded");
+    if (answer === "new" || answer === "changed") held.checked = held.username;
+    held.update = answer === "changed";
+    this.#expireIn(guest, held, OFFER_TTL_MS);
+    this.#show(guest, held, "offered");
+  }
 
-  const respond = async (offerId: string, response: DesktopPreviewLoginOfferResponse): Promise<DesktopPreviewLoginOfferResult> => {
-    const found = find(offerId);
-    if (!found || !writer) return "gone";
-    const { guest, held } = found;
-    if (held.state === "saving") return "busy";
-    if (response.action === "dismiss") {
-      if (dismissed.size >= MAX_DISMISSED) dismissed.clear();
-      dismissed.add(held.offer.origin + " " + held.username);
-      drop(guest, "dismissed");
-      return "dismissed";
+  /** Overwrites a password only when the person saw update for this very user name. */
+  async #commit(guest: Guest, held: HeldLogin, vault: VaultLoginWriter): Promise<DesktopPreviewLoginOfferResult> {
+    let answer: "same" | "locked" | "created" | "updated" | "unchanged" | null = null;
+    if (held.checked !== held.username) {
+      const known = await withLogin(held, (login) => vault.check(login));
+      if (guest.held !== held) return "gone";
+      if (known === "same" || known === "locked") answer = known;
+      else {
+        held.checked = held.username;
+        held.update = known === "changed";
+        if (held.update) { this.#show(guest, held, "offered"); return "confirm-update"; }
+      }
     }
-    if (response.username !== undefined) held.username = response.username.replace(CONTROL_OR_BIDI, "").trim();
-    return commit(guest, held, writer);
-  };
-
-  const offAvailability = writer?.onAvailabilityChange(() => {
-    for (const guest of guests.values()) {
-      if (!writer.available()) release(guest);
-      arm(guest);
+    answer ??= await withLogin(held, (login) => vault.save(login));
+    if (answer === "same") answer = "unchanged";
+    if (answer !== "locked") {
+      if (guest.held === held) this.#drop(guest, answer);
+      return answer;
     }
-  });
-
-  return {
-    attachGuest,
-    /** An agent acted in the page: nothing typed in this document is offered. */
-    noteAgent: (webContentsId: number): void => {
-      const guest = guests.get(webContentsId);
-      if (!guest) return;
-      guest.agentTouched = true;
-      if (isVerifying(guest)) drop(guest, "discarded");
-    },
-    list: (): DesktopPreviewLoginOffer[] =>
-      [...guests.values()].flatMap((guest) => (guest.held ? (publicOffer(guest.held) ?? []) : [])),
-    respond,
-    dispose: (): void => {
-      offAvailability?.();
-      for (const guest of guests.values()) release(guest);
-    },
-  };
-};
+    if (guest.held !== held) return "gone";
+    this.#expireIn(guest, held, OFFER_TTL_MS);
+    this.#show(guest, held, "locked");
+    return "locked";
+  }
+}

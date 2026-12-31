@@ -1,5 +1,5 @@
 // Connects the login offers to the app: guests as they register, agent activity, and the main window that shows the bar.
-import { createBrowserLoginOfferBroker, type VaultLoginWriter } from "./BrowserLoginOfferBroker.ts";
+import { BrowserLoginOfferBroker, type VaultLoginWriter } from "./BrowserLoginOfferBroker.ts";
 import { IPC_CHANNELS } from "../ipcChannels.ts";
 import type { PreviewManager } from "./Manager.ts";
 import type { DesktopPreviewLoginOfferResponse } from "./previewContracts.ts";
@@ -27,7 +27,7 @@ export function installBrowserLoginOffers(input: {
 }): { readonly attachGuest: (webContentsId: number) => void } {
   const { ipcMain, manager } = input;
   const agentActive = new Set<number>();
-  const broker = createBrowserLoginOfferBroker({
+  const broker = new BrowserLoginOfferBroker({
     writer: input.writer,
     isAgentControlled: manager.isAgentControlledWebContents,
     isAgentActive: (webContentsId) => agentActive.has(webContentsId),
@@ -54,7 +54,7 @@ export function installBrowserLoginOffers(input: {
     if (request === null) throw new Error("Login offer request refused.");
     return broker.respond(request.offerId, request.response);
   });
-  input.app.once("will-quit", broker.dispose);
+  input.app.once("will-quit", () => broker.dispose());
   return {
     attachGuest: (webContentsId) => {
       const contents = input.contentsOf(webContentsId);

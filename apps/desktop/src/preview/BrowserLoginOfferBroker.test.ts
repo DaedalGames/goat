@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import { calls, flush, makeListenedWebContents, makeTestPort } from "../test-fixtures/previewTestkit.ts";
-import { createBrowserLoginOfferBroker, type VaultLoginWriter } from "./BrowserLoginOfferBroker.ts";
+import { BrowserLoginOfferBroker, type VaultLoginWriter } from "./BrowserLoginOfferBroker.ts";
 import { installBrowserLoginOffers } from "./loginOfferIpc.ts";
 import type { DesktopPreviewLoginOfferEvent } from "./previewContracts.ts";
 
@@ -12,7 +12,7 @@ const setup = (vault: Partial<VaultLoginWriter> = {}) => {
   const events: DesktopPreviewLoginOfferEvent[] = [];
   const asked: string[] = [];
   const agents = new Set<number>();
-  const broker = createBrowserLoginOfferBroker({
+  const broker = new BrowserLoginOfferBroker({
     writer: {
       available: () => true, onAvailabilityChange: () => () => undefined,
       check: async () => "new", save: async ({ username, password }) => { asked.push(username + ":" + password.toString()); return "created"; }, ...vault,
