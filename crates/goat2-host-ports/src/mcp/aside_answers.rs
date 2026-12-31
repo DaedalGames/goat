@@ -91,7 +91,7 @@ impl AsideAnswers {
             return;
         };
         // How goat2-engine-acp names a call of Aside to an MCP server.
-        let of_server = tool_name.strip_prefix("aside.");
+        let of_server = (tool_name.strip_prefix("aside(")).and_then(|name| name.strip_suffix(')'));
         let Some((_, tool)) = of_server.and_then(|name| name.rsplit_once('.')) else {
             return;
         };

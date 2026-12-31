@@ -20,14 +20,9 @@ use goat2_aside_acp::remote::{
 };
 use serde_json::{Value, json};
 #[cfg(unix)]
-use support::write_cli;
+use support::fake_cli;
 use support::{cli_config, serve, serve_remote};
 use tokio::sync::Mutex;
-
-#[cfg(unix)]
-fn fake_cli(dir: &std::path::Path, body: &str) -> std::path::PathBuf {
-    write_cli(dir, &format!("#!/bin/sh\n{body}\n"))
-}
 
 #[test]
 fn validates_path_segments_and_folder_grant_paths_strictly() {

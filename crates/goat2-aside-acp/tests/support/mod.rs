@@ -20,18 +20,30 @@ pub fn cli_config(dir: &Path, aside_bin: PathBuf) -> AsideAcpConfig {
         state_dir: dir.join("state"),
         models_config_path: dir.join("missing-models.toml"),
         aside_home: None,
+        local_app: None,
     }
 }
 
-/// Writes a script that stands in for the CLI.
+/// What GOAT asks every CLI first.
+#[cfg(unix)]
+const VERSION: &str = r#"case "$*" in --version) exec echo 2.26.1229.110 ;; "usage --help") exec echo "Usage: aside usage" ;; esac"#;
+
+/// Writes a script that stands in for the CLI, and answers those questions before it.
 #[cfg(unix)]
 #[allow(dead_code)]
 pub fn write_cli(dir: &Path, script: &str) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let path = dir.join("fake-aside");
-    std::fs::write(&path, script).expect("write script");
+    let body = script.strip_prefix("#!/bin/sh\n").expect("a shell script");
+    std::fs::write(&path, format!("#!/bin/sh\n{VERSION}\n{body}")).expect("write script");
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
     path
+}
+
+#[cfg(unix)]
+#[allow(dead_code)]
+pub fn fake_cli(dir: &Path, body: &str) -> PathBuf {
+    write_cli(dir, &format!("#!/bin/sh\n{body}\n"))
 }
 
 /// Serves a mock Aside API and answers its URL.

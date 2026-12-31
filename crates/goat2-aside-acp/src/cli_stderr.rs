@@ -857,7 +857,7 @@ mod tests {
         assert_eq!(update["rawInput"], input);
         // The row has the title the agent gave.
         for (call, title) in [
-            ("repl(title: 'Show it', code: '')", "Show it"),
+            ("repl(title: 'Show it', code: '')", "Repl: Show it"),
             ("bash(title: 'List', command: 'ls')", "bash"),
             ("search_tools(query: 'files')", "Searched tools: files"),
             ("edit_file(path: '/w/a.txt', edits: [])", "Edit a.txt"),
@@ -890,6 +890,7 @@ mod tests {
         for row in [
             "write_file(file_path: '/a', content: 'x') | Successfully wrote '/a' | x",
             "write_file(file_path: '/a', content: 'x') | Successfully wrote '/b' |",
+            "edit_file(path: '/a', edits: [ { oldText: 'o', newText: 'n' } ]) | Successfully replaced 2 block(s) in /a. |",
             "write_file(file_path: '/a', content: 'x') | EACCES: permission denied, open '/a' |",
             "write_file(file_path: '/a', content: 'x', tool: 'y') | Successfully wrote '/a' |",
             &format!("write_file(file_path: '/a', content: '{long}') | Successfully wrote '/a' |"),
