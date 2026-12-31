@@ -213,6 +213,8 @@ impl GoatCallPort for ServiceGoatCallPort {
         meta: CodeCellCallMeta,
     ) -> GoatCallOutcome {
         self.inner_calls.fetch_add(1, Ordering::AcqRel);
+        // The progress and the journal show the arguments before the call runs.
+        goat2_engine_api::goat_turn::remove_goat_turns(&mut args);
 
         let is_describe = matches!(path, "goat.describe" | "surface.describe" | "goat_describe");
         let resolved = (!is_describe).then(|| entry(path)).flatten();

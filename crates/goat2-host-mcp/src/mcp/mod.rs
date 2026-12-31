@@ -494,6 +494,8 @@ impl Service {
         path: &str,
         mut args: Value,
     ) -> SurfaceResult {
+        // Every call passes here, those of code cells included, before anything is stored or sent on.
+        goat2_engine_api::goat_turn::remove_goat_turns(&mut args);
         if let Err(refused) = thread_links::resolve(path, &mut args) {
             return *refused;
         }

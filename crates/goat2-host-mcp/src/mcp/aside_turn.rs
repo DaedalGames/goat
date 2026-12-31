@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use axum::http::{HeaderMap, HeaderValue};
-use goat2_engine_api::goat_turn::GOAT_TURN_KEY;
+use goat2_engine_api::goat_turn::{GOAT_TURN_KEY, remove_goat_turns};
 use serde_json::{Map, Value, json};
 
 use super::http::is_from_this_computer;
@@ -30,10 +30,19 @@ const RAN_OUTSIDE: &str = "GOAT note: this call named no goatTurn, so it ran as 
 const NOT_ALLOWED: &str = "GOAT note: this call ran as a client outside GOAT threads. Its token or its account may not act \
      as the GOAT thread of the goatTurn it named.";
 
+const TAKEN_OUT: &str = "GOAT note: a goatTurn inside the arguments was replaced by [goatTurn]. It belongs only in the \
+     top-level goatTurn argument. Calls inside goat_run code already run as the thread of the call and need none. GOAT \
+     threads and tasks get their own.";
+
 /// Who a call acts as, and what its answer tells the caller about that.
 pub(super) struct CallAs {
     pub(super) grant: McpGrant,
     pub(super) note: Option<&'static str>,
+}
+
+/// Takes ids out of the arguments a call hands on, and says so: code or text that needed one must not fail in silence.
+pub(super) fn clean(args: &mut Value) -> Option<&'static str> {
+    remove_goat_turns(args).then_some(TAKEN_OUT)
 }
 
 fn not_running(message: &str) -> Box<SurfaceResult> {
