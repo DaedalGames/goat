@@ -125,10 +125,12 @@ waits for the owner.
     Agree sends the message. Holding it back would end sending to a thread that has not loaded, which is a product decision.
 - `scripts/mobile-paired-e2e.ts` with the released host: after about ten minutes the scratch host updated itself, changed the shared
   install and restarted outside the script. Stop such a run early, and check that no scratch host is left.
+- Design audit of `3b5da73317a`: two gaps against MOB-CRAFT-03, both fixed. On Android a button or row outside the field now acts and closes
+  the keyboard (`ChatTouchKeyboardTest`, failed first), and chats, composers, the terminal and the remote browser keep their own rule through
+  `ownsKeyboard()`, as on iOS. On iOS a tap beside a field on its row counts as outside, and the X is protected by itself.
 
 ## Open
 - Notification replies, the Inbox and voice calls still take the provider from the thread list first (`ThreadAIProvider.find`), so they can
   name the last provider of a thread and not the next one. Messages in the phone's queue run with the thread's model of that moment.
-- Review P2, for a later PR: on Android a tap that a button or row outside the field takes keeps the keyboard, while iOS closes it. On iOS
-  a tap beside the field on the same line counts as inside. The provider lookup does not follow a cancelled caller.
+- Review P2, for a later PR: the provider lookup does not follow a cancelled caller.
 - Item 1: what sending from the Threads tab does when no project was chosen.

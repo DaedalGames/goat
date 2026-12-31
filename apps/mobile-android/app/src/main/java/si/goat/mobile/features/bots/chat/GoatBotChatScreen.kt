@@ -1,5 +1,6 @@
 package si.goat.mobile.features.bots.chat
 
+import si.goat.mobile.designsystem.components.ownsKeyboard
 import androidx.compose.ui.res.stringResource
 import si.goat.mobile.R
 import si.goat.mobile.features.quotes.LocalQuoteHighlight
@@ -317,6 +318,7 @@ private fun GoatBotChatScreenContent(
 
     Column(
         modifier = modifier
+            .ownsKeyboard()
             .fillMaxSize()
             .background(colors.screen)
             .windowInsetsPadding(WindowInsets.statusBars)

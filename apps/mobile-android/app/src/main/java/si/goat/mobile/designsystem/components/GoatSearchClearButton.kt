@@ -42,6 +42,8 @@ fun GoatSearchClearButton(
     val label = if (query.isEmpty()) stringResource(R.string.threads_cancel_search) else clearLabel
     Box(
         modifier = modifier
+            // It acts on its field, also where it stands beside it.
+            .ownsKeyboard()
             .size(GoatLayout.MinTouchTarget)
             .clip(CircleShape)
             .clickable(role = Role.Button) {

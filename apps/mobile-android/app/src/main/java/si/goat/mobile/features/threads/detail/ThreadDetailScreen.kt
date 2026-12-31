@@ -1,5 +1,6 @@
 package si.goat.mobile.features.threads.detail
 
+import si.goat.mobile.designsystem.components.ownsKeyboard
 import kotlinx.coroutines.flow.drop
 import androidx.compose.runtime.snapshotFlow
 import si.goat.mobile.designsystem.components.rememberBoundedClipboard
@@ -305,6 +306,7 @@ fun ThreadDetailScreen(
 
     Column(
         modifier = modifier
+            .ownsKeyboard()
             .fillMaxSize()
             .background(colors.screen)
             .navigationBarsPadding()

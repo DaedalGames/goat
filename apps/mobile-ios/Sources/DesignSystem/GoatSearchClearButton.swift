@@ -28,6 +28,8 @@ struct GoatSearchClearButton: View {
                     .goatMinTouchTarget()
             }
             .buttonStyle(.plain)
+            // It acts on its field and closes the keyboard itself.
+            .ownsKeyboard()
             .accessibilityLabel(text.isEmpty ? GoatL10n.sourceText("Close search", locale: language) : GoatL10n.sourceText("Clear search", locale: language))
         }
     }

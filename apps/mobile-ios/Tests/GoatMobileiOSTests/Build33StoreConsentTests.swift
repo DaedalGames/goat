@@ -171,9 +171,7 @@ final class Build33StoreConsentTests: XCTestCase {
             if !viaCard {
                 let photo = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).png")
                 try Data([1]).write(to: photo)
-                model.stagedAttachments = [
-                    ComposerAttachmentItem(id: "p", fileName: "a.png", mimeType: "image/png", sizeLabel: "1 B", localURI: photo.absoluteString),
-                ]
+                model.stagedAttachments = [.init(id: "p", fileName: "a.png", mimeType: "image/png", sizeLabel: "1 B", localURI: photo.absoluteString)]
             }
             let waits = Task { viaCard ? await model.sendCardPrompt("From a card") : await model.sendDraft() }
             for _ in 0..<50 where viaCard || !model.isSending { await Task.yield() }

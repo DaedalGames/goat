@@ -6,12 +6,10 @@ import UIKit
 /// Closes the keyboard on a tap outside the focused field and on a drag into the keyboard, on every screen and sheet of the window
 /// (MOB-CRAFT-03). The tap is only watched, so buttons, links and rows under the finger keep working.
 struct GoatOutsideTapDismissal: ViewModifier {
-    /// Buttons beside a field, such as its X, act on that field.
-    static let rowSlack: CGFloat = 12
+    /// The padding a field has inside its frame.
+    static let slack: CGFloat = 12
 
-    static func isOutside(tapY: CGFloat, field: CGRect) -> Bool {
-        tapY < field.minY - rowSlack || tapY > field.maxY + rowSlack
-    }
+    static func isOutside(_ tap: CGPoint, field: CGRect) -> Bool { !field.insetBy(dx: -slack, dy: -slack).contains(tap) }
 
     func body(content: Content) -> some View {
         content
@@ -67,7 +65,7 @@ private struct OutsideTapWatcher: UIViewRepresentable {
         @objc private func tapped(_ tap: UITapGestureRecognizer) {
             guard let window = tap.view as? UIWindow, let touched, let field = ChatKeyboardDismisser.focusedField(in: window) else { return }
             let place = tap.location(in: window)
-            guard GoatOutsideTapDismissal.isOutside(tapY: place.y, field: field.convert(field.bounds, to: window)),
+            guard GoatOutsideTapDismissal.isOutside(place, field: field.convert(field.bounds, to: window)),
                   !ThreadFeedTapRegionRegistry.shared.keepsKeyboard(at: place, touched: touched, in: window) else { return }
             Task { @MainActor in
                 // The tapped control may move the focus itself. Then the keyboard is its business.
