@@ -1,7 +1,6 @@
 // The agents of a thread's workflows as entries of its agents list. A workflow agent has no turn item: the workflow's
 // snapshot names it, and the live list has it while it runs.
 import { projectWorkflowRun, type WorkflowAgentDisplayState, type WorkflowAgentView } from "@goat2/client/runtime/state/workflowRun";
-import type { LiveWorkItem } from "@goat2/contracts-rs";
 import { nativeRunKey, type AgentEntry, type AgentLifecycle, type NativeAgentRecord } from "./model.ts";
 
 export const nativeAgentKey = (threadId: string, driver: string, subagentId: string): string => `native:${threadId}:${driver}:${subagentId}`;
@@ -22,19 +21,20 @@ const time = (value: string | null | undefined): number | null => {
 
 function workflowEntry(
   threadId: string, providerInstanceId: string | null, parent: NativeAgentRecord, key: string,
-  agent: WorkflowAgentView | null, phase: string | null, work: LiveWorkItem | undefined,
+  agent: WorkflowAgentView | null, phase: string | null, member: NativeAgentRecord | undefined,
 ): AgentEntry {
+  const work = member?.live;
   const lifecycle = agent ? LIFECYCLES[agent.state] : "running";
   const durationMs = work?.durationMs ?? agent?.durationMs ?? null;
   const updatedAt = time(work?.updatedAt) ?? (parent.live ? null : parent.lastAt);
   return {
-    key, origin: "provider_native", parentThreadId: threadId, childThreadId: null, itemId: null,
+    key, origin: "provider_native", parentThreadId: threadId, childThreadId: null, itemId: member?.itemId || null,
     runId: work?.runId ?? parent.runId ?? null, driver: parent.driver, subagentId: work?.taskId ?? agent?.agentId ?? null,
     title: agent?.label ?? work?.title ?? null, task: [parent.workflow?.workflowName, phase].filter(Boolean).join(" · ") || null,
-    ...(typeof work?.driver === "object" ? { registryDriver: work.driver } : {}),
+    ...(typeof work?.driver === "object" ? { registryDriver: work.driver } : parent.registryDriver ? { registryDriver: parent.registryDriver } : {}),
     providerInstanceId, model: agent?.model ?? null, effort: null, lifecycle, needsYou: false,
     ...(lifecycle === "running" && work?.status === "waiting" ? { waiting: true as const } : {}),
-    createdAt: time(work?.startedAt), updatedAt, summary: work?.progress ?? null, canOpen: false,
+    createdAt: time(work?.startedAt), updatedAt, summary: work?.progress ?? member?.summary ?? null, canOpen: false,
     canStop: lifecycle === "running" && work?.runId !== undefined && STOPPABLE.has(work.status), canOpenDetail: true,
     workflowKey: nativeAgentKey(threadId, parent.driver, parent.subagentId),
     durationMs, tokens: work?.tokens ?? agent?.tokens ?? null, toolCalls: work?.toolCalls ?? agent?.toolCalls ?? null,
@@ -75,7 +75,7 @@ export function workflowAgentsOf(threadId: string, providerInstanceId: string | 
           : byTask.get(scope(parent, agent.agentId));
         const member = candidate?.parentTaskId && candidate.parentTaskId !== parent.subagentId ? undefined : candidate;
         if (member) represented.add(member);
-        entries.push(workflowEntry(threadId, providerInstanceId, parent, workflowAgentKey(threadId, parent.driver, parent.subagentId, agent.index), agent, phase.title, member?.live));
+        entries.push(workflowEntry(threadId, providerInstanceId, parent, workflowAgentKey(threadId, parent.driver, parent.subagentId, agent.index), agent, phase.title, member));
       }
     }
   }
@@ -86,7 +86,7 @@ export function workflowAgentsOf(threadId: string, providerInstanceId: string | 
     represented.add(member);
     // The live list still names it for a moment after its workflow ended.
     if (over.has(workflow)) continue;
-    entries.push(workflowEntry(threadId, providerInstanceId, workflow, nativeAgentKey(threadId, member.driver, member.subagentId), null, null, member.live));
+    entries.push(workflowEntry(threadId, providerInstanceId, workflow, nativeAgentKey(threadId, member.driver, member.subagentId), null, null, member));
   }
   return { represented, entries, partial };
 }
