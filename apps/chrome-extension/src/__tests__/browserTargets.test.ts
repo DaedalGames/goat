@@ -237,10 +237,13 @@ describe("browserRuntime & auth: cross-browser detection and safe boot without C
     vi.spyOn(minimalSafariApi.storage.local, "set").mockRejectedValueOnce(new Error("full"));
     expect([await pause, await tell({ type: "goat.ui.set_agent_paused", paused: true })]).toMatchObject([{ ok: true }, { data: { agentPaused: true, agentPauseSaved: false } }]);
     expect(await tell({ type: "goat.ui.get_status" })).toMatchObject({ data: { agentPaused: true, agentPauseSaved: true } });
-    const next = new BridgeController(minimalSafariApi);
-    await next.start();
-    next.nativePort.disconnect();
-    expect(next.humanYield.isAgentPaused()).toBe(true);
+    for (const isReadable of [true, false]) {
+      const next = new BridgeController(minimalSafariApi);
+      if (!isReadable) vi.spyOn(minimalSafariApi.storage.local, "get").mockRejectedValueOnce(new Error("locked"));
+      await next.start();
+      next.nativePort.disconnect();
+      expect([next.humanYield.isAgentPaused(), next.humanYield.isAgentPauseSaved]).toEqual([true, isReadable]);
+    }
   });
 
   it("keeps every tab from a paused agent but those handed back since", async () => {

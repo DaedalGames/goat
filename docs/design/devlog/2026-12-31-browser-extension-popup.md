@@ -30,9 +30,10 @@ Second change, on `goat2` at `97138a6d6c`.
   "Resume GOAT" hands back the tabs the pause took. A tab the person had taken over before the pause stays theirs.
 - A pause withdraws the tabs being opened the way a lost host does, also when the person resumes before they are done. One that Chrome
   was not asked for yet is refused with nothing sent. One that exists is closed again, unless the person went to it, dragged it out or
-  took it, which is asked right before each step. Its page may have loaded, so `open_tab` then fails with "may have been sent" and the
+  took it, which is asked right before each step and again when Chrome refuses one during a drag. Its page may have loaded, so `open_tab` then fails with "may have been sent" and the
   host reports an unknown outcome.
-- A pause that cannot be saved still holds in this worker. The popup says that it may end, and each read of its state tries the save again.
+- A pause that cannot be saved still holds in this worker. The popup says that it may end, and each read of its state tries the save again. The same goes for a pause assumed
+  because the saved state could not be read.
 - During a pause the fence of `HumanYieldManager` refuses commands for every tab, also one that GOAT never claimed. Only a tab the person hands back during the pause is open to GOAT. That list is not saved, so a restarted worker refuses it again.
 - Two popups can ask for opposite things, so changes run one after the other. A saved state that cannot be read counts as a pause.
 - The pause is kept in `storage.local`. It outlives the service worker, an update of the extension and a restart of the browser.

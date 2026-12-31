@@ -429,15 +429,20 @@ export class TabLifecycleManager {
       return now?.active === true || (now !== null && this.isOutOfGroup(externalTabId, now)) || this.callbacks.isHeldByPerson?.(externalTabId) === true;
     };
     let isKept = false;
-    await this.enqueueGroupOp(async () => {
-      isKept = await isTheirs();
-      if (isKept) return;
-      if (tab.groupId !== undefined && tab.groupId !== TAB_GROUP_ID_NONE) {
+    await this.enqueueGroupOp(() =>
+      onceDropped(async () => {
+        isKept = await isTheirs();
+        if (isKept || tab.groupId === undefined || tab.groupId === TAB_GROUP_ID_NONE) return;
         // Clear expected group before ungrouping so our own ungroup does not look like a user drag-out.
+        const expected = this.expectedGroupByTabId.get(externalTabId);
         this.expectedGroupByTabId.delete(externalTabId);
-        await onceDropped(() => this.api.ungroupTab(externalTabId)).catch(() => {});
-      }
-    });
+        await this.api.ungroupTab(externalTabId).catch((err: unknown) => {
+          // Still in its group, so the next look at it can tell whether the person drags it out.
+          if (expected !== undefined) this.expectedGroupByTabId.set(externalTabId, expected);
+          throw err;
+        });
+      }).catch(() => {}),
+    );
     if (isKept) return;
     // Unloading skips "leave this page?". A page a person may have used keeps asking, without holding up other tabs.
     const skipsQuestion = this.isAgentOwned(externalTabId) && options.unusedByPerson === true;

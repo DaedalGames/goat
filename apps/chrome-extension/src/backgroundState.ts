@@ -193,7 +193,10 @@ export async function buildUiSnapshotHelper(deps: BridgeStateDeps): Promise<Brid
 
 export async function rehydrateSessionStateHelper(deps: BridgeStateDeps): Promise<void> {
   // A pause that cannot be read may be there, so it counts as one.
-  const kept = await deps.api.storage.local.get([AGENT_PAUSED_KEY]).catch(() => ({ [AGENT_PAUSED_KEY]: true }));
+  const kept = await deps.api.storage.local.get([AGENT_PAUSED_KEY]).catch(() => {
+    deps.humanYield.isAgentPauseSaved = false;
+    return { [AGENT_PAUSED_KEY]: true };
+  });
   const isPaused = kept[AGENT_PAUSED_KEY] === true;
   deps.humanYield.rehydrateAgentPause(isPaused ? [] : null);
   const sessionArea = deps.api.storage.session;

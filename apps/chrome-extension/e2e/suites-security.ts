@@ -74,10 +74,7 @@ export async function runSuite4HumanYieldAndMustLookAgain(
 
     // Fresh observation clears mustLookAgain -> follow-up mutation succeeds
     assertOkResult(await harness.cdpCall(tabId, "Accessibility.getFullAXTree"), "fresh observe clears mustLookAgain");
-    const countAfterResume = await evalTabValue<string>(
-      harness,
-      tabId,
-      `(() => { document.getElementById("action-btn").click(); return document.getElementById("click-count").textContent; })()`,
+    const countAfterResume = await evalTabValue<string>(harness, tabId, `(() => { document.getElementById("action-btn").click(); return document.getElementById("click-count").textContent; })()`,
     );
     assert.equal(countAfterResume, "1", "mutation must succeed after fresh observation");
 
