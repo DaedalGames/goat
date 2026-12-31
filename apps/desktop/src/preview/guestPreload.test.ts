@@ -384,7 +384,7 @@ describe("guestPreload", () => {
     const hints = (type: string, name: string) => ({ type, autocomplete: "", name, id: "", label: "", inputMode: "", maxLength: -1 });
     const [usernameField, passwordField] = [{ ...hints("text", "account"), id: "x".repeat(256) }, hints("password", "password")];
     assert.deepEqual(sent.splice(0), [{ channel: "preview:login-state", payload: { request: 7, error: false, loading: false, fields: [usernameField, passwordField] } }]);
-    page.boxes.push({ shadowRoot: { querySelectorAll: (selector: string) => (selector === "input" ? [page.fields[1]] : []) } });
+    page.boxes.push({ shadowRoot: Object.assign(new page.globals.ShadowRoot(), { querySelectorAll: (selector: string) => (selector === "input" ? [page.fields[1]] : []) }) }, { shadowRoot: [] });
     dispatchIpc("preview:login-control", { type: "probe", request: 8 });
     assert.equal((sent.splice(0)[0]!.payload as { fields: unknown[] }).fields.length, 3, "a form in a shadow root nobody typed in");
     page.submit();

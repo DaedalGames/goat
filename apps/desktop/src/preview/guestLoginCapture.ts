@@ -113,8 +113,8 @@ const passwordIn = (scope: ParentNode): HTMLInputElement | undefined => {
 };
 const SOLID = "img, svg, canvas, video, iframe, input, button";
 type Root = Document | ShadowRoot;
-/** An app may put its sign-in form into a shadow root of a new page, where nobody typed yet. */
-const openRoots = (root: Root): Root[] => [root, ...[...root.querySelectorAll("*")].flatMap(({ shadowRoot }) => (shadowRoot ? openRoots(shadowRoot) : []))];
+/** An app may put its sign-in form into a shadow root of a new page, where nobody typed yet. A form with a field called shadowRoot has none. */
+const openRoots = (root: Root): Root[] => [root, ...[...root.querySelectorAll("*")].flatMap(({ shadowRoot }) => (shadowRoot instanceof ShadowRoot ? openRoots(shadowRoot) : []))];
 /** Whether the page shows anything. A closed shadow root shows nothing that can be read, so its page counts as not drawn. */
 const isDrawn = (root: Root): boolean => [...(root === document && document.body ? [document.body] : []), ...[...root.querySelectorAll("*:not(svg *, script, style)")].slice(0, 5_000)].some((element) =>
   (element.matches(SOLID) || [...element.childNodes].some((node) => node.nodeType === Node.TEXT_NODE && node.textContent?.trim() !== "")) && visible(element));
@@ -167,7 +167,7 @@ class SignInWatch {
     return [document, ...live.filter((shadow) => shadow !== undefined)];
   }
 
-  /** Also the closed ones a person typed in. */
+  /** Also those nobody typed in. */
   #allRoots(): Root[] {
     return [...new Set([...openRoots(document), ...this.#roots()])];
   }
@@ -277,9 +277,9 @@ class SignInWatch {
   #send(username: HTMLInputElement | undefined, password: HTMLInputElement | null): void {
     if (this.#token === null || [username, password].some(isIgnored)) return this.#stop();
     if ((username?.value.length ?? 0) > MAX_USERNAME || (password?.value.length ?? 0) > MAX_PASSWORD) return this.#stop();
+    this.#signsBefore = new Set(errorSigns(this.#allRoots(), true));
     const encoder = new TextEncoder();
     const secret = { username: encoder.encode(username?.value ?? ""), password: encoder.encode(password?.value ?? "") };
-    this.#signsBefore = new Set(errorSigns(this.#allRoots(), true));
     this.#sentAt = performance.now();
     try {
       this.#ports.ipc.send(LOGIN_CAPTURE_CHANNEL, {

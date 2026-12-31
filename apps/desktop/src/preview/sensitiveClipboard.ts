@@ -61,7 +61,7 @@ export const createSensitiveClipboard = (ports: SensitiveClipboardPorts) => {
         const write = ports.clipboard.write([ports.createItem({ "text/plain": password.toString("utf8"), ...Object.fromEntries(markers) })]);
         written = await inTime(write);
         // It may land after its clear, or over a newer copy. Then nothing else would clear it.
-        if (written === LATE) void write.then(() => inOrder(async () => { if (copied?.digest !== digest) await clearIfHolds(digest); }), () => undefined);
+        if (written === LATE) void write.then(() => inOrder(async () => { if (copied?.digest !== digest) await clearIfHolds(digest); })).catch(() => undefined);
       } catch {
         return false;
       }

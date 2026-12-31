@@ -75,7 +75,7 @@ Base `c848569e7cc9d16137daf725c993d64546892985`, observed on 2026-12-31.
   field rules, and the suite failed each time.
 - The channel names of the feature live in `loginOfferIpc.ts` and not in `IPC_CHANNELS`, which loads at startup. The boot chunk is
   199,839 bytes of 200,000. The first version was 19 bytes over, and the batch run found it.
-- Sixty fixture pages ran in Electron 45 with the real preload and broker, trusted input events and a stand-in for the Vault: the
+- Sixty-one fixture pages ran in Electron 45 with the real preload and broker, trusted input events and a stand-in for the Vault: the
   seven signals one by one, wrong passwords, a code step, two-step and sign-up forms, shadow DOM, Back, Cancel, a link, an ignored
   form, a form a script submitted, and presses that are no sign-in. Twenty-six guards of the capture were removed one at a time, and the matching page failed each time.
   The runner is a local script and is not part of the repository.
@@ -91,5 +91,5 @@ Base `c848569e7cc9d16137daf725c993d64546892985`, observed on 2026-12-31.
 - A sign-in that moves to another site right after the one-time code is not offered.
 - Popups, frames inside a page and closed shadow roots are not seen. A page restored by Back is not armed again.
 - Force quit ends the app without the clear, so a password copied in the last 30 seconds stays on the clipboard.
-- A user name pasted with invisible direction marks cannot be saved from the bar until the person removes them.
+- With invisible direction marks in a pasted user name, the bar saves a new login but cannot update a saved one until they are removed.
 - The "copied" note stays after the 30 seconds. A screen reader may not announce the bar when it appears.
