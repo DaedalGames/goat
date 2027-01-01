@@ -535,6 +535,10 @@ impl Probe {
         let Some(unit) = policy::scope_of(&path, host, agent) else {
             return Ok(None);
         };
+        // It ended by itself and is only still listed. Its stop is an ordinary one.
+        if ended(agent) {
+            return Ok(None);
+        }
         let agent_started = start_time(agent);
         let in_scope = |pid: &u32| {
             cgroup_of(*pid).is_some_and(|path| path.split('/').any(|part| part == unit))

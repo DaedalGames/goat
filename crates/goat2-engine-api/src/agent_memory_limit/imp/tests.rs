@@ -399,6 +399,7 @@ async fn what_an_agent_left_running_stays_put_when_it_cannot_move() {
     let mut ending = available_with(fake_busctl(dir.path(), &script));
     ending.bus_env = real.bus_env.clone();
     let broke_off = ending.keep_detached(agent.id());
+    let after_its_end = real.keep_detached(agent.id());
     let own_now = cgroup_of(own).unwrap_or_default();
     // SAFETY: plain signals to the two sessions started above, which sleep for a minute.
     unsafe {
@@ -416,6 +417,7 @@ async fn what_an_agent_left_running_stays_put_when_it_cannot_move() {
     assert!(now[0].ends_with(moved.unit()), "{now:?}");
     assert!(now[1].ends_with(apart.unit()), "{now:?}");
     assert_eq!(broke_off, Err("the agent ended meanwhile".to_owned()));
+    assert_eq!(after_its_end, Ok(None));
     assert!(own_now.ends_with(scope.unit()), "{own_now}");
 }
 
