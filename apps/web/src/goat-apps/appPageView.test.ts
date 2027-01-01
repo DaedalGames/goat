@@ -7,6 +7,7 @@ const PAGE = { page: "p", app: "notes", name: "Notes", thread: null, url: "http:
 type Seen = { readonly isVisible?: boolean; readonly intersectionRatio: number };
 type Event = Parameters<Parameters<AppPageViews["onEvent"]>[0]>[0];
 
+let watched: number;
 let sees: (entry: Seen) => void;
 let hears: (event: Event) => void;
 let views: { [Name in keyof AppPageViews]: ReturnType<typeof vi.fn> };
@@ -15,12 +16,13 @@ let detach: () => void;
 
 beforeEach(async () => {
   vi.useFakeTimers();
+  watched = 0;
   vi.stubGlobal("IntersectionObserver", class {
     constructor(tell: (entries: Seen[]) => void) { sees = (entry) => tell([entry]); }
-    observe() {}
+    observe() { watched += 1; }
     disconnect() {}
   });
-  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   views = { open: vi.fn(async () => true), close: vi.fn(), place: vi.fn(), tabIn: vi.fn(), tabOn: vi.fn(), onEvent: vi.fn((listener) => { hears = listener; return () => undefined; }) };
   slot = document.createElement("div");
   slot.tabIndex = 0;
@@ -33,6 +35,14 @@ afterEach(() => {
   slot.remove();
   vi.useRealTimers();
   vi.unstubAllGlobals();
+});
+
+it("watches its place no more when it ended while the page opened", async () => {
+  expect(watched).toBe(1);
+  attachAppPageView(views as unknown as AppPageViews, slot, PAGE, () => undefined)();
+  await Promise.resolve();
+  expect(watched).toBe(1);
+  expect(views.close).toHaveBeenCalledTimes(1);
 });
 
 const lastSaid = () => views.place.mock.calls.at(-1)?.[0].free as boolean | undefined;

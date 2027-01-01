@@ -1,6 +1,7 @@
 // The page of an app in the desktop app, which main draws in a view above this window. Here it is an empty slot with the
 // place of the page. The slot says when nothing of GOAT lies over it, and shows a still picture while something does.
 
+import { observeResize } from "../lib/observeResize.ts";
 import { visibleInterval } from "../lib/visibleInterval.ts";
 
 export type AppPageViews = NonNullable<NonNullable<Window["goat2Desktop"]>["appPages"]>;
@@ -70,19 +71,20 @@ export function attachAppPageView(views: AppPageViews, slot: HTMLElement, reques
     place();
     if (free) setTimeout(() => { if (free) slot.style.backgroundImage = ""; }, 250);
   }, { threshold: [0, 1], trackVisibility: true, delay: 100 } as IntersectionObserverInit);
-  const moved = new ResizeObserver(() => { if (free) place(); });
+  const stopMoves = observeResize(slot, () => { if (free) place(); });
+  let ended = false;
   const stopSaying = visibleInterval(() => { if (free) place(); }, SAY_AGAIN_MS);
   window.addEventListener("message", onPort);
   window.addEventListener("keydown", onKey, true);
   slot.addEventListener("focus", onFocus);
   void views.open(request).then(() => {
-    seen.observe(slot);
-    moved.observe(slot);
+    if (!ended) seen.observe(slot);
   });
   return () => {
+    ended = true;
     stopSaying();
     seen.disconnect();
-    moved.disconnect();
+    stopMoves();
     stopEvents();
     window.removeEventListener("message", onPort);
     window.removeEventListener("keydown", onKey, true);
