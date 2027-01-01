@@ -490,9 +490,7 @@ test.describe("agents", () => {
     expect(content.map((part) => part.type), said(drawn)).toEqual(["text", "image"]);
     expect(content[0]!.text).toContain("imageRef");
     expect(content[0]!.text).not.toContain("base64");
-    const picture = Buffer.from(content[1]!.data!, "base64");
-    expect(picture.subarray(1, 4).toString()).toBe("PNG");
-    writeFileSync(join(SHOTS, "agent-sees.png"), picture);
+    expect(Buffer.from(content[1]!.data!, "base64").subarray(1, 4).toString()).toBe("PNG");
     await rig.tell(threadId, [{ path: "goat_apps.manage", args: { action: "open", args: { appId: "goat-novel", slot: "tab" }, clientRequestId: "open-2" } }]);
     const novel = await ready(await frameOf(page, NOVEL), NOVEL);
     const [read] = await rig.tell(threadId, [{ path: "app.goat_novel.read_chapter", args: { chapterIndex: 1 } }]);
