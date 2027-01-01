@@ -82,7 +82,8 @@ export class AppsRig {
   async startDesktop() {
     await this.prepare();
     const desktop = join(root, "apps/desktop");
-    this.desktop = await _electron.launch({ executablePath: createRequire(join(desktop, "package.json"))("electron") as string, args: [desktop], env: this.desktopEnv() });
+    // The cases look for English labels, and GOAT follows the language of the system.
+    this.desktop = await _electron.launch({ executablePath: createRequire(join(desktop, "package.json"))("electron") as string, args: [desktop, "--lang=en-US"], env: this.desktopEnv() });
     const page = await this.desktop.firstWindow();
     // The window is there before its host listens.
     await expect.poll(() => fetch(this.base).then(() => true, () => false)).toBe(true);
