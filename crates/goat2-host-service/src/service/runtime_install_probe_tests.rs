@@ -1,5 +1,8 @@
 // discipline-allow: test-no-duplicate-sibling-file runtime_install_tests.rs is at its line cap and shares this harness
 use super::*;
+use crate::service::fleet_updater::test_support::mk_target;
+use crate::service::fleet_updater::{FleetBackend, LiveFleetBackend, RoleRead};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
@@ -102,4 +105,42 @@ fn a_version_check_waits_for_an_earlier_one_and_ends_without_its_connection() {
     until_gone(&stuck);
     assert!(!first.wait().unwrap().success());
     assert_eq!(m.log().lines().count(), 3, "a second check was started");
+}
+/// What GOAT asks after the probe, it asks for all rows at the same time, so what hangs there takes no time from the others. An ocx that
+/// says only its version may be a Child at work. It counts as silent.
+#[tokio::test]
+async fn an_ocx_that_says_only_its_version_is_silent() {
+    let m = Machine::new();
+    let shim = m.desktop("");
+    let hang = format!("echo \"$1\" >>'{}'; exec /bin/sleep 60", m.log.display());
+    let version = "[ \"$1\" != --version ] || { echo opencodex 2.100.12; exit; }";
+    let cli = m.root.join("Desktop it's/OpenCodex/ocx-cli");
+    sh(&cli, &format!("{version}\n{hang}"));
+    m.record(&[shim.parent().unwrap()], &[]);
+    let live = LiveFleetBackend::new("local", "0.0.0", None, Arc::new(Vec::new))
+        .with_ssh_config_path(None)
+        .with_data_dir(Some(m.data.clone()))
+        .with_runtime_home(m.home.clone())
+        .with_runtime_app_dirs(m.apps())
+        .with_opencodex_latest_url("http://127.0.0.1:9/none");
+    let target = mk_target("local", "local", "local", true, &[]);
+    // When both questions are asked, the clock jumps to their limits.
+    let asked = async {
+        for _ in 0..400 {
+            if m.log().lines().count() == 2 {
+                break;
+            }
+            // discipline-allow: test-fixed-sleep bounded poll for the two lines that the fake writes
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        tokio::time::pause();
+        m.log()
+    };
+    let (rows, asked) = tokio::join!(live.probe_runtimes(&target), asked);
+    let mut asked: Vec<_> = asked.lines().collect();
+    asked.sort_unstable();
+    assert_eq!(asked, ["link", "update"]);
+    let ocx = rows.unwrap().remove(0);
+    assert_eq!(ocx.current_version.as_deref(), Some("2.100.12"));
+    assert_eq!(ocx.open_codex_role, Some(RoleRead::Silent));
 }

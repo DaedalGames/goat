@@ -301,10 +301,10 @@ impl LiveFleetBackend {
         current: Option<&str>,
         platform: Option<RuntimePlatform>,
         login_path: Option<&str>,
-        desktop_latest: &HashMap<String, String>,
+        desktop_latest: Option<String>,
     ) -> (Result<String, String>, Option<String>) {
-        let latest: Result<String, String> = match desktop_latest.get(&install.row) {
-            Some(latest) => Ok(latest.clone()),
+        let latest: Result<String, String> = match desktop_latest {
+            Some(latest) => Ok(latest),
             // Its version is a link protocol, which no release feed publishes.
             None if matches!(
                 install.kind,

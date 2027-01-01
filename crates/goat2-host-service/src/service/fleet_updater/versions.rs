@@ -315,7 +315,7 @@ pub enum RoleRead {
     Standalone,
     /// It could not be asked or its answer could not be read: it may be a Child.
     Unknown(String),
-    /// It says nothing at all, not even its version. It may be the Home, or a Child at work.
+    /// It gave no answer in time, to its version or its role. It may be the Home, or a Child at work.
     Silent,
 }
 
