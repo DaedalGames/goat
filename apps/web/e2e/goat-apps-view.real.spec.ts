@@ -2,7 +2,8 @@
 // discipline-allow: test-bloat-ratio It drives apps/desktop/src/appPages, crates/goat2-host and apps/web together.
 // Agents in the page of an app beside a person who types, in the real window of the desktop app on a real host. The keys of
 // the person come from the X server, because the focus that Playwright gives a page is not the one of the keyboard.
-import { execFile, execFileSync } from "node:child_process";
+// It needs xdotool, a window manager and GOAT2_E2E_DESKTOP=1.
+import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import { join } from "node:path";
@@ -14,7 +15,6 @@ import { CANVAS, canvasSaved, hub } from "./support/goatApps.ts";
 
 const desktop = join(import.meta.dirname, "../../desktop");
 const xdotool = (...args: string[]) => promisify(execFile)("xdotool", args);
-const hasX = () => { try { execFileSync("xdotool", ["version"], { stdio: "ignore" }); return process.env.DISPLAY !== undefined; } catch { return false; } };
 
 /** The pages of the app, without GOAT's own document around each. */
 async function pagesOf(app: ElectronApplication, count: number): Promise<Frame[]> {
@@ -41,8 +41,6 @@ const pressAt = async (app: ElectronApplication, x: number, y: number) => {
 };
 
 test("agents work in the page of an app while the person types, and the person goes first @desktop", async ({}) => {
-  test.skip(!hasX(), "needs an X server and xdotool");
-  test.setTimeout(300_000);
   const rig = new AppsRig("view");
   await rig.prepare();
   const app = await _electron.launch({ executablePath: createRequire(join(desktop, "package.json"))("electron") as string, args: [desktop], env: { ...rig.desktopEnv(), GOAT2_APP_PAGE_VIEWS: "1", DISPLAY: process.env.DISPLAY! } });
