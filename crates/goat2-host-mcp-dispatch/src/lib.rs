@@ -113,5 +113,6 @@ pub(crate) mod worktree {
     #[cfg(test)]
     mod host_mcp_tests;
 }
+mod app_page_control;
 mod chrome_authorizer;
 mod mcp_thread_prompts;

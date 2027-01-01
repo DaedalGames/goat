@@ -143,6 +143,16 @@ impl AppsHub {
         (self.parts.waker).knows(&GoatAppWebhookTarget::Thread { thread_id })
     }
 
+    /// Opens the page of an app in a thread for an agent that works in it directly, without its tools.
+    pub async fn open_for_control(
+        &self,
+        app_id: &str,
+        thread: &str,
+    ) -> Result<(), Box<SurfaceError>> {
+        let asked = self.ask_for_page(app_id, Some(thread), Want::Ready).await;
+        asked.map(drop)
+    }
+
     /// Asks the windows of this computer for the page of an app in `thread`, or on the Apps page without one, and waits
     /// until it is as the agent wants it. Answers how many windows were asked.
     pub(super) async fn ask_for_page(

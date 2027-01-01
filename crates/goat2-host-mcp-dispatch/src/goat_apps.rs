@@ -60,7 +60,7 @@ fn refusal(code: ErrorCode, reason: &str, message: &str) -> Box<SurfaceError> {
     Box::new(SurfaceError::new(code, reason, message, false))
 }
 
-fn hub(host: &Host) -> Result<Arc<AppsHub>, Box<SurfaceError>> {
+pub(crate) fn hub(host: &Host) -> Result<Arc<AppsHub>, Box<SurfaceError>> {
     let message = "GOAT apps are not running on this host.";
     let gone = || refusal(ErrorCode::Unavailable, "not_supported", message);
     AppsHub::of(&host.options().data_dir).ok_or_else(gone)
@@ -236,6 +236,19 @@ async fn user_of(
     args: &Value,
 ) -> GoatAppCaller {
     match apps.touches_secrets(path, args).await {
+        true => behind_run(host, caller).await,
+        false => who(host, caller).await,
+    }
+}
+
+/// The same for the page of an app.
+pub(crate) async fn user_of_page(
+    host: &Host,
+    apps: &Arc<AppsHub>,
+    caller: &Caller,
+    app_id: &str,
+) -> GoatAppCaller {
+    match apps.has_secrets(app_id).await {
         true => behind_run(host, caller).await,
         false => who(host, caller).await,
     }

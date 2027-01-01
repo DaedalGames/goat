@@ -155,6 +155,16 @@ impl AppVault {
 }
 
 impl AppsHub {
+    /// The same for the page of an app, which an agent uses without a tool.
+    pub async fn has_secrets(self: &Arc<Self>, app_id: &str) -> bool {
+        let app_id = app_id.to_owned();
+        let find = move |hub: &Self| {
+            let app = hub.store.get(&app_id).map_err(store_refusal)?;
+            Ok(!app.secret_bindings().is_empty())
+        };
+        self.blocking(find).await.unwrap_or(true)
+    }
+
     /// Whether a call is about one app that the owner bound secrets for. Who may use these stays stricter than who may use
     /// an app. An app that cannot be read counts as one with secrets.
     pub async fn touches_secrets(self: &Arc<Self>, path: &str, args: &Value) -> bool {

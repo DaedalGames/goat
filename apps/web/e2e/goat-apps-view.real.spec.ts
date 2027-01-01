@@ -32,7 +32,7 @@ test("an app runs in a view of its own @desktop", async ({}) => {
   test.setTimeout(300_000);
   const rig = new AppsRig("view");
   await rig.prepare();
-  const app = await _electron.launch({ executablePath: createRequire(join(desktop, "package.json"))("electron") as string, args: [desktop], env: { ...rig.desktopEnv(), DISPLAY: process.env.DISPLAY! } });
+  const app = await _electron.launch({ executablePath: createRequire(join(desktop, "package.json"))("electron") as string, args: [desktop], env: { ...rig.desktopEnv(), GOAT2_APP_PAGE_VIEWS: "1", DISPLAY: process.env.DISPLAY! } });
   const log: string[] = [];
   app.process().stderr?.on("data", (data) => log.push(String(data)));
   app.process().stdout?.on("data", (data) => log.push(String(data)));
