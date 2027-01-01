@@ -207,6 +207,15 @@ export interface MainQuitContext {
   readonly cleanupCrashpad?: () => void;
 }
 
+function cleanupCrashpadOf(ctx: MainQuitContext, platform: NodeJS.Platform): void {
+  try {
+    if (ctx.cleanupCrashpad) ctx.cleanupCrashpad();
+    else if (platform === "darwin") stopMacCrashpadHandlers(ctx.dataDir, ctx.log);
+  } catch {
+    // Never let best-effort crashpad cleanup block app exit.
+  }
+}
+
 function showBoxOf(ctx: MainQuitContext, opts: Electron.MessageBoxOptions) {
   const [win] = ctx.appWindows();
   return win ? ctx.dialog.showMessageBox(win, opts) : ctx.dialog.showMessageBox(opts);
@@ -223,14 +232,7 @@ export function createMainQuit(ctx: MainQuitContext): {
   let keepHost = false, skipInstall = false, fromSignal = false, fromTcc = false;
   let activeTrace: QuitTrace | null = null;
   const inst = ctx.isInstalled, sup = ctx.supervisor;
-  const cleanupCrashpad = () => {
-    try {
-      if (ctx.cleanupCrashpad) ctx.cleanupCrashpad();
-      else if (platform === "darwin") stopMacCrashpadHandlers(ctx.dataDir, ctx.log);
-    } catch {
-      // Never let best-effort crashpad cleanup block app exit.
-    }
-  };
+  const cleanupCrashpad = () => cleanupCrashpadOf(ctx, platform);
   const ensureTrace = (trigger: QuitTraceTrigger): QuitTrace =>
     (activeTrace ??= createQuitTrace({ trigger, log: ctx.log }));
   const tccOf = (e: Electron.Event): MacTccQuitClassification =>

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// discipline-allow: test-bloat-ratio One suite covers rail.tsx and the window side of apps (deferredApps.ts, appsShell.tsx, railApps.tsx, keepTypingFocus.ts). No browser can be made to deliver a press, the focus and a key in the orders that count here.
+// discipline-allow: test-bloat-ratio One suite covers rail.tsx and the window side of apps (appPages.ts, appPageRequests.ts, deferredApps.ts, appsShell.tsx, railApps.tsx, keepTypingFocus.ts). No browser can be made to deliver a press, the focus and a key in the orders that count here.
 import { act, createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";

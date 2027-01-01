@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, type Frame, type Page } from "@playwright/test";
 import type { AgentAnswer, AppsRig } from "./support/goatAppsHost.ts";
-import { CANVAS, frameOf, goat, install, ready, said, show, stored, storedKeys, test } from "./support/goatApps.ts";
+import { CANVAS, frameOf, goat, install, localApp, ready, said, shot, show, stored, storedKeys, test } from "./support/goatApps.ts";
 
 const FIRST = "First thread", SECOND = "Second thread";
 const open = { path: "goat_apps.manage", args: { action: "open", args: { appId: CANVAS.id }, clientRequestId: "open-canvas" } };
@@ -163,6 +163,33 @@ test("a page that still stores after it was closed is the one that the next call
   await expect(pages).toHaveAttribute("data-goat-app-load", load!);
   expect(isInDesign(rig, "Closed and called.")).toBe(true);
 });
+
+for (const colorScheme of ["light", "dark"] as const) {
+  test("a change that the host refused is told to the agent and in the thread, and GOAT says when it waits for its apps, " + colorScheme, async ({ page, rig }) => {
+    const { path, edit } = localApp(rig, "too-large");
+    edit("dist/index.html", (text) => text.replace("args => (", "args => (goat.storage.set('note', 'x'.repeat(args.text.length * 1_000_000)).catch(() => {}), "));
+    await rig.rpc("install_local", { path, bundleId: (await rig.rpc("preview_local", { path })).json.bundleId });
+    await page.emulateMedia({ colorScheme });
+    const { threadId } = await rig.agent([], { title: FIRST });
+    await goat(page, rig);
+    await page.getByRole("button", { name: "Threads" }).first().click();
+    await show(page, FIRST);
+    const manage = (action: string) => ({ path: "goat_apps.manage", args: { action, args: { appId: "too-large" }, clientRequestId: action + "-too-large" } });
+    const store = (text: string) => ({ path: "app.too_large.echo", args: { text } });
+    const [, stored] = await rig.tell(threadId, [manage("open"), store("1")]);
+    isOk(stored);
+    // As the desktop app asks before it quits.
+    await page.evaluate(() => { window.dispatchEvent(new CustomEvent("goat2:before-quit", { detail: { waits: [] } })); });
+    await expect(page.getByText("GOAT is saving your apps")).toBeVisible();
+    await shot(page, "apps-saving-" + colorScheme);
+    await expect(page.getByText("GOAT is saving your apps")).toHaveCount(0);
+    const [, closed] = await rig.tell(threadId, [store("1234567890"), manage("close")]);
+    expect(closed?.ok, said(closed)).toBe(false);
+    expect(closed?.text).toContain("app_change_not_stored");
+    await expect(page.getByText("Its last change was not stored.")).toBeVisible();
+    await shot(page, "apps-not-stored-" + colorScheme);
+  });
+}
 
 // Only the desktop app quits with its host.
 if (process.env.GOAT2_E2E_WINDOW === "electron") test("an edit that was answered with ok is kept when GOAT quits right after it", async ({ page, rig }) => {
