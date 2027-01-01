@@ -1,3 +1,4 @@
+// discipline-allow: test-bloat-ratio Who gets a key, the person, an agent, the page or the menu of GOAT, is a boundary, and each case is one way across it.
 // Unit tests for preview guest keyboard/IME input handling and menu-shortcut routing.
 import assert from "node:assert/strict";
 import { describe, it, mock } from "node:test";
