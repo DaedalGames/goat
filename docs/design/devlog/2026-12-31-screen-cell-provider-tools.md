@@ -157,6 +157,17 @@ Text of a locator (ninth pull request):
   the locator found nothing. Each text now ends with a line break. An answer that is masked all the same is an error.
 - The random test found 189 texts in 1,000 pages before that a masked evaluate of the same element hides, and none in 12,000 after.
 
+Crawling a site (twelfth pull request):
+
+- `tab.crawl` opens pages with `goto` and not with `tab.fetch`: many pages draw their links with scripts. Each page costs four of the 64
+  calls of a cell (open, links, status, text), so a cell reads about twelve.
+- The rules for blocked hosts, sign-in pages, CAPTCHAs and a person's control are the host's own. Every page script and every navigation goes
+  through them, and the crawl ends at the first such refusal.
+- The HTTP status comes from the list of requests. The page's own performance entries are closed to scripts, because they name addresses.
+- Loading an address can change something on a badly made site. Links whose path, parameters or whole text are an action are left out.
+  Words inside a longer text do not count, or a page about deleting a branch would be missed.
+- A redirect to a dead address ends the input of the cell. That page is skipped, or the next call would meet it again.
+
 Collecting rows (tenth pull request):
 
 - `tab.collect` repeats the read of extract while it scrolls. The page script says how far the last row lies below the edge, and the scroll
