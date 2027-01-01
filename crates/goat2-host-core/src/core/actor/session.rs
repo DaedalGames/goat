@@ -426,8 +426,7 @@ impl Actor {
             memory_pressure_active(&self.host.pressure()),
             self.host.inner.opts.idle_stop_env_overridden,
         );
-        let group = session.session.process_group_id();
-        let verdict = spare_detached(verdict, group, self.idle_ttl()).await;
+        let verdict = spare_detached(verdict, session.session.as_ref(), self.idle_ttl()).await;
         match verdict {
             IdleVerdict::Reclaim => {
                 self.stop_session_inner("idle", true).await;

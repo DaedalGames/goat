@@ -212,56 +212,16 @@ async fn an_engine_with_background_work_is_never_reclaimed() {
     t.fake.finish_turn(&id, "done");
     // Three checks: the first two found the background work and looked again.
     kept_through_an_idle_check(&t, &id, 3).await;
-    t.fake.finish_turn(&id, "done again");
+    // goat-si/goat#8154: nor is one whose stop would end what its commands left running on their own.
     t.fake.set_background_work(&id, false);
-    until("reclaimed once the work ended", || shut_down(&t, &id)).await;
+    t.fake.set_ends_detached(&id, true);
+    let next = t.fake.resumable_queries(&id) + 1;
+    t.fake.finish_turn(&id, "done again");
+    kept_through_an_idle_check(&t, &id, next).await;
+    t.fake.set_ends_detached(&id, false);
+    t.fake.finish_turn(&id, "done for good");
+    until("reclaimed once nothing needs it", || shut_down(&t, &id)).await;
     t.host.shutdown().await;
-}
-
-/// goat-si/goat#8154: the memory scope of an agent ends with it, so what its commands left running on its own moves
-/// out before the stop. A machine without scopes has nothing to show here.
-#[cfg(target_os = "linux")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_reclaim_first_moves_out_what_the_agent_left_running() {
-    use goat2_engine_api::agent_memory_limit::{MemoryLimit, place};
-    use goat2_engine_api::spawn_guard::{GroupSignal, signal_group, spawn_locked};
-    use std::io::{BufRead as _, Write as _};
-    use std::process::{Command, Stdio};
-    let script = "read go; left=$(setsid sleep 60 >/dev/null & echo $!); echo $left; exec sleep 60";
-    let mut command = Command::new("/bin/sh");
-    command
-        .args(["-c", script])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped());
-    std::os::unix::process::CommandExt::process_group(&mut command, 0);
-    let mut agent = spawn_locked(|| command.spawn()).unwrap();
-    let owner = place(agent.id(), &MemoryLimit::Own);
-    let Some(scope) = owner.wait().await else {
-        let _ = (agent.kill(), agent.wait());
-        return;
-    };
-    agent.stdin.take().unwrap().write_all(b"go\n").unwrap();
-    let mut line = String::new();
-    let mut stdout = std::io::BufReader::new(agent.stdout.take().unwrap());
-    stdout.read_line(&mut line).unwrap();
-    let left: u32 = line.trim().parse().unwrap();
-    let cgroup = || std::fs::read_to_string(format!("/proc/{left}/cgroup")).unwrap_or_default();
-    let before = cgroup();
-
-    let t = open(false, |_| {}).await;
-    let id = start(&t, "detached").await;
-    until("running", || t.fake.active_turn(&id).is_some()).await;
-    t.fake.set_pgid(&id, agent.id() as i32);
-    t.fake.finish_turn(&id, "done");
-    until("reclaimed", || shut_down(&t, &id)).await;
-    let after = cgroup();
-    t.host.shutdown().await;
-    signal_group(left, GroupSignal::Kill);
-    drop(owner);
-    let _ = agent.wait();
-    assert!(before.contains(scope.unit()), "{before}");
-    assert!(after.contains("/goat2-agent-"), "{after}");
-    assert!(!after.contains(scope.unit()), "{after}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

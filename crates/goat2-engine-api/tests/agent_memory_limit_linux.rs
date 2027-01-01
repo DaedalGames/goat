@@ -181,8 +181,7 @@ wait"#;
         assert_eq!(cgroup(pid), path);
     }
 
-    let keep = move || agent_memory_limit::keep_detached(id);
-    let kept = tokio::task::spawn_blocking(keep).await.unwrap().unwrap();
+    let kept = agent_memory_limit::keep_detached(id).await.unwrap();
     let kept = kept.expect("a scope of its own");
     assert_ne!(kept, scope);
     let own = cgroup(left);

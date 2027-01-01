@@ -272,9 +272,10 @@ pub fn place(pid: u32, limit: &MemoryLimit) -> Placement {
 /// the same limits. It outlives the agent then, as it does where there are no scopes, and still ends
 /// with the host. What descends from the agent stays and ends with it. Returns the new scope, when
 /// there was something to move. An error: some of it is still in the agent's scope, so a stop would
-/// end it. Blocking, like [status].
-pub fn keep_detached(pid: u32) -> Result<Option<AgentScope>, String> {
-    imp::keep_detached(pid)
+/// end it.
+pub async fn keep_detached(pid: u32) -> Result<Option<AgentScope>, String> {
+    let moved = tokio::task::spawn_blocking(move || imp::keep_detached(pid)).await;
+    moved.unwrap_or_else(|error| Err(error.to_string()))
 }
 
 #[cfg(not(target_os = "linux"))]
