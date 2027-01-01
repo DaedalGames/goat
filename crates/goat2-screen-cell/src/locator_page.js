@@ -86,7 +86,8 @@
     const explicit = el.getAttribute && el.getAttribute('role');
     if (explicit && explicit.trim()) return explicit.trim().split(/\s+/)[0].toLowerCase();
     const tag = (el.tagName || '').toLowerCase();
-    if (rolesOfTags.has(tag)) return rolesOfTags.get(tag);
+    const isEditor = /^(p|section|article)$/.test(tag) && /^(true)?$/.test(el.getAttribute('contenteditable') ?? 'no');
+    if (rolesOfTags.has(tag) && !isEditor) return rolesOfTags.get(tag);
     if (tag === 'a' && el.hasAttribute && el.hasAttribute('href')) return 'link';
     if (tag === 'select') return el.multiple ? 'listbox' : 'combobox';
     if (/^h[1-6]$/.test(tag)) return 'heading';

@@ -204,7 +204,7 @@ const __askPage = async (page, steps, mode) => {
   if (found.status === 'ambiguous')
     throw __ambiguous(steps, found.count, (Array.isArray(found.candidates) ? found.candidates : []).map((item) => ({ ...item, name: __textOfForms(item.name) })));
   if (found.status === 'unreachable')
-    throw new ScreenError('target_missing', __describeSteps(steps) + ' matches an element inside a frame or shadow root; ' + (mode === 'box' ? 'take tab.screenshot() with crop' : 'use its number from observe()') + '. Nothing was sent.', true);
+    throw new ScreenError('target_missing', __describeSteps(steps) + ' matches an element inside a frame or shadow root; ' + (mode === 'box' ? 'take tab.annotatedScreenshot() and pass the box of its mark to tab.screenshot() as crop' : 'use its number from observe()') + '. Nothing was sent.', true);
   if (found.status === 'missing') return undefined;
   return mode === 'text' ? __textOfForms(found.text) : found[mode];
 };

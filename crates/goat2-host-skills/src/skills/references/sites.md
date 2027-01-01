@@ -233,7 +233,7 @@ Runtime patterns for driving web pages and web apps through GOAT's browser in `g
   `screenshot()` too, such as `tab.getByTestId("total").screenshot()`. It scrolls the element into view when it is not. `cutOff: true` says
   that only a part of it is shown, because it is larger than the window or the list it scrolls in. `moving: true` says that it did not stand
   still, so the picture can miss it. For an element number, or an element in a frame, pass the `box` of its mark from
-  `tab.annotatedScreenshot()` as `crop`. It runs a read-only script in the page, so the rule for a secret fill above holds: on
+  `tab.annotatedScreenshot()` as `crop`, unless the page is zoomed with two fingers. It runs a read-only script in the page, so the rule for a secret fill above holds: on
   such a page take `tab.screenshot()`, with `crop` if needed.
 - `await tab.annotatedScreenshot()` returns the screenshot with numbered boxes: mark `n` is element `[n]` of that
   observation, so `tab.click(n)` acts on it.

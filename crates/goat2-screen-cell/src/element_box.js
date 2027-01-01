@@ -19,10 +19,11 @@ const __elementBox = async (only, isVisibleEl) => {
       // An element with a place of its own is cut only from the container that gives it the place.
       if (isPage(el) || (position === 'absolute' && style.position === 'static' && style.transform === 'none')) continue;
       position = style.position;
-      if ((style.overflowX === 'visible' && style.overflowY === 'visible') || !el.offsetWidth || /^(inline|contents)$/.test(style.display)) continue;
+      if (el.offsetWidth === undefined || /^(inline|contents)$/.test(style.display)) continue;
       const outer = el.getBoundingClientRect();
-      const scale = outer.width / el.offsetWidth;
-      cut(outer.left + el.clientLeft * scale, outer.top + el.clientTop * scale, el.clientWidth * scale, el.clientHeight * scale);
+      const [wide, high] = [outer.width / el.offsetWidth || 1, outer.height / el.offsetHeight || 1];
+      if (style.overflowX !== 'visible') cut(outer.left + el.clientLeft * wide, part.y, el.clientWidth * wide, Infinity);
+      if (style.overflowY !== 'visible') cut(part.x, outer.top + el.clientTop * high, Infinity, el.clientHeight * high);
     }
     const whole = Math.abs(part.right - part.x - own.width) <= 1 && Math.abs(part.bottom - part.y - own.height) <= 1;
     return { x: part.x, y: part.y, right: part.right, bottom: part.bottom, whole, place: [own.left, own.top, own.width, own.height].join(' ') };
