@@ -1,3 +1,4 @@
+// discipline-allow: test-bloat-ratio these tests cover imp.rs beside this folder, whose lines count under another path
 use super::*;
 use std::os::unix::fs::PermissionsExt;
 

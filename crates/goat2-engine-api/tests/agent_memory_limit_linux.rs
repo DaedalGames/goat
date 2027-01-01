@@ -1,3 +1,4 @@
+// discipline-allow: test-bloat-ratio only a real scope shows what an idle stop ends and what it spares
 //! PERF-P1-07 on a real Linux machine: an agent child is adopted into a limited scope in the
 //! background, a session process joins it, and dropping the owning placement stops the scope,
 //! ending a process that still runs in it. A command that runs out of memory in its own scope dies
