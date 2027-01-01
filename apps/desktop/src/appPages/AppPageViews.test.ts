@@ -173,7 +173,7 @@ describe("what an agent gets of the page of an app", () => {
     const loads = mock.fn(), opens = mock.fn();
     const secret = "http://127.0.0.1:4100/api/artifacts/render/secret";
     const frames = { frameTree: { frame: { url: "goat2://app/app-page?key" }, childFrames: [{ frame: { url: secret } }] } };
-    const real = { id: 7, getURL: () => "goat2://app/app-page?key", getTitle: () => "", session: { cookies: {} }, loadURL: loads, reload: loads, reloadIgnoringCache: loads, setWindowOpenHandler: opens, isFocused() { return this === real; }, debugger: { sendCommand: async () => structuredClone(frames), on: () => {}, isAttached: () => true } };
+    const real = { id: 7, getURL: () => "goat2://app/app-page?key", getTitle: () => "", session: { cookies: {} }, loadURL: loads, reload: loads, reloadIgnoringCache: loads, setWindowOpenHandler: opens, isFocused(): boolean { return this === real; }, debugger: { sendCommand: async () => structuredClone(frames), on: () => {}, isAttached: () => true } };
     const url = appAddress("notes");
     const owner = new Contents(1) as unknown as Electron.WebContents;
     const shown = appPageContents(real as unknown as Electron.WebContents, { owner, url, title: "Notes", mask: addressMask(["goat2://app/app-page", "http://127.0.0.1:4100/"], url) });
@@ -192,7 +192,7 @@ describe("what an agent gets of the page of an app", () => {
       const calls: string[] = [];
       const note = (what: string, answer?: unknown) => (...args: unknown[]) => { calls.push(what); void args; return answer; };
       const port = { epoch: "e", observe: note("observe", name), claimPersonTab: note("claim", name), listTabs: note("list", name), receipt: (id: string) => ({ kind: id === name ? "ok" : "unknown" }), subscribe: () => note("off"), dispose: note("dispose"), releaseClaimedTabs: note("release", name === "apps") };
-      return { calls, epoch: "e", portFor: () => port as unknown as AutomationPort };
+      return { calls, epoch: "e", portFor: (_threadKey: string) => port as unknown as AutomationPort };
     };
     const browser = source("browser"), apps = source("apps");
     const port = joinAutomation(browser, apps).portFor("thr_1") as unknown as Record<string, (...args: unknown[]) => unknown>;
@@ -202,7 +202,7 @@ describe("what an agent gets of the page of an app", () => {
     assert.equal(port["listTabs"]!(), "browser");
     assert.deepEqual([port["receipt"]!("apps"), port["receipt"]!("browser"), port["receipt"]!("else")], [{ kind: "ok" }, { kind: "ok" }, { kind: "unknown" }]);
     assert.equal(port["releaseClaimedTabs"]!("run"), true);
-    (port["subscribe"]!(() => {}) as () => void)();
+    (port["subscribe"]!(() => undefined) as () => void)();
     port["dispose"]!();
     for (const { calls } of [browser, apps]) assert.deepEqual(calls.slice(-3), ["release", "off", "dispose"]);
   });

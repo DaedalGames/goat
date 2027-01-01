@@ -70,8 +70,6 @@ export const createPreviewManager = (
     readonly onBeforeUnload?: BeforeUnloadPrompt;
     readonly onGuestPromptReset?: (webContentsId: number) => void;
     readonly onGuestRegistered?: (webContentsId: number) => void;
-    /** The one of another manager of this desktop: the host knows one epoch for both. */
-    readonly epoch?: string;
     readonly egress?: AgentEgressOptions;
     readonly browserPartitions?: { readonly partitionOf: (session: unknown) => string | undefined; readonly has: (partition: string) => boolean };
     readonly downloads?: () => ReadonlyArray<DesktopPreviewDownloadRecord>;
@@ -363,8 +361,7 @@ export const createPreviewManager = (
   const domHelpers = createAutomationDomHelpers(domSession);
   const inPage = createInPageRunner(domSession);
   const automation = createAutomationPorts({
-    ...(options?.epoch === undefined ? {} : { epoch: options.epoch }),
-    egress,
+    egress, epoch: port.epoch,
     onAgentActivityChange: handleAgentActivityChange, onAgentHoldChange: keyboardShield.sync, onRemotePersonActs: keyboardShield.agentActed, onAgentTouch: idleThrottle.touch,
     tabs: {
       state: (tabId) => {
