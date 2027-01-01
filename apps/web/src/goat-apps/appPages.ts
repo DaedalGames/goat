@@ -289,7 +289,7 @@ async function finishWindow(): Promise<void> {
 /** The desktop app asks (finishWindows.ts). */
 const beforeClose = (event: Event) => (event as CustomEvent<{ waits: Promise<void>[] }>).detail.waits.push(finishWindow());
 // Also between two hosts, when no page is followed.
-window.addEventListener("goat2:shown-again", () => {
+if (typeof window !== "undefined") window.addEventListener("goat2:shown-again", () => {
   isAway = false;
   settle();
 });

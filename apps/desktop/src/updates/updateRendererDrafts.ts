@@ -21,9 +21,9 @@ async function run(contents: DraftWindow, script: string): Promise<boolean> {
 
 export async function cancelRendererRestart(contents: readonly DraftWindow[]): Promise<void> {
   await Promise.all([...new Set([...held.keys(), ...contents])].map(async (target) => {
-    goesOn(target);
     const ticket = held.get(target);
     if (ticket === undefined) return;
+    goesOn(target);
     held.delete(target);
     await run(target, `(() => {
       const lock = window[Symbol.for("goat2:update-input-lock")];
@@ -55,8 +55,10 @@ export async function prepareRendererRestart(contents: readonly DraftWindow[]): 
   }));
   if (allowed.every(Boolean)) {
     // While the host still runs, and once no draft can stop the update any more.
+    const tickets = contents.map((target) => held.get(target));
     await finishWindows(contents);
-    return true;
+    // It can have been cancelled meanwhile.
+    return contents.every((target, n) => tickets[n] !== undefined && held.get(target) === tickets[n]);
   }
   await cancelRendererRestart(contents);
   return false;

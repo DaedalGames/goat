@@ -84,15 +84,19 @@ it("keeps a closed window that is shown again before it ended, also when the sys
 
 it("waits in a quit also when somebody shows a window again, and brings back what was seen when the quit fails", async (test) => {
   test.mock.timers.enable({ apis: ["setInterval"] });
-  const [seen, minimized] = [fakeWindow(), fakeWindow({ isVisible: false })];
+  const [seen, minimized, closed] = [fakeWindow(), fakeWindow({ isVisible: false }), fakeWindow()];
+  // The person closed this one just before, and shows it again during the quit.
+  closeWhenStored(closed.win, { hasWaited: () => false, onAway: () => {} });
+  closed.win.close();
   let back: (() => void) | undefined;
-  void putWindowsAway([seen.win, minimized.win]).then((done) => { back = done; });
+  void putWindowsAway([seen.win, minimized.win, closed.win]).then((done) => { back = done; });
   minimized.stored.resolve();
-  seen.at.isVisible = true;
+  seen.at.isVisible = closed.at.isVisible = true;
   test.mock.timers.tick(500);
   await turn();
-  assert.equal(back, undefined);
+  assert.deepEqual([back, closed.did.includes("goat2:shown-again")], [undefined, false]);
   seen.stored.resolve();
+  closed.stored.resolve();
   await turn();
   back!();
   assert.deepEqual([seen.did, minimized.did], [["goat2:before-close", "hides", "shows", "goat2:shown-again"], ["goat2:before-close", "goat2:shown-again"]]);

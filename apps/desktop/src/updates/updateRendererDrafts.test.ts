@@ -4,6 +4,7 @@ import { runInNewContext } from "node:vm";
 import type { WebContents } from "electron";
 import { cancelRendererRestart, prepareRendererRestart } from "./updateRendererDrafts.ts";
 
+const turns = async () => { for (let n = 0; n < 9; n++) await new Promise((resolve) => setImmediate(resolve)); };
 function renderer(ready: boolean, volatile = false) {
   const window = new EventTarget(), heard: string[] = [];
   const document = { documentElement: { inert: false } };
@@ -11,17 +12,22 @@ function renderer(ready: boolean, volatile = false) {
     (event as CustomEvent<{ ready: boolean }>).detail.ready = ready;
     if (volatile) event.preventDefault();
   });
-  for (const name of ["goat2:before-close", "goat2:shown-again"]) window.addEventListener(name, () => heard.push(name));
+  const stored = Promise.withResolvers<void>();
+  for (const name of ["goat2:before-close", "goat2:shown-again"]) window.addEventListener(name, (event) => {
+    heard.push(name);
+    (event as CustomEvent<{ waits: Promise<void>[] } | null>).detail?.waits.push(stored.promise);
+  });
   const contents = {
     isDestroyed: () => false,
     executeJavaScript: async (script: string) => runInNewContext(script, { window, document, CustomEvent, Event }),
   } satisfies Pick<WebContents, "isDestroyed" | "executeJavaScript">;
-  return { contents, heard, root: document.documentElement };
+  return { contents, heard, stored, root: document.documentElement };
 }
 
 test("an unready window or RAM-only draft aborts the handoff and releases every frozen window", async () => {
   for (const blocked of [renderer(false), renderer(true, true)]) {
     const safe = renderer(true);
+    safe.stored.resolve();
     assert.equal(await prepareRendererRestart([safe.contents]), true);
     assert.equal(safe.root.inert, true);
     assert.equal(await prepareRendererRestart([safe.contents, blocked.contents]), false);
@@ -34,10 +40,27 @@ test("an unready window or RAM-only draft aborts the handoff and releases every 
 
 test("rechecking freezes new windows and cancellation restores their previous input state", async () => {
   const first = renderer(true), second = renderer(true);
+  for (const { stored } of [first, second]) stored.resolve();
   second.root.inert = true;
   assert.equal(await prepareRendererRestart([first.contents]), true);
   assert.equal(await prepareRendererRestart([first.contents, second.contents]), true);
   await cancelRendererRestart([]);
   assert.equal(first.root.inert, false);
   assert.equal(second.root.inert, true);
+});
+
+test("the update goes on only once the apps are done, not when it was cancelled meanwhile, and a cancel reaches only the windows it had", async () => {
+  const { contents, heard, stored } = renderer(true), closing = renderer(true);
+  let answer: boolean | undefined;
+  const prepare = () => { void prepareRendererRestart([contents]).then((allowed) => { answer = allowed; }); return turns(); };
+  await prepare();
+  assert.deepEqual([answer, heard], [undefined, ["goat2:before-close"]]);
+  await cancelRendererRestart([closing.contents]);
+  assert.deepEqual([heard.at(-1), closing.heard], ["goat2:shown-again", []]);
+  stored.resolve();
+  await turns();
+  assert.equal(answer, false);
+  await prepare();
+  assert.equal(answer, true);
+  await cancelRendererRestart([]);
 });

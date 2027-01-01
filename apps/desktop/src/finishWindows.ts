@@ -13,6 +13,8 @@ type AppWindow = Pick<BrowserWindow, "isDestroyed" | "isVisible" | "isFullScreen
   readonly webContents: AppContents & Pick<WebContents, "setBackgroundThrottling" | "once">;
 };
 const silentSince = new WeakMap<AppContents, number>();
+/** They go with GOAT, whoever shows or closes one of them meanwhile. */
+const quitting = new WeakSet<AppContents>();
 
 const BEFORE_CLOSE = `(async () => {
   const waits = [];
@@ -43,7 +45,9 @@ export async function finishWindows(contents: readonly AppContents[]): Promise<v
 
 /** The window stays after all. */
 export function goesOn(contents: AppContents): void {
-  if (!contents.isDestroyed()) void contents.executeJavaScript('window.dispatchEvent(new Event("goat2:shown-again"))').catch(() => undefined);
+  if (contents.isDestroyed() || quitting.has(contents)) return;
+  silentSince.delete(contents);
+  void contents.executeJavaScript('window.dispatchEvent(new Event("goat2:shown-again"))').catch(() => undefined);
 }
 
 const ended = (win: AppWindow) => new Promise<void>((resolve) => { win.webContents.once("destroyed", () => resolve()); });
@@ -74,11 +78,16 @@ async function putAway(win: AppWindow, canComeBack: boolean): Promise<void> {
 export async function putWindowsAway(windows: readonly AppWindow[]): Promise<() => void> {
   const live = windows.filter((win) => !win.isDestroyed() && !win.webContents.isDestroyed());
   const seen = live.filter((win) => win.isVisible());
+  for (const win of live) quitting.add(win.webContents);
   // Somebody can show a window again meanwhile, and GOAT still quits. One that nobody sees, as a minimized one, stays as it is.
   await Promise.all(live.map((win) => (isSilent(win.webContents) ? win.hide() : seen.includes(win) ? putAway(win, false) : finish(win.webContents, ended(win)))));
   return () => {
-    for (const win of seen) if (!win.isDestroyed()) win.show();
-    for (const win of live) if (!win.isDestroyed()) goesOn(win.webContents);
+    for (const win of live) {
+      if (win.isDestroyed()) continue;
+      quitting.delete(win.webContents);
+      if (seen.includes(win)) win.show();
+      goesOn(win.webContents);
+    }
   };
 }
 

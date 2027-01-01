@@ -28,7 +28,7 @@ export function displayBounds(log: (line: string) => void): Electron.Rectangle[]
 }
 
 export function createHiddenWindowTracker() {
-  const hidden = new WeakMap<BrowserWindow, boolean>();
+  const hidden = new WeakMap<BrowserWindow, boolean>(), away = new WeakSet<BrowserWindow>();
   let nextHidden = false;
   return {
     createHidden: (create: () => BrowserWindow): BrowserWindow => {
@@ -49,6 +49,9 @@ export function createHiddenWindowTracker() {
       win.once("show", () => hidden.delete(win));
     },
     isHidden: (win: BrowserWindow): boolean => hidden.has(win),
+    /** A closed window that waits for its apps. A link brings it back, and its bounds are still saved. */
+    noteAway: (win: BrowserWindow): void => { away.add(win); },
+    isToReveal: (win: BrowserWindow): boolean => hidden.has(win) || away.has(win),
     clear: (win: BrowserWindow): void => {
       hidden.delete(win);
     },

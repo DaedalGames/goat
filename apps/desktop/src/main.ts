@@ -535,7 +535,7 @@ function createWindow(): BrowserWindow {
     onClosed: () => {
       appWindows.delete(win); hiddenWindows.clear(win); backgroundThrottling.detachWindow(win); powerGuard.releaseOwner(contentsId);
     },
-    hasWaited: () => mainQuit.hasWaited(), onAway: () => { hiddenWindows.track(win, false); mainIpc.closeThreadPopouts(); }, onShown: () => backgroundThrottling.reconcile(win),
+    hasWaited: () => mainQuit.hasWaited(), onAway: () => { hiddenWindows.noteAway(win); mainIpc.closeThreadPopouts(); }, onShown: () => backgroundThrottling.reconcile(win),
   });
   attachPreviewWebviews(win, {
     guestPreload: GUEST_PRELOAD,
@@ -638,7 +638,7 @@ const mainIpc = createMainIpcHandlers({
   supervisor: () => supervisor,
   permissionDock: () => permissionDock,
   promptBridge: () => promptBridge,
-  isHiddenBackgroundWindow: (win) => hiddenWindows.isHidden(win),
+  isHiddenBackgroundWindow: (win) => hiddenWindows.isToReveal(win),
   localPreviewProtocol: () => localPreviewProtocol,
   externalLauncher: () => externalLauncher,
   lazy: () => lazy,

@@ -86,6 +86,22 @@ the window was hidden and GOAT waited 2.6 seconds.
 - Compare the installed apps, the command-line links, the launch agents and the data folders with a list made before.
 - A quit right after an agent's answer asks about the running thread. Wait until the host reports no busy thread.
 
+### A real update with an open text field
+
+Not done yet. It needs two published versions, and the older one has to have this change, because the old app does the quitting.
+
+- An update replaces the app bundle that runs, and nothing else (`swapTarget` in `desktopUpdateBackend.ts`). So it can run on a copy in a scratch folder.
+  The copy must not be in a path with `AppTranslocation`, where GOAT does not update itself.
+- Outside that path GOAT also sets the command-line links in the home folder. Start the copy with a scratch `HOME`, a scratch `GOAT2_DATA_DIR` and a
+  free `GOAT2_HOST_PORT`, and check first in a start without an update that the links in the real home folder did not change.
+- A packaged app reads its update feed from its own package only. The newer version therefore has to be on the real channel already.
+- First the way without a restart: let the update download, type into a text field of an app, and quit. The update installs then and GOAT stays
+  closed. Start the new version by hand on the same folders and look for the words.
+- Then the way with a restart, which stops the host before GOAT quits: type and press the button at once. The helper passes the data folder and the
+  port on to the new version. Read `relaunchIdentityArgs` in `swapHelperScript.ts` again before it, and stop the new version at once if its log
+  names another data folder.
+- Compare the installed apps, the links, the launch agents and the link handlers with the list made before, unregister the copy, and delete it.
+
 ## Verification Proofs
 
 - Results on the final head are in the pull request.
