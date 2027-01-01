@@ -401,3 +401,104 @@ Stacked on `8a389ed91c`. These forms asked before they closed with a dialog of t
 - Tests, iOS: 3,851 XCTest (13 skipped) and 440 Swift Testing, no failures, without the tests in `rust-list-tests.txt` and
   `Build26NewTaskListInboxTests`, which hangs on this Mac.
 - NOT RUN: the tests that need the Rust library, and an Android emulator or device (this Mac has no NDK for that library).
+
+## Remaining P1 (S7, S10, S12, F7, K10, K11)
+On `75ecd7e975`, where #8271 and #8298 have landed.
+
+- **Mask editor, iOS (S7):** Cancel and a link ask before painted strokes are lost, and a swipe does not close it. After Done it takes no more strokes,
+  as on Android. They were not in the upload, and a review found that they were lost.
+- **New bot, iOS (S12):** the sheet stays when the active computer changes and it has words or a picture in it, or is being sent. It names its computer.
+  Its list of computers did not follow the phone at first. See the next section.
+- **Issue comments (F7):** "No comments yet" shows once the computer has answered. Android said it while comments loaded. Both said it after a failed
+  load. iOS shows an issue together with its comments, so the audit was wrong about its loading.
+- **Warning about a key, Android (S10):** Cancel is a button of its own, and "Send anyway" no longer stands in its place. Three copies in English and
+  Korean are one dialog in nine languages. iOS has no such warning.
+- **Search key, Android (K10):** it closes the keyboard in the task search of a bot and in the model picker. Both filter while typing.
+- **Issue title, Android (K11):** the edit form keeps it on one line, as the new issue form does.
+- Already fixed on `goat2`: the GitHub switch in Add project is locked while an add runs.
+- Open, they need a device: N3, N4, N6, F4, F5. T6 (fixed font sizes on iOS) is a project of its own.
+- Observed on the iOS simulator, with the real mask editor on a temporary page, a sample picture and an upload held for 14 seconds: Cancel asks, Keep
+  editing keeps the strokes, a swipe down does not close it, Discard does. A stroke during the upload is not taken, and the sheet closes when it is done.
+- Tests, Android: 4,587 unit (22 skipped) and 557 Compose, no failures. The issue test fails without its change. Finding a key needs the Rust library,
+  so the warning is tested by itself.
+- Tests, iOS: 440 Swift Testing tests passed. Of 3,862 XCTest tests (13 skipped) two failed, `testARequestHasTheFieldsOfTheHelloOrTheCursor` and
+  `testAReconnectRaisesTheHeldMachineAgainOnTheNewSocket`. Both fail on `75ecd7e975` without this change, and passed on `99f0429743`.
+- NOT RUN: the tests that need the Rust library, an Android emulator or device, and a test of the Search key.
+
+## One-field dialogs (K12, K13) and the review of #8320
+Stacked on `7c5fc1987cb` (#8320), which has not landed yet.
+
+- **Android:** nine dialogs that ask for one thing share `GoatDialogField`: go to line, new folder, link a pull request (two), name a saved view, save a
+  plan, name a group, rename a thread, and the new task prompt. The cursor is in the field when the dialog opens, after the words that are there. Done
+  on the keyboard does what the confirm button does, and nothing while that button is off.
+- **iOS:** New folder and New memory page open with the cursor in the field. Renaming an artifact does too, its Return key saves, and VoiceOver names the
+  field. The same dialogs that are alerts on iOS already had the cursor.
+- **New bot, iOS:** the list of computers follows the phone while the sheet is open. If the chosen one goes away, the words stay, the sheet says so and
+  Create is off until it is back.
+- **Issue comments, iOS:** a refresh that fails no longer leaves "No comments yet" from before. A page that arrives afterwards counts as an answer.
+- **Mask editor, iOS:** a finger that goes down during an upload draws nothing until it is lifted, also when the upload fails.
+- Left alone: the provider account editor, which has its own Done and several controls, and searches, which have other rules.
+- Tests, Android: 4,589 unit (22 skipped) and 557 Compose, no failures. Tests, iOS: of 3,863 XCTest tests (13 skipped) the same two fail as on
+  `75ecd7e975`. #8317 is about those.
+- Review of `ee1c40528a` by another model approved it. Fixed from it in New bot: the picker stayed off when one other computer was left, a refresh after a
+  send could undo the move to a new Hub, and the list did not follow a changed name or permission.
+- Review of `c1a67ede82` approved it. Open from both, P2, all in New bot: a sheet that opened while the Hub was away keeps that notice when the Hub is back,
+  and the person picks the Hub from the list. A chosen computer that is renamed keeps its old name on the sheet. A change of the Hub that does not reach
+  the workspace is seen at the next one, and a late old list could still undo a move to a new Hub.
+- Observed on the iOS simulator with a paired scratch host: New folder and New page open with the cursor and the keyboard, and Done on a typed page name
+  opens its editor. With the host frozen, New bot keeps the typed name, says that the computer is offline and turns Create off.
+- NOT RUN: the iOS tests that need the Rust library, an Android emulator or device, a test of the mask gesture, and renaming an artifact in the app.
+  Create coming back with the computer is only in a unit test: the phone did not reconnect to the thawed host while it was watched.
+
+## Sheet heights and empty history (part of S14 to S25 and F8 to F15)
+Stacked on `2bbaabc570` (#8323). Read file by file: the iOS sheets with one height, the texts that say "none yet" on both platforms, and the Android
+dialogs with a text field.
+
+- **One height, iOS:** the sheets for a link in a note and for a deployment review had a fixed height and did not scroll, so large text or an error could
+  be cut off. They scroll and can be pulled up. Session status, forgetting a memory file, renaming a chat and the two review comment sheets can be pulled
+  up too. The snooze sheet keeps its height, because it is measured and scrolls.
+- **Renaming a bot chat, both:** missed in the section above. It starts with the cursor and Done saves. iOS could try to save an empty name, and the sheet
+  could be swiped away or edited while it saved.
+- **Link in a note, iOS:** the cursor is in the first empty field. Next goes to the address, and Done inserts the link.
+  An address that is still only "https://" cannot be inserted.
+- **Memory history, both:** a filter that hides everything says "No results". On Android nothing is claimed before the first answer or after a failed load.
+  Another filter clears the list at once, so a failed load no longer leaves the runs of the filter before. It loads again when the computer is back. iOS
+  reads the history with the whole page, so it has no such state.
+- **Notes, iOS:** "No notes yet" showed for a hub that is offline and after a failed load. It now needs an answer of the hub, as on Android. Found on the
+  simulator.
+- **Account ID, Android:** its two buttons are 48dp. They were 36dp.
+- Left alone: raising the budget of a cloud agent, where Done on the keyboard should not agree to spend money.
+- Checked and fine: the other "none yet" texts that were read, and Android has no text set under 12sp.
+- Review of `980c7f7283` by another model approved it. Fixed from it: a spinner on iOS that could never show, the runs of the filter before, the missing
+  reload after a reconnect, and the rename sheet while it saves.
+- Review of `0b15f55d90` approved it. Fixed from it, Android: a late answer for the filter before could fill the list of the new one.
+- Observed on the iOS simulator with a paired scratch host: a filter without runs says "No results", renaming a chat starts with the cursor and Done saves
+  it, and an offline hub only says that it is offline. The link sheet was opened from a temporary page that is not in this change, because the scratch
+  host has no Notes.
+- Tests, Android: 4,590 unit (22 skipped) and 557 Compose, no failures. Tests, iOS: of 3,864 XCTest tests (13 skipped) the two known ones of #8317 failed.
+  An earlier run also lost `testThePageTalksWebRTCWithTheSystemWebView` to a timeout under heavy load. It passed five times of five alone.
+- Found on the way, not touched: `Beta15InboxLibraryProvidersP0Test.p0_s5_02` fails when its class runs alone, and passes in the whole suite.
+- NOT RUN: the deployment review sheet and the sheets that only got a second height in the app, the iOS tests that need the Rust library, and an Android
+  emulator or device.
+
+## Pressed thread rows and rows that cut off large text
+Stacked on `33bde6a1a7` (#8325).
+
+- **Thread and draft rows, iOS:** a tap showed nothing until the thread opened. The row now lights up. It holds buttons of its own, so it is not a
+  `Button`, which would take them over.
+- Measured in the list on the simulator: a quick tap is reported as pressed and released within about 2 ms, a longer one as pressed after about 150 ms, and a
+  fast scroll also as a short press. The release can come before or after the tap. So the tap itself shows the highlight for 300 ms. A resting finger
+  shows it 60 ms after the list reports the press, so about 210 ms after the touch. A release without a tap takes it away at once.
+- Two versions before this one were wrong, and only a screen recording showed it. The first never showed on a tap. The second also flashed on a scroll.
+- **Command palette rows and file tiles in the composer, Android:** they had a fixed height of 50dp and 72dp, so two lines of large text were cut off.
+  These are minimum heights now. The palette row also has 3dp above and below its text. At the normal text size both keep their height.
+- Checked and fine: most iOS text sizes under 12pt are glyphs, and the live voice buttons on Android have descriptions.
+- Review of `b1fdef9c38` by another model approved it. Fixed from it: a release after the tap took the highlight away early.
+- Review of `5f4cc6b700` approved it. Fixed from it: two sentences in this section. Open from it, P2: the new test checks that the row and the tile grow, and not
+  that both lines fit.
+- Open, P3: the 72dp picture and video tiles in the Android composer can still cut off large text.
+- Observed on the iOS simulator with a paired scratch host, in Light and Dark: taps of 80 and 350 ms light the row up, and scrolls do not. On the version
+  before the last fix, the swipe actions and the menu of a held row also worked.
+- Tests, Android: 4,590 unit (22 skipped) and 558 Compose, no failures. The new test fails without the change. Tests, iOS, on `b1fdef9c38`: of 3,864
+  XCTest tests (13 skipped) the two known ones of #8317 failed.
+- NOT RUN: an automatic test of the press on iOS, VoiceOver, an iPad, the iOS tests that need the Rust library, and an Android emulator or device.
