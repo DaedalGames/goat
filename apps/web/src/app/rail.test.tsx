@@ -3,14 +3,15 @@
 import { act, createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { noteAppPageDead, noteAppPageFailed, noteUnsavedInput, useAppPages } from "../goat-apps/appPages.ts";
+import { noteAppPageDead, noteAppPageFailed, noteUnsavedInput, startAppPages, useAppPages } from "../goat-apps/appPages.ts";
 import { setAppsHttpTransportForTest } from "../goat-apps/appsApi.ts";
 import { followInstalledApps, preloadStartApps, useRailApps } from "../goat-apps/deferredApps.ts";
 import { goatAppsStore } from "../goat-apps/GoatAppsStore.ts";
 import { rightPanelThreadRef } from "../rightPanel/rightPanelControls.ts";
 import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore.ts";
 import { DEFAULT_UI } from "../ui-state/uiState.ts";
-import { setHostedHttpSource } from "../hosted/hostedHttp.ts";
+import { clearHostedAssetBlobs, setHostedHttpSource } from "../hosted/hostedHttp.ts";
+import { invalidateAccount } from "../host/hostIdentity.ts";
 import { RailMoreApps } from "../sidebar/RailMoreApps.tsx";
 import { resolveGoat2RailDestinations } from "../sidebar/railPrefs.ts";
 import { createTestDom } from "../test/virtualListLayout.ts";
@@ -154,6 +155,18 @@ describe("pinned apps on the rail", () => {
     await ask({ threadId: "thr-2", open: false }, () => expect(tabs("thr-2")).toEqual([]));
     expect([tabs("thr-1"), tabs("thr-3")], "another window was faster for thr-3").toEqual([[], []]);
     expect(ui.set).not.toHaveBeenCalled();
+
+    // The addresses of pictures go with the connection, and the apps and their pages stay. Another account ends both, and the
+    // thread says what was not saved.
+    const stopPages = startAppPages(null);
+    await ask({ threadId: "thr-2" }, () => expect(Object.keys(useAppPages.getState().pages)).toEqual([id]));
+    noteUnsavedInput(id, useAppPages.getState().pages[id]!.load, "yes");
+    act(clearHostedAssetBlobs);
+    expect([goatAppsStore.getSnapshot().installed.length, Object.keys(useAppPages.getState().pages)]).toEqual([1, [id]]);
+    act(invalidateAccount);
+    expect([goatAppsStore.getSnapshot().installed.length, Object.keys(useAppPages.getState().pages)]).toEqual([0, []]);
+    expect(useAppPages.getState().ended[id]?.unsaved).toBe("yes");
+    stopPages();
 
     act(stop);
     expect(host.querySelector("[data-rail-app]")).toBeNull();

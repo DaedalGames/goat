@@ -90,6 +90,18 @@ test.describe("threads", () => {
       expect(await pad.getByLabel("Draft").inputValue()).toBe("typed and never saved");
       await expect(page.locator(frameSelector(PAD))).toBeVisible();
     }
+    // Nor does it end when the window loses its host, in order or not. The page works again by itself once the host is back.
+    for (const end of ["SIGTERM", "SIGKILL"] as const) {
+      await rig.stopHost(end);
+      await expect(page.getByText("Reconnecting").first()).toBeVisible();
+      expect(await pad.getByLabel("Draft").inputValue(), end).toBe("typed and never saved");
+      await rig.startHost();
+      await expect.poll(() => pad.evaluate((note) => window.goat.storage.set("note", note, {}).then(() => "saved", (error: Error) => error.message), end)).toBe("saved");
+      const [said_] = await rig.tell(drawing, [{ path: "app.scratchpad.echo", args: { text: "after " + end } }]);
+      expect(said_!.text, said(said_)).toContain("after " + end);
+      expect(await pad.getByLabel("Draft").inputValue(), end).toBe("typed and never saved");
+      await expect(page.locator(frameSelector(PAD))).toBeVisible();
+    }
   });
 
   test("an app that grabs the focus all the time gets nothing of what the person types in another thread", async ({ page, rig }) => {
