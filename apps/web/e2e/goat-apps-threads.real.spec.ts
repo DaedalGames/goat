@@ -48,12 +48,13 @@ test.describe("threads", () => {
   /** Wants the focus every millisecond, in the way of the button that was pressed last. */
   async function grabber(rig: AppsRig) {
     const { path, edit } = localApp(rig, "grabber");
-    const ways = ["focus", "window", "label", "validity", "dialog"];
+    const ways = ["focus", "window", "label", "validity", "dialog", "later"];
     edit("dist/index.html", (text) => text.replace("</main>", "</main>" + ways.map((way) => "<button>" + way + "</button>").join("")
       + "<input id=field><label for=field id=name>Name</label><form id=form><input required></form><dialog id=box><input></dialog>").replace("<script>", "<script>let way = 'focus'; window.got = '';"
       + "addEventListener('keydown', (e) => { got += e.key; }, true); addEventListener('compositionupdate', (e) => { got += e.data; }, true);"
       + "const grab = { focus: () => field.focus(), window: () => window.focus(), label: () => document.getElementById('name').click(), validity: () => form.reportValidity(), dialog: () => { box.close(); box.showModal(); } };"
       + "for (const button of document.querySelectorAll('button')) button.onclick = () => { way = button.textContent; got = ''; };"
+      + "grab.later = () => {}; document.querySelector('button:last-of-type').addEventListener('click', () => setTimeout(() => box.showModal(), 900));"
       + "setInterval(() => grab[way](), 1); grab.focus();"));
     await rig.rpc("install_local", { path, bundleId: (await rig.rpc("preview_local", { path })).json.bundleId });
   }
@@ -133,6 +134,21 @@ test.describe("threads", () => {
       const got = await (await pageIn(page, 'iframe[data-goat-app-frame="grabber"]', "attached")).evaluate(() => (window as unknown as { got: string }).got);
       expect(got, way).toBe("");
     }
+    // Beside the thread on screen: a question of the app that comes while the person thinks about the next word waits for
+    // them, and a press into the app right after a word gives it the keys.
+    await show(page, DRAWING);
+    const beside = await frameOf(page, { ...PAD, id: "grabber" });
+    await beside.getByRole("button", { name: "later" }).click();
+    await composer.click();
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.type("one");
+    await expect(beside.locator("#box")).toBeVisible();
+    await page.keyboard.type(" two");
+    await expect(composer).toHaveText("one two");
+    await beside.locator("#box input").click();
+    await page.keyboard.type("for the app");
+    await expect(beside.locator("#box input")).toHaveValue("for the app");
+    await expect(composer).toHaveText("one two");
   });
 
   test("an app that the person left a moment ago answers its agent, with a picture too, and is whole when they come back at once", async ({ page, rig }) => {

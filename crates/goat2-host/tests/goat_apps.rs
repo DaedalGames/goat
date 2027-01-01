@@ -369,7 +369,7 @@ async fn only_the_persons_window_manages_apps() {
     );
     for body in ["{}", ""] {
         let listed = list(&running.ui_token, body).await.unwrap();
-        let none = json!({"apps": [], "revision": 0});
+        let none = json!({"apps": [], "revision": 0, "threads": true});
         assert_eq!(listed.json::<Value>().await.unwrap(), none);
     }
     let window = async |headers: &[(&'static str, &'static str)]| {

@@ -123,6 +123,8 @@ stay, and a call with an old revision gets a conflict.
   that it was applied, and the layers of one are only in a conflict copy. This needs a change in goat-canvas.
 - An app that digs the focus function of a window out of another document can still take the focus in the five seconds
   after a press. The window gives it back, but a key can get lost in between.
+- The same five seconds count for an app beside the thread on screen. The window gives back a focus that it takes while the
+  person types, but an app that does nothing else than take it can make keys get lost. That was so before this change.
 - Below 980 pixels the panel is a modal sheet and the page is outside it, as browser tabs are. Screen readers may not
   reach the app there. Not tested.
 - A window that crashed counts as open for ten more seconds. A call in that time ends with a timeout.

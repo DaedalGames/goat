@@ -1,6 +1,8 @@
 // Keeps the keyboard where the person has it. Chromium lets a page focus itself by script for five seconds after the person
 // pressed it, also when it is hidden or inert by then, and the next keys of the person would go into the app. The script of
 // the page (bootstrap.rs) and appPages.ts prevent that. What still gets through, and an older host's page, loses it here.
+const MAY_FOCUS_MS = 5_500;
+/** From the keys to the pointer, which rests on the page that is about to be pressed, takes a person longer than this. */
 const TYPING_MS = 500;
 
 /** `root` holds the pages of all apps. */
@@ -13,20 +15,22 @@ export function keepTypingFocus(root: HTMLElement): () => void {
     const page = document.activeElement;
     if (!(page instanceof HTMLIFrameElement) || !root.contains(page)) return;
     // Nobody can give the focus to a page that is not on screen. One beside the person can have it, by a press, by Tab or
-    // from a screen reader, but not between two keys that they type elsewhere.
-    if (!page.closest("[inert]") && performance.now() - typedAt > TYPING_MS) return;
+    // from a screen reader, but not while they type elsewhere.
+    if (!page.closest("[inert]") && performance.now() - typedAt > (page.matches(":hover") ? TYPING_MS : MAY_FOCUS_MS)) return;
     page.blur();
     if (last?.isConnected) last.focus({ preventScroll: true });
   };
   // Chromium tells of the change first and then names the page as the one with the focus.
   const soon = () => { setTimeout(check); };
-  const typed = (event: Event) => { typedAt = event instanceof KeyboardEvent && event.key === "Tab" ? -Infinity : performance.now(); };
   document.addEventListener("focusin", ({ target }) => {
     if (target instanceof HTMLElement && !root.contains(target)) last = target;
     else soon();
   }, listening);
   document.addEventListener("focusout", soon, listening);
-  for (const type of ["keydown", "beforeinput", "compositionupdate"]) document.addEventListener(type, typed, listening);
+  // An input method sends a key as well. The press that ends its syllable is none.
+  document.addEventListener("keydown", ({ key }) => { typedAt = key === "Tab" ? -Infinity : performance.now(); }, listening);
+  // The pointer comes from elsewhere onto a page, so the person is on the way to it.
+  document.addEventListener("pointerover", ({ target }) => { if (target instanceof HTMLIFrameElement) typedAt = -Infinity; }, listening);
   window.addEventListener("blur", soon, { signal: controller.signal });
   return () => controller.abort();
 }
