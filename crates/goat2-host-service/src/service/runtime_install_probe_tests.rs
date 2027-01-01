@@ -19,11 +19,12 @@ fn tools(m: &Machine) -> PathBuf {
 }
 
 /// Writes a program that never says its version and has a child, which stays as well. `first` comes first in both. Each adds a
-/// line to the log when it runs, and the message comes when both are gone.
+/// line to the log when it runs, and another one if nobody ends it. The message comes when both are gone.
 fn stuck(m: &Machine, program: &Path, first: &str) -> Receiver<()> {
     let (log, pipe) = (m.log.display(), program.with_extension("pipe"));
     let runs = format!("exec 3>\"{}\"; echo runs >>\"{log}\"", pipe.display());
     let stay = format!("{first}; {runs}; for i in 1 2 3 4 5 6 7 8 9; do /bin/sleep 9; done");
+    let stay = format!("{stay}; echo ended by itself >>\"{log}\"");
     sh(program, &format!("sh -c '{stay}' &\n{stay}"));
     Command::new("mkfifo").arg(&pipe).output().unwrap();
     let (tell, told) = channel();
