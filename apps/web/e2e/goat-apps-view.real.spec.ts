@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { expect, test, type ElectronApplication, type Frame, type Page } from "@playwright/test";
 import { AppsRig } from "./support/goatAppsHost.ts";
 import { CANVAS, canvasSaved, hub } from "./support/goatApps.ts";
-import { clickAt, typeText } from "./support/realInput.ts";
+import { clickAt, pressKey, typeText } from "./support/realInput.ts";
 
 
 /** The pages of the app, without GOAT's own document around each. */
@@ -237,6 +237,41 @@ test("agents work in the page of an app while the person types, and the person g
     // A window that is asked to close waits for the person while an agent is still at work, as after a failure.
     // discipline-allow: test-fixed-sleep the test's own ceiling for a window that does not close, nothing waits for it
     await app.evaluate(({ app }) => { setTimeout(() => app.exit(0), 10_000); }).catch(() => undefined);
+    await rig.stop();
+  }
+});
+
+test("the full tab of an app passes GOAT's shortcuts, and says when the app stopped @desktop", async ({}) => {
+  const rig = new AppsRig("view");
+  const page = await rig.startDesktop({ GOAT2_APP_PAGE_VIEWS: "1", ...(process.env.DISPLAY && { DISPLAY: process.env.DISPLAY }) });
+  const app = rig.desktop!;
+  try {
+    await page.getByRole("button", { name: /Continue without signing in|로그인 없이/ }).click();
+    await hub(page);
+    await page.locator('[data-catalog-install="' + CANVAS.id + '"]').click();
+    await page.locator('[data-sidebar-app="' + CANVAS.id + '"]').click();
+    await canvasSaved((await pagesOf(app, 1))[0]!);
+    await expect.poll(async () => (await drawn(app)).length).toBe(1);
+    const [view] = await drawn(app);
+    await pressAt(app, view!.x + view!.width / 2, view!.y + view!.height - 30);
+    await expect.poll(() => keyboardAt(app)).toContain("/app-page?");
+    await pressKey("ControlOrMeta+Shift+/");
+    await expect(page.getByRole("dialog")).toHaveCount(1);
+    await expect.poll(() => keyboardAt(app)).toBe(page.url());
+    await page.keyboard.press("Escape");
+    await expect.poll(async () => (await drawn(app)).length).toBe(1);
+
+    await app.evaluate(({ webContents }) => {
+      const { frames } = webContents.getAllWebContents().find((contents) => contents.getURL().includes("/app-page?"))!.mainFrame;
+      process.kill(frames[0]!.osProcessId, "SIGKILL");
+    });
+    const notice = page.locator("[data-goat-app-open-error]");
+    await expect(notice).toBeVisible();
+    await expect.poll(async () => (await drawn(app)).length, "nothing blank lies over the notice").toBe(0);
+    await notice.getByRole("button").click();
+    await canvasSaved((await pagesOf(app, 1))[0]!);
+    await expect.poll(async () => (await drawn(app)).length).toBe(1);
+  } finally {
     await rig.stop();
   }
 });

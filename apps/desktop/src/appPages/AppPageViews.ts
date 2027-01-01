@@ -5,6 +5,7 @@ import { randomBytes } from "node:crypto";
 import type { BrowserWindow, IpcMain, IpcMainEvent, Session, WebContents, WebContentsView, WebContentsViewConstructorOptions } from "electron";
 import { APP_PAGE_CLOSE, APP_PAGE_EDGE, APP_PAGE_EVENT, APP_PAGE_HELLO, APP_PAGE_OPEN, APP_PAGE_PLACE, APP_PAGE_PORT, APP_PAGE_TAB_IN, APP_PAGE_TAB_ON } from "./channels.ts";
 import { isInputOverCdp, PERSON_ACTS } from "../preview/cdpInput.ts";
+import { isImeComposingInput } from "../preview/Input.ts";
 import type { PreviewManager } from "../preview/Manager.ts";
 import { runtimeTabIdFor } from "../preview/automation/AutomationPortsContract.ts";
 import { addressMask, appAddress } from "./appPageAddress.ts";
@@ -49,7 +50,7 @@ export interface AppPageViewsDeps {
   readonly windowOf: (contents: WebContents) => BrowserWindow | null;
   readonly trustedInvoke: (event: { readonly sender: WebContents; readonly senderFrame: Electron.WebFrameMain | null }) => boolean;
   /** Makes what lets an agent work in the pages. */
-  readonly manage: (guestOf: (webContentsId: number) => WebContents | undefined) => Pick<PreviewManager, "setMainWindow" | "createTab" | "registerWebview" | "closeTab" | "setZoomFactor">;
+  readonly manage: (guestOf: (webContentsId: number) => WebContents | undefined) => Pick<PreviewManager, "setMainWindow" | "createTab" | "registerWebview" | "closeTab" | "setZoomFactor" | "passShortcut">;
   readonly log: (line: string) => void;
 }
 
@@ -81,6 +82,14 @@ function watchPerson(page: Page) {
   });
   contents.on("before-mouse-event", (_event, mouse) => {
     if (mouse.type === "mouseDown" && !isInputOverCdp(contents)) acts("pointer");
+  });
+}
+
+/** The code for agents passes the shortcuts of GOAT from the page that it has. They work in the others as well, such as the full tab. */
+function passShortcuts({ guest, view: { webContents } }: Page, agents: Pick<PreviewManager, "passShortcut">, isBound: () => boolean) {
+  webContents.on("before-input-event", (event, input) => {
+    const isText = !input.meta && !input.control && isImeComposingInput(input);
+    if (!isText && !isBound() && !isInputOverCdp(webContents)) agents.passShortcut(event, input, guest);
   });
 }
 
@@ -230,6 +239,7 @@ export function createAppPageViews(deps: AppPageViewsDeps) {
     byContents.set(contents.id, page);
     guardContents(contents, request.url);
     watchPerson(page);
+    passShortcuts(page, agents, () => page.tabId !== null && byTab.get(page.tabId) === page);
     endWithWindow(owner);
     contents.on("did-frame-finish-load", (_event, _isMainFrame, process, routing) => {
       // The app's own document, and none of the frames that the app makes for itself.

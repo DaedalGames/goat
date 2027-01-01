@@ -1,3 +1,4 @@
+// discipline-allow: test-bloat-ratio Each case is one way in which an app could cover GOAT, leave its page or take the person's keyboard.
 // The rules of main for the pages of apps: what they may load, when they show, and who may move the keyboard.
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
@@ -48,7 +49,7 @@ async function setup() {
   owner.focused = true;
   const view = { webContents: page, visible: false, setVisible(on: boolean) { this.visible = on; if (!on) page.focused = false; }, setBounds: mock.fn() };
   const win = { isFocused: () => win.focused, focused: true, contentView: { addChildView: () => {}, removeChildView: () => {}, getBounds: () => ({ x: 0, y: 0, width: 800, height: 600 }) } };
-  const manage = { setMainWindow: mock.fn(), createTab: async () => {}, registerWebview: mock.fn(async (_tab: string, _contents: number) => {}), closeTab: mock.fn(async () => {}), setZoomFactor: async () => {} };
+  const manage = { setMainWindow: mock.fn(), createTab: async () => {}, registerWebview: mock.fn(async (_tab: string, _contents: number) => {}), closeTab: mock.fn(async () => {}), passShortcut: mock.fn(), setZoomFactor: async () => {} };
   createAppPageViews({
     session, ipcMain, applicationUrl: "goat2://app/", preload: "/preload.cjs", makeView: () => view, windowOf: () => win,
     trustedInvoke: (event: { sender: unknown }) => event.sender === owner, manage: () => manage, log: () => {},
@@ -217,6 +218,20 @@ describe("the pages of apps", () => {
     Object.defineProperty(now.owner, "id", { get: () => { throw new TypeError("Object has been destroyed"); } });
     now.owner.emit("destroyed");
     assert.equal(now.page.close.mock.callCount(), 3);
+  });
+
+  it("pass the shortcuts of GOAT once, from the page of an agent and from any other", async () => {
+    const press = () => now.page.emit("before-input-event", { preventDefault() {} }, { type: "keyDown", key: "b", control: true, meta: false });
+    const passed = () => now.manage.passShortcut.mock.callCount();
+    await now.open(now.owner, { ...REQUEST, page: "goat-app:apps-page:notes", thread: null });
+    press();
+    assert.equal(passed(), 1, "the full tab of an app");
+    now.ipcMain.emit(APP_PAGE_CLOSE, { sender: now.owner }, "goat-app:apps-page:notes");
+    now.page.removeAllListeners();
+    await now.open(now.owner);
+    await new Promise(setImmediate);
+    press();
+    assert.equal(passed(), 1, "the code for agents does it in its own page");
   });
 
   it("give the port of an app to GOAT's window only from the document around the app", async () => {

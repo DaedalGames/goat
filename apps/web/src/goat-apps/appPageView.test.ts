@@ -48,14 +48,25 @@ it("watches its place no more when it ended while the page opened", async () => 
 
 it("says when main did not open the page, and when its process is gone", async () => {
   const failed = vi.fn();
-  attachAppPageView({ ...views, open: async () => false } as unknown as AppPageViews, slot, PAGE, () => undefined, failed);
+  const stop = attachAppPageView({ ...views, open: async () => false } as unknown as AppPageViews, slot, PAGE, () => undefined, failed);
   await Promise.resolve();
   await Promise.resolve();
   expect(failed).toHaveBeenCalledTimes(1);
+  stop();
   detach();
   detach = attachAppPageView(views as unknown as AppPageViews, slot, PAGE, () => undefined, failed);
   hears({ page: PAGE.page, type: "gone" } as Event);
   expect(failed).toHaveBeenCalledTimes(2);
+  // The process of the app is not the one of the document around it. Its port closes with it.
+  const port = new EventTarget();
+  const hello = Object.assign(new Event("message"), { source: window, data: { type: "goat2:app-page-port", page: PAGE.page, bridges: [] }, ports: [port] });
+  vi.stubGlobal("MessageEvent", class extends Event {});
+  window.dispatchEvent(hello);
+  port.dispatchEvent(new Event("close"));
+  expect(failed).toHaveBeenCalledTimes(3);
+  detach();
+  port.dispatchEvent(new Event("close"));
+  expect(failed, "a page that was closed on purpose did not stop").toHaveBeenCalledTimes(3);
 });
 
 const lastSaid = () => views.place.mock.calls.at(-1)?.[0].free as boolean | undefined;

@@ -799,6 +799,7 @@ export const createPreviewManager = (
       currentMainWindow === undefined || currentMainWindow.isDestroyed()
         ? undefined
         : currentMainWindow.webContents,
+    passShortcut: input.passShortcut,
     setForwardedShortcuts: (shortcuts: ReadonlyArray<PreviewForwardedShortcut>): void =>
       input.setForwardedShortcuts(shortcuts),
     createTab: (tabId: string, defaults?: DesktopPreviewTabDefaults) => tabs.createTab(tabId, defaults),

@@ -475,6 +475,18 @@ export const createGuestInput = (deps: {
       altKey: input.alt,
     });
 
+  /** Hands a shortcut of GOAT that the person pressed in a page to the window around it. Whether the key was one. */
+  const passShortcut = (event: Electron.Event, input: Electron.Input, wc: Electron.WebContents): boolean => {
+    syncMenuShortcuts(wc, input);
+    const host = wc.hostWebContents;
+    const forwarded = input.type === "keyDown" && host && !host.isDestroyed() && holdsKeyboardFocus(wc) && forwardedCommandOf(input);
+    if (!forwarded || !host) return false;
+    if (pageFirstShortcuts.has(forwarded.command)) return true;
+    event.preventDefault();
+    if (!input.isAutoRepeat) forwardPreviewCommand(host, forwarded.command);
+    return true;
+  };
+
   const attach = (tabId: string, wc: Electron.WebContents): (() => void) => {
     let humanInputTimer: unknown;
     let humanInputDeadline = 0;
@@ -640,20 +652,7 @@ export const createGuestInput = (deps: {
       }
       const imeComposing = isImeComposingInput(input);
       if (!input.meta && !input.control && imeComposing) return;
-      syncMenuShortcuts(wc, input);
-      const host = wc.hostWebContents;
-      const forwarded =
-        input.type === "keyDown" &&
-        host &&
-        !host.isDestroyed() &&
-        holdsKeyboardFocus(wc) &&
-        forwardedCommandOf(input);
-      if (forwarded && host) {
-        if (pageFirstShortcuts.has(forwarded.command)) return;
-        event.preventDefault();
-        if (!input.isAutoRepeat) forwardPreviewCommand(host, forwarded.command);
-        return;
-      }
+      if (passShortcut(event, input, wc)) return;
       if (isPreviewHardReloadShortcut(input, hostPlatform)) {
         event.preventDefault();
         if (input.isAutoRepeat) return;
@@ -725,6 +724,7 @@ export const createGuestInput = (deps: {
 
   return {
     attach,
+    passShortcut,
     noteRemoteInput,
     withRemotePointerInput,
     withAgentInputInjection,

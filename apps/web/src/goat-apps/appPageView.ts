@@ -33,6 +33,7 @@ export function attachAppPageView(views: AppPageViews, slot: HTMLElement, reques
   const { frame, source } = frameOf(slot);
   const detach = attachFrame(frame);
   let free = false;
+  let ended = false;
   // The window has no focus while the person types in the page, so no event tells that a dialog of GOAT waits for the keyboard.
   // It does when something else became active since the page got the keyboard. Asked once, until the page is free again.
   let activeBefore = document.activeElement;
@@ -65,6 +66,8 @@ export function attachAppPageView(views: AppPageViews, slot: HTMLElement, reques
   const onPort = (event: MessageEvent) => {
     const data = event.data as { readonly type?: unknown; readonly page?: unknown; readonly bridges?: unknown } | null;
     if (event.source !== window || data?.type !== PORT || data.page !== page) return;
+    // Main hears nothing when the process of the app dies. Its bridge closes with it.
+    event.ports[0]?.addEventListener("close", () => { if (!ended) failed(); });
     window.dispatchEvent(new MessageEvent("message", { source, origin: "null", data: { type: "goat.bridge.hello", bridges: data.bridges }, ports: [...event.ports] }));
   };
   // Tab goes through the slot into the page. Any other way to the slot, such as a dialog that gives the focus back, does not.
@@ -105,7 +108,6 @@ export function attachAppPageView(views: AppPageViews, slot: HTMLElement, reques
   const moved = new MutationObserver(() => { if (free) place(); });
   const body = slot.closest(".goat-app-page");
   if (body) moved.observe(body, { attributeFilter: ["style"] });
-  let ended = false;
   const stopSaying = visibleInterval(() => { if (free || (!asked && wantsKeyboard())) place(); }, SAY_AGAIN_MS);
   window.addEventListener("message", onPort);
   window.addEventListener("keydown", onKey, true);
