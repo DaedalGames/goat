@@ -135,7 +135,7 @@ pub fn volume_of(path: &Path) -> Option<Volume> {
     if snapshot.entries.is_empty() {
         return None;
     }
-    volume_of_with_snapshot(path, &snapshot, real_read_link)
+    volume_of_with_snapshot(path, &snapshot, path_cache(), real_read_link)
 }
 
 fn real_read_link(at: &Path) -> LinkProbe {
@@ -149,10 +149,11 @@ fn real_read_link(at: &Path) -> LinkProbe {
 fn volume_of_with_snapshot(
     path: &Path,
     snapshot: &MountSnapshot,
+    cached: &RwLock<PathCache>,
     probe: impl Fn(&Path) -> LinkProbe,
 ) -> Option<Volume> {
     {
-        let cache = path_cache().read().unwrap_or_else(|e| e.into_inner());
+        let cache = cached.read().unwrap_or_else(|e| e.into_inner());
         if cache.is_fresh(snapshot.generation)
             && let Some(cached) = cache.paths.get(path)
         {
@@ -169,7 +170,7 @@ fn volume_of_with_snapshot(
         &snapshot.entries,
         |at| {
             {
-                let cache = path_cache().read().unwrap_or_else(|e| e.into_inner());
+                let cache = cached.read().unwrap_or_else(|e| e.into_inner());
                 if cache.is_fresh(snapshot.generation) && cache.non_symlinks.contains(at) {
                     return None;
                 }
@@ -191,7 +192,7 @@ fn volume_of_with_snapshot(
 
     let cacheable_path = result.is_some() || (!saw_unconfirmed && !hit_max_links);
     if !confirmed_non_symlinks.is_empty() || cacheable_path {
-        let mut cache = path_cache().write().unwrap_or_else(|e| e.into_inner());
+        let mut cache = cached.write().unwrap_or_else(|e| e.into_inner());
         if snapshot.generation < cache.generation {
             return result;
         }
