@@ -1,6 +1,6 @@
 // What GOAT's own window can do with the pages of apps. A port cannot go through the context bridge, so it comes as a message.
 import type { IpcRenderer } from "electron";
-import { APP_PAGE_CLOSE, APP_PAGE_EVENT, APP_PAGE_OPEN, APP_PAGE_PLACE, APP_PAGE_PORT, APP_PAGE_TAB_IN, APP_PAGE_TAB_ON } from "./channels.ts";
+import { appPageViewsEnabled, APP_PAGE_CLOSE, APP_PAGE_EVENT, APP_PAGE_OPEN, APP_PAGE_PLACE, APP_PAGE_PORT, APP_PAGE_TAB_IN, APP_PAGE_TAB_ON } from "./channels.ts";
 
 export interface AppPageRequest {
   readonly page: string;
@@ -30,7 +30,8 @@ export interface AppPagesBridge {
   readonly onEvent: (listener: (event: AppPageEvent) => void) => () => void;
 }
 
-export function appPagesBridge(ipc: Pick<IpcRenderer, "invoke" | "send" | "on" | "removeListener">): { readonly appPages: AppPagesBridge } {
+export function appPagesBridge(ipc: Pick<IpcRenderer, "invoke" | "send" | "on" | "removeListener">): { readonly appPages?: AppPagesBridge } {
+  if (!appPageViewsEnabled(process.env)) return {};
   ipc.on(APP_PAGE_PORT, (event, hello: { readonly page: string; readonly bridges: readonly string[] }) => {
     window.postMessage({ type: APP_PAGE_PORT, ...hello }, window.location.origin, [...event.ports]);
   });
