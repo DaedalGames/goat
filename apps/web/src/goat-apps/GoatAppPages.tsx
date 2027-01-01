@@ -60,7 +60,8 @@ function HostedAppPage({ page }: { readonly page: AppPage }) {
   const hiddenSize: Pick<BrowserSurfaceRect, "width" | "height"> = rect ?? UNSEEN;
   const style: CSSProperties = resolveHostedBrowserWebviewWrapperStyle({ active, renderingActive: isBusy, rect, hiddenSize, zIndex });
   return (
-    <div className="goat-app-page" data-goat-app-page={page.place} inert={!active} style={style}>
+    <div className="goat-app-page" data-goat-app-page={id} data-goat-app-id={page.app.manifest.id} data-goat-app-place={page.place}
+      data-goat-app-thread={page.threadId ?? undefined} data-goat-app-load={page.load} inert={!active} style={style}>
       <LoadedAppPage key={page.load} page={page} />
     </div>
   );
