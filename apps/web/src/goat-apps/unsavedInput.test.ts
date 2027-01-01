@@ -22,9 +22,9 @@ it("takes what the person typed for stored only after a write of their own", asy
 
 it("says until when the last change may still have to be stored", async () => {
   vi.useFakeTimers();
-  let at = 0, refused = false;
+  let at = 0, refused = false, unsaved: Unsaved = "no";
   const left = () => at - Date.now();
-  const input = new UnsavedInput(() => {}, (until, isRefused) => { at = until; refused = isRefused; });
+  const input = new UnsavedInput((is) => { unsaved = is; }, (until, isRefused) => { at = until; refused = isRefused; });
   input.input(false);
   expect(at, "a press alone changes nothing").toBe(0);
   input.callStarts();
@@ -32,6 +32,11 @@ it("says until when the last change may still have to be stored", async () => {
   input.callEnds();
   expect(left()).toBe(2_500);
   await vi.advanceTimersByTimeAsync(2_400);
+  input.write("other", Promise.resolve({ ok: false }));
+  await vi.advanceTimersByTimeAsync(0);
+  expect([refused, unsaved], "a change of the agent, and no words of the person").toEqual([true, "maybe"]);
+  input.write("other", Promise.resolve({ ok: true }));
+  await vi.advanceTimersByTimeAsync(0);
   const write = Promise.withResolvers<{ ok: boolean }>();
   input.write("doc", write.promise);
   expect(left()).toBe(Infinity);

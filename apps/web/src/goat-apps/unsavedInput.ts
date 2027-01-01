@@ -19,7 +19,8 @@ export class UnsavedInput {
   private saved = 0;
   private calls = 0;
   private lastCall = -Infinity;
-  private readonly failed = new Set<string>();
+  /** Keys whose last write was refused, and whether it was an agent's. */
+  private readonly failed = new Map<string, boolean>();
   private reported: Unsaved = "no";
   private writes = 0;
   private storedBy = 0;
@@ -72,7 +73,7 @@ export class UnsavedInput {
       if (ok || conflictKey) {
         this.saved = Math.max(this.saved, upTo);
         this.failed.delete(key);
-      } else if (code !== "conflict") this.failed.add(key);
+      } else if (code !== "conflict") this.failed.set(key, isOfAgent);
       // The app got what is stored now, and writes again if its own change is missing there.
       this.waits(code === "conflict" ? STORES_WITHIN_MS : NEXT_WRITE_MS);
       this.tell();
@@ -80,7 +81,7 @@ export class UnsavedInput {
   }
 
   private tell(isInput = false): void {
-    const unsaved = this.failed.size > 0 || this.changedAt > this.saved ? "yes" : this.presses > this.saved ? "maybe" : "no";
+    const unsaved = [...this.failed.values()].includes(false) || this.changedAt > this.saved ? "yes" : this.presses > this.saved ? "maybe" : "no";
     if (isInput || unsaved !== this.reported) this.report(unsaved);
     this.reported = unsaved;
   }

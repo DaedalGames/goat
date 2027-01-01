@@ -30,7 +30,9 @@ On the development build before the fix, closing by the person lost 3 of 3, clos
   list it. Whoever wants the app again in that time gets the same page back.
 - An agent's close waits for the page. It answers `app_change_not_stored` when a write was refused or the time was not enough. The host waits 7
   seconds, because the timers of a hidden window can be late.
-- In both cases the thread says so as well. The tab of the app comes back with the message, and nothing else on screen changes.
+- In both cases the thread says so as well. The tab of the app comes back with the message. A panel that showed the app and closed with it opens
+  again, or nobody would see the message. Other threads, the view and the focus stay as they are.
+- A refused write of an agent is not taken for words of the person. Until now GOAT refused an agent's close then, and gave the wrong reason.
 - A write that lost against a newer one is not a refusal. The app gets what is stored and writes again when its own change is missing. Before
   this, such a key counted as unsaved for good, and GOAT refused an agent's close with words that nobody had typed.
 - Before GOAT quits or updates, its windows wait for the same time (`finishWindows.ts`). Without anything under way they answer at once. After

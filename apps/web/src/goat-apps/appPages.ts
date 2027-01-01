@@ -98,9 +98,11 @@ interface Use {
   /** Tells the agent that closes the page that something was not stored. The page waits for it. */
   tellLost: (() => Promise<unknown>) | null;
   isTelling: boolean;
+  /** The open panel showed it when its tab was closed. */
+  wasShown: boolean;
 }
 const uses = new Map<string, Use>();
-const newUse = (): Use => ({ pressedAt: 0, askedAt: Date.now(), usedAt: Date.now(), run: null, unsaved: "no", hadCard: false, archivedAt: null, isDead: false, isGone: false, settlesAt: 0, isRefused: false, endingAt: null, tellHost: null, tellLost: null, isTelling: false });
+const newUse = (): Use => ({ pressedAt: 0, askedAt: Date.now(), usedAt: Date.now(), run: null, unsaved: "no", hadCard: false, archivedAt: null, isDead: false, isGone: false, settlesAt: 0, isRefused: false, endingAt: null, tellHost: null, tellLost: null, isTelling: false, wasShown: false });
 let loads = 0;
 
 type Cards = Readonly<Record<string, { readonly activeRunId?: unknown; readonly status?: string; readonly archivedAt?: string | null; readonly machine?: unknown } | undefined>>;
@@ -221,7 +223,7 @@ function finishOf(id: string, now: number): "runs" | "stored" | "lost" {
 
 /** Somebody wants the page again before it ended. */
 function goesOn(id: string, use: Use): void {
-  Object.assign(use, { endingAt: null, tellLost: null, isTelling: false });
+  Object.assign(use, { endingAt: null, tellLost: null, isTelling: false, wasShown: false });
   void use.tellHost?.(false).then((isThere) => { if (!isThere && uses.get(id) === use) use.isDead = true; });
 }
 
@@ -285,8 +287,8 @@ function hasTab({ place, app }: AppPage): boolean {
   return useRightPanelStore.getState().byThreadKey[place]?.surfaces.some((surface) => surface.id === goatAppSurfaceId(id)) ?? false;
 }
 
-/** Gives an app a tab in a place and changes nothing of what the person sees there. */
-export function giveAppTab(place: string, tab: { readonly appId: string; readonly title: string }): void {
+/** Gives an app a tab in a place and changes nothing of what the person sees there. `opens`: a panel that closed with its last tab opens again. */
+export function giveAppTab(place: string, tab: { readonly appId: string; readonly title: string }, opens = false): void {
   if (place === APPS_PAGE) return goatAppsStore.openTab(tab.appId, false);
   const ref = parseScopedThreadKey(place);
   if (!ref) return;
@@ -294,7 +296,7 @@ export function giveAppTab(place: string, tab: { readonly appId: string; readonl
   useRightPanelStore.setState(({ byThreadKey }) => {
     const panel = selectThreadRightPanelState(byThreadKey, ref);
     if (panel.surfaces.some((entry) => entry.id === surface.id)) return {};
-    return { byThreadKey: { ...byThreadKey, [place]: { ...panel, surfaces: [...panel.surfaces, surface], activeSurfaceId: panel.activeSurfaceId ?? surface.id } } };
+    return { byThreadKey: { ...byThreadKey, [place]: { ...panel, surfaces: [...panel.surfaces, surface], activeSurfaceId: panel.activeSurfaceId ?? surface.id, isOpen: panel.isOpen || (opens && panel.surfaces.length === 0) } } };
   });
 }
 
@@ -334,7 +336,7 @@ function useOf(page: AppPage): AppPageUse {
   const card = thread === null ? undefined : cards()[thread];
   const isThreadRunning = Boolean(card?.activeRunId) || card?.status === "running";
   return {
-    id: page.id, askedAt: use.askedAt, usedAt: use.usedAt, unsaved: use.unsaved, isThreadRunning,
+    id: page.id, askedAt: use.askedAt, usedAt: use.usedAt, unsaved: use.isRefused ? "yes" : use.unsaved, isThreadRunning,
     isBusy: isOnScreen || (activityByTabId[page.id] ?? 0) > 0,
     isUsedInTurn: use.run !== null && use.run === card?.activeRunId,
   };
@@ -347,7 +349,7 @@ interface Look {
   ended: AppPagesState["ended"];
   /** Pages that only store what was done in them last. */
   readonly finishing: Set<string>;
-  readonly lost: AppPage[];
+  readonly lost: { readonly page: AppPage; readonly wasShown: boolean }[];
 }
 
 /** Ends a page whose tab, app or thread is gone, once it stored what was done in it last. */
@@ -361,7 +363,7 @@ function lookAtPlace(look: Look, page: AppPage): void {
   // An app that is gone, or whose rights changed, ends its page at once.
   const end = !hasPlace && app !== undefined && pageKey(app) === pageKey(page.app) ? finishOf(page.id, look.now) : "stored";
   if (end === "runs") return void look.finishing.add(page.id);
-  if (end === "lost") look.lost.push(page);
+  if (end === "lost") look.lost.push({ page, wasShown: uses.get(page.id)?.wasShown === true });
   const next = hasPlace ? afterChange(page, app, agreed.get(id) ?? 0) : null;
   if (next !== page) look.pages = next ? { ...look.pages, [page.id]: next } : without(look.pages, page.id);
   // Nobody was asked, so the thread has to say it.
@@ -385,16 +387,16 @@ function lookAtLimits(look: Look, inUse: readonly AppPageUse[], limits: AppPageL
 
 /** What was lost is said in the thread. The tab comes back for it, or nobody would read it, unless its thread is gone. */
 function show({ now, pages, ended, finishing, lost }: Look, before: AppPagesState): void {
-  const told = lost.filter((page) => !isThreadGone(page, now));
+  const told = lost.filter(({ page }) => !isThreadGone(page, now));
   let said = ended;
   for (const page of Object.values(ended)) if (!hasTab(page)) said = without(said, page.id);
-  for (const page of lost) if (told.includes(page) || said[page.id]) said = { ...said, [page.id]: { ...page, unsaved: "change" } };
+  for (const one of lost) if (told.includes(one) || said[one.page.id]) said = { ...said, [one.page.id]: { ...one.page, unsaved: "change" } };
   for (const id of uses.keys()) if (!pages[id]) uses.delete(id);
   for (const [id, use] of uses) if (use.endingAt !== null && !finishing.has(id)) goesOn(id, use);
   isHeld = true;
   try {
     if (pages !== before.pages || said !== before.ended) useAppPages.setState({ pages, ended: said });
-    for (const { place, app } of told) giveAppTab(place, { appId: app.manifest.id, title: app.manifest.name });
+    for (const { page: { place, app }, wasShown } of told) giveAppTab(place, { appId: app.manifest.id, title: app.manifest.name }, wasShown);
   } finally {
     isHeld = false;
   }
@@ -430,7 +432,14 @@ export function startAppPages(host: HostClient | null): () => void {
   const memory = browserMemoryToneStore(host);
   const stops = [
     goatAppsStore.subscribe(settle),
-    useRightPanelStore.subscribe((now, before) => { if (now.byThreadKey !== before.byThreadKey) settle(); }),
+    useRightPanelStore.subscribe((now, before) => {
+      if (now.byThreadKey === before.byThreadKey) return;
+      for (const page of Object.values(useAppPages.getState().pages)) {
+        const panel = before.byThreadKey[page.place], use = uses.get(page.id);
+        if (use && panel?.isOpen && panel.activeSurfaceId === goatAppSurfaceId(page.app.manifest.id) && !hasTab(page)) use.wasShown = true;
+      }
+      settle();
+    }),
     useBrowserSurfaceStore.subscribe((now, before) => {
       let changed = false;
       for (const [id, use] of uses) {
