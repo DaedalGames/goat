@@ -27,7 +27,7 @@ the app's open page and use the mouse and the keyboard in it. It is the page the
 
 - Electron shows `before-input-event` some CDP keys of a page that is no `<webview>`: raw key presses, which Ctrl+A and Ctrl+Z are, and every
   release. The keyboard shield took them for keys of the person and dropped them. Electron calls the listener before `sendCommand`
-  returns (100 of 100), so `sendKeyOverCdp` in `Input.ts` marks exactly that call. Popups of the browser use the same code.
+  returns (100 of 100), so `cdpKeys.ts` marks exactly that call. Popups of the browser use the same code.
 - Under Playwright `document.hasFocus()` is always true. Focus was measured with `webContents.isFocused()`.
 
 ## Verification

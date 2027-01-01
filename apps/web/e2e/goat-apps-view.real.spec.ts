@@ -1,87 +1,139 @@
-// PROTOTYPE run: the app page in a view of its own, in the real desktop app on a real host.
-import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync } from "node:fs";
+// discipline-allow: test-no-duplicate-sibling-file goat-apps.real.spec.ts runs in Chromium, and what this covers exists only in Electron
+// discipline-allow: test-bloat-ratio It drives apps/desktop/src/appPages, crates/goat2-host and apps/web together.
+// Agents in the page of an app beside a person who types, in the real window of the desktop app on a real host. The keys of
+// the person come from the X server, because the focus that Playwright gives a page is not the one of the keyboard.
+import { execFile, execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import { join } from "node:path";
-import { _electron, expect, type ElectronApplication, type Frame, type Page } from "@playwright/test";
+import { promisify } from "node:util";
+import { _electron, expect, test, type ElectronApplication, type Frame, type Page } from "@playwright/test";
 import { HostSocket } from "../../../scripts/lib/mobile-e2e/host-client.ts";
 import { AppsRig } from "./support/goatAppsHost.ts";
-import { CANVAS, canvasSaved, hub, ready, said, show, test } from "./support/goatApps.ts";
+import { CANVAS, canvasSaved, hub } from "./support/goatApps.ts";
 
-const SHOTS = join(import.meta.dirname, ".results/goat-app-view");
 const desktop = join(import.meta.dirname, "../../desktop");
-/** The screen itself: a page's own screenshot does not have the views above it. */
-function screen(name: string) {
-  mkdirSync(SHOTS, { recursive: true });
-  execFileSync("ffmpeg", ["-y", "-loglevel", "error", "-f", "x11grab", "-video_size", "1600x1000", "-i", process.env.DISPLAY!, "-frames:v", "1", join(SHOTS, name + ".png")]);
-}
-async function appFrame(app: ElectronApplication): Promise<Frame> {
-  let found: Frame | undefined;
-  await expect.poll(async () => {
-    for (const page of app.context().pages()) for (const frame of page.frames()) {
-      if (page.url().includes("/app-page?") && frame.parentFrame() && await frame.evaluate(() => "goat" in window).catch(() => false)) found = frame;
-    }
-    return found !== undefined;
-  }).toBe(true);
-  return found!;
-}
-const views = (app: ElectronApplication) => app.evaluate(() => [...((globalThis as any).goat2AppPageViews?.pages.values() ?? [])].map((page: any) => ({ id: page.request.page, shown: page.shown, visible: page.view.getVisible(), bounds: page.view.getBounds(), pid: page.view.webContents.getOSProcessId() })));
-const shownNow = async (app: ElectronApplication) => (await views(app)).some((view) => view.visible);
+const xdotool = (...args: string[]) => promisify(execFile)("xdotool", args);
+const hasX = () => { try { execFileSync("xdotool", ["version"], { stdio: "ignore" }); return process.env.DISPLAY !== undefined; } catch { return false; } };
 
-test("an app runs in a view of its own @desktop", async ({}) => {
+/** The pages of the app, without GOAT's own document around each. */
+async function pagesOf(app: ElectronApplication, count: number): Promise<Frame[]> {
+  let found: Frame[] = [];
+  await expect.poll(async () => {
+    found = app.context().pages().filter((page) => page.url().includes("/app-page?")).flatMap((page) => page.frames()).filter((frame) => frame.parentFrame() !== null);
+    found = (await Promise.all(found.map(async (frame) => ((await frame.locator('[data-layer-id="demo-hero"]').count().catch(() => 0)) > 0 ? [frame] : [])))).flat();
+    return found.length;
+  }).toBe(count);
+  return found;
+}
+/** Which contents have the keyboard, and which views are drawn. */
+const keyboardAt = (app: ElectronApplication) => app.evaluate(({ webContents }) => webContents.getAllWebContents().find((contents) => contents.isFocused())?.getURL() ?? "");
+const drawn = (app: ElectronApplication) => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().flatMap((win) => win.contentView.children).filter((view) => view.getVisible()).map((view) => view.getBounds()));
+const layer = (frame: Frame, text: RegExp) => frame.locator("[data-layer-id]", { hasText: text });
+/** The middle of a layer, as an agent names it. */
+async function middle(frame: Frame, text: RegExp) {
+  const box = (await layer(frame, text).last().boundingBox())!;
+  return JSON.stringify({ x: Math.round(box.x + box.width / 2), y: Math.round(box.y + box.height / 2) });
+}
+const pressAt = async (app: ElectronApplication, x: number, y: number) => {
+  const at = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((win) => win.isVisible())!.getContentBounds());
+  await xdotool("mousemove", String(Math.round(at.x + x)), String(Math.round(at.y + y)), "click", "1");
+};
+
+test("agents work in the page of an app while the person types, and the person goes first @desktop", async ({}) => {
+  test.skip(!hasX(), "needs an X server and xdotool");
   test.setTimeout(300_000);
   const rig = new AppsRig("view");
   await rig.prepare();
   const app = await _electron.launch({ executablePath: createRequire(join(desktop, "package.json"))("electron") as string, args: [desktop], env: { ...rig.desktopEnv(), GOAT2_APP_PAGE_VIEWS: "1", DISPLAY: process.env.DISPLAY! } });
-  const log: string[] = [];
-  app.process().stderr?.on("data", (data) => log.push(String(data)));
-  app.process().stdout?.on("data", (data) => log.push(String(data)));
   try {
     const page = await app.firstWindow();
-    page.on("console", (message) => { if (message.type() === "error") log.push("window: " + message.text() + " " + message.location().url + "\n"); });
-    page.on("pageerror", (error) => log.push("window threw: " + error.stack + "\n"));
-    page.on("response", (answer) => { if (answer.status() >= 400) log.push("window got " + answer.status() + " " + answer.url() + "\n"); });
-    app.context().on("page", (opened) => {
-      opened.on("console", (message) => log.push("view " + message.type() + ": " + message.text() + "\n"));
-      opened.on("pageerror", (error) => log.push("view threw: " + error.stack + "\n"));
-      opened.on("requestfailed", (request) => log.push("view not loaded: " + request.url().slice(0, 150) + " " + request.failure()?.errorText + "\n"));
-    });
     await page.getByRole("button", { name: /Continue without signing in|로그인 없이/ }).click();
     await page.locator("[data-goat2-welcome-popup]").getByRole("button", { name: /Close|닫기/ }).click();
     await hub(page);
     await page.locator('[data-catalog-install="' + CANVAS.id + '"]').click();
     await page.locator('[data-sidebar-app="' + CANVAS.id + '"]').click();
-    await page.locator('.goat-app-view[data-shown="true"]').waitFor();
-    const frame = await appFrame(app);
-    const canvas = await ready(frame, CANVAS);
-    await canvasSaved(canvas);
-    if (process.env.HOLD) {
-      test.setTimeout(0);
-      const { existsSync, readFileSync, rmSync, writeFileSync } = await import("node:fs");
-      for (;;) {
-        await new Promise((done) => setTimeout(done, 100));
-        if (existsSync(process.env.HOLD + ".stop")) { rmSync(process.env.HOLD + ".stop"); return; }
-        if (!existsSync(process.env.HOLD)) continue;
-        const code = readFileSync(process.env.HOLD, "utf8"); rmSync(process.env.HOLD);
-        const ask = new Function("page", "app", "canvas", "views", "screen", "rig", "HostSocket", "log", "return (async () => {" + code + "})()");
-        const answer = await Promise.race([new Promise((done) => setTimeout(() => done("gave up after 24 s"), 24_000)), Promise.resolve().then(() => ask(page, app, canvas, views, screen, rig, HostSocket, log)).catch((error: unknown) => "threw " + String(error))]);
-        writeFileSync(process.env.HOLD + ".out", typeof answer === "string" ? answer : JSON.stringify(answer, null, 1) ?? "undefined");
-      }
+    const [mine] = await pagesOf(app, 1);
+    await canvasSaved(mine!);
+
+    const endpoint = await page.evaluate(async () => { const host = window.goat2Host as unknown as { getHostEndpoint?: () => Promise<{ wsUrl: string; token: string }>; wsUrl: string; token: string }; return (await host.getHostEndpoint?.()) ?? { wsUrl: host.wsUrl, token: host.token }; });
+    const port = Number(new URL(endpoint.wsUrl).port);
+    rig.ws = await HostSocket.connect(port, endpoint.token);
+    const agentWithPage = async (title: string) => (await rig.agent([{ path: "goat_apps.open", args: { appId: CANVAS.id, clientRequestId: randomUUID() } }], { title, runtimeMode: "full-access" })).threadId;
+    const a = await agentWithPage("Agent A"), b = await agentWithPage("Agent B");
+    const [, ofA, ofB] = await pagesOf(app, 3);
+    const cell = async (thread: string, code: string) => (await rig.tell(thread, [{ path: "screen.run", args: { code: 'const t = await screen.openTab({ app: "' + CANVAS.id + '" });\n' + code } }]))[0]!.text;
+    const retype = async (thread: string, frame: Frame, from: RegExp, to: string) => cell(thread, "await t.observe(); await t.click(" + await middle(frame, from) + ', { count: 2 }); await t.press("Ctrl+a"); await t.type("' + to + '"); await t.press("Enter"); return "done";');
+
+    /** A batch of an agent, once its first keys are in the page. A cell makes at most 64 calls. */
+    const atWork = async (thread: string, frame: Frame) => {
+      await frame.evaluate(() => {
+        const heard = window as unknown as { shifts: number };
+        heard.shifts = 0;
+        window.addEventListener("keydown", (event) => { if (event.key === "Shift") heard.shifts += 1; }, true);
+      });
+      const answer = cell(thread, 'await t.observe(); for (let n = 0; n < 55; n += 1) await t.press("Shift"); return "went on";');
+      await expect.poll(() => frame.evaluate(() => (window as unknown as { shifts: number }).shifts), { intervals: [50] }).toBeGreaterThan(2);
+      return { answer };
+    };
+
+    // The thread of agent A, with its app on screen beside the message box.
+    await page.locator("[data-rail-threads], button").filter({ hasText: /^(Threads|스레드)$/ }).or(page.getByRole("button", { name: /^(Threads|스레드)$/ })).first().click();
+    await page.getByText("Agent A", { exact: true }).first().click();
+    await expect.poll(async () => (await drawn(app)).length).toBe(1);
+    const message = page.locator('[contenteditable="true"][role="textbox"], [contenteditable="true"][aria-label]').last();
+    const box = (await message.boundingBox())!;
+    await pressAt(app, box.x + 40, box.y + box.height / 2);
+    await expect.poll(() => keyboardAt(app)).toBe(page.url());
+
+    const words = Array.from({ length: 90 }, (_, n) => "w" + n + "qz").join(" ");
+    let typing = true;
+    const person = xdotool("type", "--delay", "28", words).finally(() => { typing = false; });
+    const keyboard = new Set<string>();
+    const watch = (async () => { while (typing) keyboard.add(await keyboardAt(app)); })();
+    let left = /^Choose Team$/, right = /^Connect a repository$/, edits = 0;
+    while (typing) {
+      const [first, second] = ["팀으로 시작 " + edits, "저장소 연결 " + edits];
+      await Promise.all([retype(a, ofA!, left, first), retype(b, ofB!, right, second)]);
+      for (const frame of [ofA!, ofB!]) for (const text of [first, second]) await expect(layer(frame, new RegExp("^" + text + "$")).last()).toBeAttached();
+      [left, right] = [new RegExp("^" + first + "$"), new RegExp("^" + second + "$")];
+      edits += 1;
     }
-    await expect.poll(() => shownNow(app)).toBe(true);
-    console.log("VIEWS", JSON.stringify(await views(app)));
-    screen("1-open");
-    // Any overlay of GOAT: the account menu and the command palette.
+    await Promise.all([person, watch]);
+    await expect(message).toHaveText(words);
+    expect([...keyboard], "the keyboard stayed with the message box").toEqual([page.url()]);
+    expect(edits).toBeGreaterThan(1);
+    for (const text of [left, right]) await expect(layer(mine!, text).last(), "and the third page has both").toBeAttached();
+
+    // An agent's Tab over the edge of the app leaves the keyboard where it is.
+    await cell(a, 'for (let n = 0; n < 40; n += 1) await t.press("Tab"); return 1;');
+    expect(await keyboardAt(app)).toBe(page.url());
+
+    // Nothing that leaves the page.
+    for (const code of ['await t.navigate("https://example.com")', "await t.reload()", 'await t.evaluate("1")', "await t.close()"]) expect(await cell(a, code), code).toContain("unsupported_op");
+
+    // Whatever GOAT draws over the app, the app goes away for it.
     await page.keyboard.press("ControlOrMeta+k");
-    await expect.poll(() => shownNow(app)).toBe(false);
-    await page.waitForTimeout(600);
-    screen("2-palette");
+    await expect.poll(async () => (await drawn(app)).length).toBe(0);
     await page.keyboard.press("Escape");
-    await expect.poll(() => shownNow(app)).toBe(true);
-    screen("3-back");
+    await expect.poll(async () => (await drawn(app)).length).toBe(1);
+
+    // A press of the person in the app ends what its agent does there.
+    const interrupted = await atWork(a, ofA!);
+    const [view] = await drawn(app);
+    await pressAt(app, view!.x + view!.width / 2, view!.y + view!.height - 130);
+    expect(await interrupted.answer).toContain("user_in_control");
+    await expect.poll(() => keyboardAt(app)).toContain("/app-page?");
+
+    // The switch of the app for agents ends a batch in the middle, and lets nobody in again.
+    const switched = await atWork(b, ofB!);
+    await fetch("http://127.0.0.1:" + port + "/api/apps/rpc/set_permissions", { method: "POST", headers: { authorization: "Bearer " + endpoint.token, "content-type": "application/json" }, body: JSON.stringify({ appId: CANVAS.id, permissions: { localAgent: false, bots: false } }) });
+    expect(await switched.answer).toContain("app_not_available");
+    expect(await cell(b, "return 1;")).toContain("app_not_available");
   } finally {
-    console.log("LOG", log.join("").slice(-3000));
-    try { screen("end"); } catch {}
-    await app.close();
+    rig.ws?.close();
+    // A window that is asked to close waits for the person while an agent is still at work.
+    rig.killDesktopHost();
+    await app.evaluate(({ app }) => app.exit(0)).catch(() => undefined);
   }
 });

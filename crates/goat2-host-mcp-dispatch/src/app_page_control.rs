@@ -8,11 +8,11 @@ use goat2_contracts::ThreadId;
 use goat2_host_core::core::{Host, Inner};
 use goat2_host_core::screen::engines::app_pages::AppPageAuthorizer;
 use goat2_host_ports::apps::AppsHub;
-use goat2_host_ports::screen::app_port::AppImage;
 use serde_json::Value;
 
 use crate::api::{Caller, SurfaceError};
 use crate::goat_apps;
+use crate::screen::app_port::AppImage;
 
 /// Off until all of it is proven on every system. The desktop that starts this host reads the same switch.
 const SWITCH: &str = "GOAT2_APP_PAGE_VIEWS";
