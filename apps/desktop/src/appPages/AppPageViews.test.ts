@@ -8,7 +8,7 @@ import { clipToWindow, createAppPageViews, FREE_FOR_MS } from "./AppPageViews.ts
 import { addressMask, appAddress } from "./appPageAddress.ts";
 import { appPageContents } from "./appPageContents.ts";
 import { isAppPageUrl } from "./appPageRules.ts";
-import { APP_PAGE_CLOSE, APP_PAGE_EDGE, APP_PAGE_EVENT, APP_PAGE_HELLO, APP_PAGE_OPEN, APP_PAGE_PLACE, APP_PAGE_TAB_IN } from "./channels.ts";
+import { appPageViewsEnabled, APP_PAGE_CLOSE, APP_PAGE_EDGE, APP_PAGE_EVENT, APP_PAGE_HELLO, APP_PAGE_OPEN, APP_PAGE_PLACE, APP_PAGE_TAB_IN } from "./channels.ts";
 import { namesApp, servedOp } from "./appPageRelay.ts";
 import { joinAutomation } from "./joinAutomation.ts";
 
@@ -62,6 +62,11 @@ async function setup() {
   };
   return { session, ipcMain, owner, page, view, win, manage, open, place, loads, shellFrame: page.mainFrame };
 }
+
+it("the pages of apps get views only with the switch, and never on Windows", () => {
+  const on = { GOAT2_APP_PAGE_VIEWS: "1" };
+  assert.deepEqual([appPageViewsEnabled(on, "darwin"), appPageViewsEnabled(on, "linux"), appPageViewsEnabled(on, "win32"), appPageViewsEnabled({}, "darwin")], [true, true, false, false]);
+});
 
 describe("the pages of apps", () => {
   let now: Awaited<ReturnType<typeof setup>>;

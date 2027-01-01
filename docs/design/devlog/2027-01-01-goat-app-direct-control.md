@@ -4,7 +4,7 @@
 
 Base `bccea66027f`, with goat2 merged at `02529d34073`, branch `feat/perm-4b2-app-pages`. When the tools of an app fail, hang or do not exist, the agent of a thread can look at
 the app's open page and use the mouse and the keyboard in it. It is the page the person sees in that thread. Off unless
-`GOAT2_APP_PAGE_VIEWS=1` is set for the desktop, which passes it to its host.
+`GOAT2_APP_PAGE_VIEWS=1` is set for the desktop, which passes it to its host. Windows keeps its iframes also with it.
 
 ## Decisions
 

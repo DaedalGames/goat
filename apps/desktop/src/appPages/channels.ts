@@ -1,6 +1,6 @@
 // Required by the main process and by the two preloads.
-/** Off until the agents' tools, the switches and the turns are proven on every system. Without it apps stay in iframes. */
-export const appPageViewsEnabled = (env: NodeJS.ProcessEnv): boolean => env["GOAT2_APP_PAGE_VIEWS"] === "1";
+/** Off until all of it is proven. Without it apps stay in iframes, as they do on Windows, where none of it was tried yet. */
+export const appPageViewsEnabled = (env: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform): boolean => platform !== "win32" && env["GOAT2_APP_PAGE_VIEWS"] === "1";
 
 export const APP_PAGE_OPEN = "goat2:app-page-open";
 export const APP_PAGE_CLOSE = "goat2:app-page-close";

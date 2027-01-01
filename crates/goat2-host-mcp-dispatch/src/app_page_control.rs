@@ -14,13 +14,13 @@ use crate::api::{Caller, SurfaceError};
 use crate::goat_apps;
 use crate::screen::app_port::AppImage;
 
-/// Off until all of it is proven on every system. The desktop that starts this host reads the same switch.
+/// Off until all of it is proven, and always on Windows. The desktop that starts this host decides in the same way.
 const SWITCH: &str = "GOAT2_APP_PAGE_VIEWS";
 
 struct AppPages(Weak<Inner>);
 
 pub(crate) fn install(host: &Host) {
-    if std::env::var(SWITCH).as_deref() == Ok("1") {
+    if !cfg!(windows) && std::env::var(SWITCH).as_deref() == Ok("1") {
         let inner = Arc::downgrade(&host.inner);
         let router = host.screen_state().engine_router();
         router.set_app_pages(|| Arc::new(AppPages(inner)));
