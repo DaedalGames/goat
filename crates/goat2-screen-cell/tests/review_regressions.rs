@@ -394,7 +394,7 @@ fn crawl_reads_each_page_once_and_ends_when_a_person_has_to_act() {
         r##"[
       ["navigate_tab", {"url":"https://a.example/","limitMs":{"upTo":15000}}, {"v":{},"c":"confirmed"}],
       ["tab_evaluate", {}, {"v":{"result":["ok","https://www.a.example/","Home",[["https://www.a.example/b",""],["http://a.example/b/",""],["https://www.a.example/logout","looks_like_action"],
-        ["https://evil.example/",""],["https://www.a.example/t?k=[redacted]",""],["https://user@www.a.example/u",""],["https://www.a.example/gone",""],["https://www.a.example/c",""]]]}}],
+        ["https://evil.example/",""],[null,5],["https://www.a.example/t?k=[redacted]",""],["https://user@www.a.example/u",""],["https://www.a.example/gone",""],["https://www.a.example/c",""]]]}}],
       ["tab_network", {"resourceType":"document"}, {"v":{"entries":[{"url":"https://www.a.example/","status":200}]}}],
       ["read_page", {"maxChars":2000}, {"v":{"url":"https://www.a.example/","text":"Hello","truncated":false}}],
       ["navigate_tab", {"url":"https://www.a.example/b"}, {"v":{},"c":"confirmed"}],

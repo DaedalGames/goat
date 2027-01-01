@@ -167,6 +167,8 @@ Crawling a site (twelfth pull request):
 - Loading an address can change something on a badly made site. Links whose path, parameters or whole text are an action are left out.
   Words inside a longer text do not count, or a page about deleting a branch would be missed.
 - A redirect to a dead address ends the input of the cell. That page is skipped, or the next call would meet it again.
+- Only an error about the page itself leaves it out. After any other error the page stays, at the end of the queue, so that one sign-in page
+  does not keep a continued crawl from the other pages.
 - The page script can be lied to by the page, so its address decides nothing. The host's own address of the text or rows does, read with them.
 - A page that never answers used up the cell, and the pages read before it were lost. Calls of a crawl now carry `limitMs`, which the host
   takes as an earlier end: at most 15 s, and 3 s before the cell ends. A timer in the cell is no way out, because a call that is still
