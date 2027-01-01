@@ -237,6 +237,4 @@ export function createAppPageViews(deps: AppPageViewsDeps) {
     if (!page) return event.ports.forEach((port) => port.close());
     page.owner.postMessage(APP_PAGE_PORT, { page: page.request.page, bridges: hello.bridges }, event.ports);
   });
-
-  return { pageOf: (id: string) => [...pages.values()].find((page) => page.request.page === id), pages };
 }
