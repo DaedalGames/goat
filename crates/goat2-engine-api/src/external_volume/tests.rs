@@ -325,7 +325,9 @@ fn startup_disk_cache_avoids_repeated_readlinks_and_preserves_symlink_security()
 
 #[test]
 fn mount_cache_reuses_within_ttl_and_bumps_generation_on_change() {
-    let mut cache = MountCache::new();
+    // A counter of its own: a test that mounts something meanwhile raises the one of the whole program.
+    static GENERATION: AtomicU64 = AtomicU64::new(1);
+    let mut cache = MountCache::new(&GENERATION);
     let fetches = RefCell::new(0usize);
     let v1 = volume("/Volumes/SSD", 1);
     let v2 = volume("/Volumes/NAS", 2);
