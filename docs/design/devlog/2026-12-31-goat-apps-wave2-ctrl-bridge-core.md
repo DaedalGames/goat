@@ -158,9 +158,10 @@ of a page holds the addresses its window was told by `open`, also when the app c
 - 200 means taken, with `repeated: true` when it was taken before. 401, 404 and 409 will not change by trying again. 429
   and 503 say in `Retry-After` when to try again.
 - A tool of any app can answer with pictures, as an image block of MCP or as a field that holds only a data URL. An agent
-  gets up to 6 PNG or JPEG pictures of one answer as images, made smaller when a side is longer than 2000 pixels, and a
-  line about each where it was. GOAT reads a picture of up to 10 MB and 64 megapixels. What it leaves out is named in the
-  same place with the reason.
+  gets them as images, and a line about each where it was. GOAT looks at up to 6 pictures of one answer, PNG or JPEG of
+  up to 10 MB and 64 megapixels. From a server the 1 MiB of the whole answer comes first. GOAT makes a picture smaller
+  when a side is longer than 2000 pixels. After that one may have 3.7 MB, and all of them 5.5 MB. Instead of a picture
+  that is left out the agent reads the reason. An SVG stays in the text as it came.
 
 ## Active Branches/SHAs
 
