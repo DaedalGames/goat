@@ -1,4 +1,4 @@
-// discipline-allow: test-bloat-ratio only this crate sees a bridge from its webhook to the answer of the owner's bot
+// discipline-allow: test-bloat-ratio only this crate sees a bridge from its webhook to the answer of the owner's bot, and a secret bound while the page of an app opens
 //! A bridge from end to end, on the rig of `goat_apps.rs`: an app without a page, its server, and a webhook that wakes a
 //! bot.
 
