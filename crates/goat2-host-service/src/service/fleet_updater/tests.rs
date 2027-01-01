@@ -3139,20 +3139,13 @@ fn ssh_host_alias_validation_rejects_at_sign_option_and_unicode_whitespace() {
 fn fleet_ssh_runtime_command_enforces_probe_floor_host_key_checking_and_env_scrub() {
     let live = LiveFleetBackend::new("local", "0.1.0", None, Arc::new(Vec::new));
     let remote = mk_target("peer", "user@peer-box", "Peer", false, &[]);
-    let cmd = live
-        .reading_command(&remote, "echo ok", Duration::from_secs(45))
-        .expect("valid remote ssh target");
-    let args: Vec<String> = cmd
-        .as_std()
-        .get_args()
-        .map(|a| a.to_string_lossy().into_owned())
-        .collect();
+    let cmd = live.reading_command(&remote, "echo ok", Duration::from_secs(45));
+    let cmd = cmd.expect("valid remote ssh target");
+    let args = cmd.as_std().get_args();
+    let args: Vec<String> = args.map(|a| a.to_string_lossy().into_owned()).collect();
     // Nobody ends a script there when ssh stops here.
-    assert!(
-        args.last()
-            .unwrap()
-            .contains("\ngoat_within 47 goat_main\n")
-    );
+    let script = args.last().unwrap();
+    assert!(script.contains("\ngoat_within 47 goat_main\n"), "{script}");
     for floor_arg in crate::ssh::host_key::PROBE_FLOOR {
         assert!(
             args.iter().any(|a| a == floor_arg),
