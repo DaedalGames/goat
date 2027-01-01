@@ -29,9 +29,10 @@ fn pictures_leave_the_text_wherever_they_are_and_their_bytes_say_what_they_are()
         "content": [
             {"type": "text", "text": "Done"},
             block(&STANDARD.encode(jpeg())),
-            {"type": "resource", "resource": {"mimeType": "image/png", "blob": WIDE}},
+            {"type": "resource", "resource": {"uri": "app://hero", "mimeType": "image/png", "blob": WIDE}},
         ],
         "frame": {"mimeType": "image/png", "dataUrl": format!("data:image/png;base64,{SMALL}"), "width": 4},
+        "more": {"mimeType": "image/png", "data": "https://example.com/hero.png"},
     });
     let taken = take(&mut answer);
     assert_eq!(taken[2].bytes, STANDARD.decode(SMALL).unwrap());
@@ -42,13 +43,15 @@ fn pictures_leave_the_text_wherever_they_are_and_their_bytes_say_what_they_are()
     let mut smaller = line(1, "image/png", 2000, 1);
     smaller["originalWidth"] = json!(4096);
     smaller["originalHeight"] = json!(2);
+    // Only the letters go. What stands beside them stays, and so does a link.
     let expected = json!({
         "content": [
             {"type": "text", "text": "Done"},
-            line(0, "image/jpeg", 4, 2),
-            {"type": "resource", "resource": smaller},
+            {"type": "image", "mimeType": "image/png", "data": line(0, "image/jpeg", 4, 2)},
+            {"type": "resource", "resource": {"uri": "app://hero", "mimeType": "image/png", "blob": smaller}},
         ],
         "frame": {"mimeType": "image/png", "dataUrl": line(2, "image/png", 4, 2), "width": 4},
+        "more": {"mimeType": "image/png", "data": "https://example.com/hero.png"},
     });
     assert_eq!(answer, expected);
 }
@@ -59,17 +62,22 @@ fn an_agent_hears_why_a_picture_is_missing() {
     heavy.resize(MAX_SENT_BYTES + 1, 0);
     let svg = "data:image/svg+xml;base64,PHN2Zy8+";
     let mut answer = json!([
-        block(&STANDARD.encode("<script>")),
+        {"mimeType": "image/png", "blob": STANDARD.encode("<script>")},
         "data:image/webp;base64,UklGRg==",
-        block(&STANDARD.encode(heavy)),
+        format!("data:image/jpeg;base64,{}", STANDARD.encode(heavy)),
         svg,
     ]);
     assert!(take(&mut answer).is_empty());
     let why = |reason: &str| json!({"type": "image_omitted", "reason": reason});
-    let expected = json!([why(UNREADABLE), why(UNREADABLE), why(TOO_LARGE), svg]);
+    let expected = json!([
+        {"mimeType": "image/png", "blob": why(UNREADABLE)},
+        why(UNREADABLE),
+        why(TOO_LARGE),
+        svg,
+    ]);
     assert_eq!(answer, expected);
 
     let mut many = json!(vec![block(SMALL); MOST + 1]);
     assert_eq!(take(&mut many).len(), MOST);
-    assert_eq!(many[MOST], why(TOO_MANY));
+    assert_eq!(many[MOST]["data"], why(TOO_MANY));
 }

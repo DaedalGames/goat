@@ -26,7 +26,7 @@ const TOO_MANY: &str = "One answer shows up to 6 pictures. Ask for the others in
 static READING: Mutex<()> = Mutex::new(());
 
 /// Takes the pictures out of `answer` and leaves a line about each in its place, in the same order. A picture is a value
-/// that is a data URL, or base64 beside its `mimeType` as in the blocks of MCP. An SVG is no picture to a model and stays.
+/// that is a data URL, or the base64 beside a `mimeType` as in the blocks of MCP. An SVG is no picture to a model and stays.
 pub(super) fn take(answer: &mut Value) -> Vec<AppImage> {
     let mut taken = Vec::new();
     walk(answer, &mut taken);
@@ -34,30 +34,44 @@ pub(super) fn take(answer: &mut Value) -> Vec<AppImage> {
 }
 
 fn walk(value: &mut Value, taken: &mut Vec<AppImage>) {
-    if let Some(base64) = base64_of(value) {
-        let line = attach(base64, taken);
-        *value = line.unwrap_or_else(|why| json!({ "type": "image_omitted", "reason": why }));
-        return;
-    }
     match value {
+        Value::String(text) => {
+            let url = text
+                .strip_prefix("data:")
+                .and_then(|url| url.split_once(";base64,"));
+            if let Some((_, base64)) = url.filter(|(mime, _)| is_picture(mime)) {
+                *value = line(base64, taken);
+            }
+        }
         Value::Array(items) => items.iter_mut().for_each(|item| walk(item, taken)),
-        Value::Object(fields) => fields.values_mut().for_each(|field| walk(field, taken)),
+        Value::Object(fields) => {
+            let mime = fields.get("mimeType").and_then(Value::as_str);
+            let holds_one = mime.is_some_and(is_picture);
+            for (name, field) in fields {
+                let is_one = holds_one && (name == "data" || name == "blob");
+                let base64 = field.as_str().filter(|text| is_one && is_base64(text));
+                match base64 {
+                    Some(base64) => *field = line(base64, taken),
+                    None => walk(field, taken),
+                }
+            }
+        }
         _ => {}
     }
 }
 
-fn base64_of(value: &Value) -> Option<&str> {
-    let (kind, base64) = match value {
-        Value::String(url) => url.strip_prefix("data:image/")?.split_once(";base64,")?,
-        Value::Object(block) => {
-            let data = block.get("data").or_else(|| block.get("blob"))?;
-            let mime = block.get("mimeType")?.as_str()?;
-            (mime.strip_prefix("image/")?, data.as_str()?)
-        }
-        _ => return None,
-    };
-    // A block can hold a whole data URL, which is then found in its own place.
-    (!kind.starts_with("svg") && !base64.starts_with("data:")).then_some(base64)
+fn is_picture(mime: &str) -> bool {
+    mime.starts_with("image/") && !mime.starts_with("image/svg")
+}
+
+/// A link or a name in the same field is something else and stays.
+fn is_base64(text: &str) -> bool {
+    let fits = |b: u8| b.is_ascii_alphanumeric() || b.is_ascii_whitespace() || b"+/=".contains(&b);
+    text.bytes().all(fits)
+}
+
+fn line(base64: &str, taken: &mut Vec<AppImage>) -> Value {
+    attach(base64, taken).unwrap_or_else(|why| json!({ "type": "image_omitted", "reason": why }))
 }
 
 fn attach(base64: &str, taken: &mut Vec<AppImage>) -> Result<Value, &'static str> {
