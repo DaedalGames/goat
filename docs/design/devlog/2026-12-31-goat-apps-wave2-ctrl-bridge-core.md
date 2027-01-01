@@ -162,6 +162,8 @@ of a page holds the addresses its window was told by `open`, also when the app c
   up to 10 MB and 64 megapixels. From a server the 1 MiB of the whole answer comes first. GOAT makes a picture smaller
   when a side is longer than 2000 pixels. After that one may have 3.7 MB, and all of them 5.5 MB. Instead of a picture
   that is left out the agent reads the reason. An SVG stays in the text as it came.
+- The agent gets the pixels as GOAT encoded them. A photo that only its file says to turn arrives unturned. A text that is
+  JSON is written again when a picture was in it, and a bare number of more than 64 bits is rounded then.
 
 ## Active Branches/SHAs
 
