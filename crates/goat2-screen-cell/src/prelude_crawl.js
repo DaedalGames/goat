@@ -55,6 +55,7 @@ const __crawlState = ({ from, starts }) => {
   state.skip = (url, reason) => {
     room -= url.length + 40;
     if (room > 0) state.skipped.push({ url, reason });
+    else state.left += 1;
   };
   state.add = (url, depth) => {
     if (!state.isNew(url)) return;
@@ -176,7 +177,7 @@ const __crawlPages = async (tab, ask, act, given) => {
       if (state.pages.length + state.read.length === 0 && state.queue.length === 1) throw error;
       result = { stop: error.code, ...(__CRAWL_SKIPS.includes(error.code) ? { skip: error.code } : {}) };
       // Too little time was left for this page, so it gets another try.
-      if (had < 18000 && __goatBudgetState()[4] < 3500) result = { stop: 'time' };
+      if ((result.skip || ['not_sent', 'expired'].includes(error.code)) && had < 18000 && __goatBudgetState()[4] < 3500) result = { stop: 'time' };
     }
     open = false;
     stopped = result.stop;
@@ -187,7 +188,7 @@ const __crawlPages = async (tab, ask, act, given) => {
     if (result.skip) state.skip(next.url, result.skip);
     if (result.page || result.skip) state.queue.splice(state.queue.indexOf(next), 1);
     // A page that asks for a sign-in each time must not keep the next calls from the others.
-    else if (next.depth > 0 && stopped !== 'time') state.queue.push(...state.queue.splice(state.queue.indexOf(next), 1));
+    else if (stopped !== 'time') state.queue.push(...state.queue.splice(state.queue.indexOf(next), 1));
   }
   const { pages, queue, skipped, hosts, read, left } = state;
   return { pages, stopped: stopped ?? 'done', queue, skipped, hosts, ...(read.length > 0 ? { read } : {}), ...(left > 0 ? { left } : {}) };
