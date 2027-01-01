@@ -1,0 +1,80 @@
+// @vitest-environment jsdom
+// The slot of an app's page: when it says that its place is free, and how Tab goes through it.
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { attachAppPageView, type AppPageViews } from "./appPageView.ts";
+
+const PAGE = { page: "p", app: "notes", name: "Notes", thread: null, url: "http://127.0.0.1:1/api/artifacts/render/a", allowForms: false };
+type Seen = { readonly isVisible?: boolean; readonly intersectionRatio: number };
+type Event = Parameters<Parameters<AppPageViews["onEvent"]>[0]>[0];
+
+let sees: (entry: Seen) => void;
+let hears: (event: Event) => void;
+let views: { [Name in keyof AppPageViews]: ReturnType<typeof vi.fn> };
+let slot: HTMLElement;
+let detach: () => void;
+
+beforeEach(async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("IntersectionObserver", class {
+    constructor(tell: (entries: Seen[]) => void) { sees = (entry) => tell([entry]); }
+    observe() {}
+    disconnect() {}
+  });
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  views = { open: vi.fn(async () => true), close: vi.fn(), place: vi.fn(), tabIn: vi.fn(), tabOn: vi.fn(), onEvent: vi.fn((listener) => { hears = listener; return () => undefined; }) };
+  slot = document.createElement("div");
+  slot.tabIndex = 0;
+  document.body.append(slot);
+  detach = attachAppPageView(views as unknown as AppPageViews, slot, PAGE, () => undefined);
+  await Promise.resolve();
+});
+afterEach(() => {
+  detach();
+  slot.remove();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+const lastSaid = () => views.place.mock.calls.at(-1)?.[0].free as boolean | undefined;
+
+it("is free only when the browser is certain that nothing lies over it", () => {
+  for (const entry of [{ intersectionRatio: 1 }, { isVisible: false, intersectionRatio: 1 }, { isVisible: true, intersectionRatio: 0.99 }]) {
+    sees(entry);
+    expect(lastSaid(), JSON.stringify(entry)).toBe(false);
+  }
+  sees({ isVisible: true, intersectionRatio: 1 });
+  expect(lastSaid()).toBe(true);
+  // Main hides the page when it hears nothing for a second.
+  const said = views.place.mock.calls.length;
+  vi.advanceTimersByTime(900);
+  expect(views.place.mock.calls.length).toBeGreaterThanOrEqual(said + 2);
+  sees({ isVisible: false, intersectionRatio: 1 });
+  expect(lastSaid()).toBe(false);
+  const quiet = views.place.mock.calls.length;
+  vi.advanceTimersByTime(3_000);
+  expect(views.place.mock.calls.length).toBe(quiet);
+});
+
+it("takes the person into the page by Tab, and by nothing else", () => {
+  const tab = (shiftKey = false) => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey }));
+  tab();
+  slot.focus();
+  expect(views.tabIn, "covered").not.toHaveBeenCalled();
+  slot.blur();
+  sees({ isVisible: true, intersectionRatio: 1 });
+  vi.advanceTimersByTime(1);
+  // A dialog that closes gives the focus back.
+  slot.focus();
+  expect(views.tabIn).not.toHaveBeenCalled();
+  slot.blur();
+  tab(true);
+  slot.focus();
+  expect(views.tabIn).toHaveBeenCalledExactlyOnceWith("p", true);
+  slot.blur();
+  // Out again: on to what comes after the slot, and not back in.
+  tab();
+  hears({ page: "p", type: "tabOut", backward: false });
+  expect(document.activeElement).toBe(slot);
+  expect(views.tabOn).toHaveBeenCalledExactlyOnceWith("p", false);
+  expect(views.tabIn).toHaveBeenCalledTimes(1);
+});
