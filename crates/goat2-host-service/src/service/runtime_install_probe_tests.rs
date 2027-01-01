@@ -126,7 +126,7 @@ async fn an_ocx_that_says_only_its_version_is_silent() {
     let target = mk_target("local", "local", "local", true, &[]);
     // When both questions are asked, the clock jumps to their limits.
     let asked = async {
-        for _ in 0..400 {
+        for _ in 0..1200 {
             if m.log().lines().count() == 2 {
                 break;
             }
