@@ -485,12 +485,11 @@ pub async fn probe_workspace(
     let missing = matches!(path.try_exists(), Ok(false));
     let mut pinned = options.clone();
     let started = Instant::now();
-    let selected = async {
-        select::select_version(&mut pinned, select::For::Folder)
+    let init = if missing
+        || select::select_version(&mut pinned, select::For::Folder)
             .await
-            .is_ok()
-    };
-    let init = if missing || !selected.await {
+            .is_err()
+    {
         None
     } else {
         probe_initialize_only(
