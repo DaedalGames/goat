@@ -60,7 +60,12 @@ test("agents work in the page of an app while the person types, and the person g
     const a = await agentWithPage("Agent A"), b = await agentWithPage("Agent B");
     const [, ofA, ofB] = await pagesOf(app, 3);
     const cell = async (thread: string, code: string) => (await rig.tell(thread, [{ path: "screen.run", args: { code: 'const t = await screen.openTab({ app: "' + CANVAS.id + '" });\n' + code } }]))[0]!.text;
-    const retype = async (thread: string, frame: Frame, from: RegExp, to: string) => cell(thread, "await t.observe(); await t.click(" + await middle(frame, from) + ', { count: 2 }); await t.press("Ctrl+a"); await t.type("' + to + '"); await t.press("Enter"); return "done";');
+    /** As an agent that looks before it types: the editor opens a moment after the press, and a busy app takes longer. */
+    const retype = async (thread: string, frame: Frame, from: RegExp, to: string) => {
+      await cell(thread, "await t.observe(); await t.click(" + await middle(frame, from) + ", { count: 2 });");
+      await expect(frame.locator("[data-layer-id][contenteditable]", { hasText: from })).toBeFocused();
+      return cell(thread, 'await t.press("Ctrl+a"); await t.type("' + to + '"); await t.press("Enter");');
+    };
 
     /** A batch of an agent, once its first steps are in the page. A cell makes at most 64 calls. */
     const atWork = async (thread: string, frame: Frame, event: "keydown" | "mousedown" = "keydown") => {
@@ -170,7 +175,7 @@ test("agents work in the page of an app while the person types, and the person g
   } finally {
     rig.ws?.close();
     // A window that is asked to close waits for the person while an agent is still at work.
-    rig.killDesktopHost();
     await app.evaluate(({ app }) => app.exit(0)).catch(() => undefined);
+    rig.killDesktopHost();
   }
 });
