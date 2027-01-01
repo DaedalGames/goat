@@ -2,7 +2,8 @@
 //! socketpairs can leak into children spawned meanwhile"). macOS has no `pipe2` or `SOCK_CLOEXEC`, so
 //! std makes a pipe or socketpair and sets close-on-exec in a second call; a child spawned on another
 //! thread in between keeps that end for its life. This is its own test binary: every spawn and every
-//! descriptor in it goes through the lock, and no other test spawns beside it.
+//! far end in it goes through the lock, and no other test spawns beside it. The near ends of connections
+//! do not: a child's copy of one keeps nothing open that is checked here.
 //!
 //! An inherited end is found from the other side: after its last known owner closed it, a nonblocking
 //! read of the near end sees end-of-file once every copy is closed and `EAGAIN` while one is open.

@@ -128,11 +128,14 @@ pub fn unix_stream_pair() -> std::io::Result<(
 
 /// A connection to the Unix socket at path, close-on-exec before any guarded spawn can run. tokio's own
 /// UnixStream::connect makes the socket outside the lock, and a child spawned meanwhile keeps the connection open.
+///
+/// A spawn that hangs holds the lock. The wait for it is off the runtime, so the deadline of the caller still counts.
 #[cfg(unix)]
 pub async fn unix_connect(
     path: impl AsRef<std::path::Path>,
 ) -> std::io::Result<tokio::net::UnixStream> {
-    let socket = create_locked(tokio::net::UnixSocket::new_stream)?;
+    let socket = tokio::task::spawn_blocking(|| create_locked(tokio::net::UnixSocket::new_stream));
+    let socket = socket.await.map_err(std::io::Error::other)??;
     socket.connect(path).await
 }
 
@@ -575,6 +578,30 @@ mod tests {
         let nested = std::panic::catch_unwind(|| create_locked(|| spawn_locked(|| ())));
         assert!(nested.is_err(), "a nested call must panic");
         assert_eq!(spawn_locked(|| 7), 7, "the mark is cleared after the panic");
+    }
+
+    /// A connection ends at its deadline although a spawn that hangs holds the lock.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_connection_keeps_its_deadline_while_the_lock_is_held() {
+        use super::unix_connect;
+        use std::time::Duration;
+        let nowhere = "/nonexistent/goat2-spawn-guard";
+        let (holds, held) = tokio::sync::oneshot::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let holder = std::thread::spawn(move || {
+            create_locked(|| {
+                holds.send(()).unwrap();
+                let _ = released.recv_timeout(Duration::from_secs(5));
+            });
+        });
+        held.await.unwrap();
+        let connection = tokio::time::timeout(Duration::from_millis(50), unix_connect(nowhere));
+        assert!(connection.await.is_err(), "it waited for the lock");
+        drop(release);
+        holder.join().unwrap();
+        let error = unix_connect(nowhere).await.unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
     }
 
     /// Same results as tokio's output()/status(): both streams captured even when the caller nulled
