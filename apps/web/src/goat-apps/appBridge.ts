@@ -39,6 +39,8 @@ export interface AttachGoatAppBridgeOptions {
   readonly onComposerChip?: ((chip: ComposerAppChip) => void | Promise<void>) | undefined;
   /** Told at every input of the person, and when it is stored. */
   readonly onUnsavedInput?: ((unsaved: Unsaved) => void) | undefined;
+  /** Until when the page may still have to store what was done in it. */
+  readonly onSettles?: ((at: number) => void) | undefined;
   /** The host ended the page, and no session replaces the old one. */
   readonly onEnd?: (() => void) | undefined;
   /** An agent's call reached the page. The answer is called when the page is done with it. */
@@ -81,7 +83,7 @@ export function attachGoatAppBridge(
 
   const calls = new Map<string, ReturnType<typeof setTimeout>>();
   const clearCall = (id: string) => { clearTimeout(calls.get(id)); return calls.delete(id); };
-  const unsaved = new UnsavedInput((is) => options.onUnsavedInput?.(is));
+  const unsaved = new UnsavedInput((is) => options.onUnsavedInput?.(is), (at) => options.onSettles?.(at));
   let stopEventsPoll: (() => void) | null = null;
   const shouldPoll =
     options.enableEventsLongPoll !== false &&

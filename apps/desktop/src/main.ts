@@ -36,6 +36,7 @@ import { onTrayRendererGone } from "./tray/trayRendererGone.ts";
 import type { parseTrayMenuPayload, TrayAction, TrayComputerUse } from "./tray/trayMenuPayload.ts";
 import type { StopComputerUseOutcome } from "./tray/stopComputerUse.ts";
 import { quitButtons, quitDialogText, quitPrompt } from "./quitPrompt.ts";
+import { finishWindows } from "./finishWindows.ts";
 import { applyHostMallocEnv } from "./backend/hostMallocEnv.ts";
 import { hostLaunch } from "./backend/hostLaunch.ts";
 import {
@@ -859,6 +860,7 @@ const mainQuit = createMainQuit({
   supervisor,
   dataDir: DATA_DIR,
   mainWindow,
+  finishWindows: () => finishWindows(allAppWindows().map((win) => win.webContents).filter((contents) => !contents.isDestroyed() && isAppUrl(contents.getURL()))),
   powerGuard,
   backgroundThrottling,
   updater: () => desktopUpdaterBackend,

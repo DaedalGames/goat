@@ -2,6 +2,9 @@
 // discipline-allow: test-bloat-ratio It proves host, window, agent and the page of an app together. No unit suite can.
 // An edit that an agent was told is done has to be there again, whatever ends the page right after the answer. GOAT Canvas at
 // its pinned commit, in the window of the desktop app (GOAT2_E2E_WINDOW=electron). On Linux it needs an X server (DISPLAY).
+import { existsSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { expect, type Frame, type Page } from "@playwright/test";
 import type { AgentAnswer, AppsRig } from "./support/goatAppsHost.ts";
 import { CANVAS, frameOf, goat, install, ready, said, show, stored, storedKeys, test } from "./support/goatApps.ts";
@@ -48,6 +51,8 @@ for (const where of ["on screen", "out of sight"]) {
 
   for (const wait of [0, 5_000]) {
     test("an edit that was answered with ok is kept when the window loads again " + wait + " ms later, in a page " + where, async ({ page, rig }) => {
+      // A window that loads again takes its pages with it, whatever GOAT does.
+      test.fixme(wait === 0, "needs a GOAT Canvas that answers only once its change is stored");
       const { first, second, layer, shown } = await twoThreads(page, rig, where);
       const kept: boolean[] = [];
       for (let n = 0; n < 3; n++) {
@@ -73,3 +78,81 @@ for (const where of ["on screen", "out of sight"]) {
     });
   }
 }
+
+/** Where a text is stored, read from the files of the host. */
+function placesOf(rig: AppsRig, text: string): string[] {
+  const dir = join(rig.dataDir, "apps/kv");
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir).filter((name) => name.endsWith(".sqlite")).flatMap((name) => {
+    const db = new DatabaseSync(join(dir, name), { readOnly: true, timeout: 2_000 });
+    try {
+      // The file is there a moment before its table.
+      if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'kv'").get()) return [];
+      return db.prepare("SELECT key FROM kv WHERE instr(value, ?) > 0").all(text).map(({ key }) => String(key));
+    } finally {
+      db.close();
+    }
+  });
+}
+/** A conflict copy is not the design. */
+const isInDesign = (rig: AppsRig, text: string) => placesOf(rig, text).some((key) => !key.startsWith("conflict/"));
+async function becomesStored(page: Page, rig: AppsRig, text: string): Promise<boolean> {
+  for (let tries = 0; tries < 24 && !isInDesign(rig, text); tries++) await page.waitForTimeout(250);
+  if (!isInDesign(rig, text)) console.log("NOT IN THE DESIGN: " + text + " " + (placesOf(rig, text).join() || "nowhere"));
+  return isInDesign(rig, text);
+}
+/** Two pages that open on an empty storage at once both store the example, and the edit of one becomes a conflict copy. */
+async function storedDesign(page: Page, rig: AppsRig, thread: string, layer: string) {
+  for (let n = 0; n < 3; n++) {
+    isOk((await rig.tell(thread, [rename(layer, "Stored before " + n)]))[0]);
+    if (await becomesStored(page, rig, "Stored before " + n)) return;
+  }
+  throw new Error("the design is not stored");
+}
+
+let requests = 0;
+/** The host answers a request that it knows from memory, so each one needs a name of its own. */
+const close = () => ({ path: "goat_apps.manage", args: { action: "close", args: { appId: CANVAS.id }, clientRequestId: "close-canvas-" + ++requests } });
+const ENDS = {
+  "its agent closes the app": async (_page: Page, rig: AppsRig, thread: string, edit: { path: string }) => rig.tell(thread, [edit, close()]),
+  "the person closes the app": async (page: Page, rig: AppsRig, thread: string, edit: { path: string }) => {
+    const answers = await rig.tell(thread, [edit]);
+    // Hidden from screen readers, which close a tab with a key.
+    await page.locator("[data-right-panel-tab]", { hasText: CANVAS.name }).locator('button[aria-label^="Close"]').click();
+    return answers;
+  },
+  "the person presses in the app and leaves the thread": async (page: Page, rig: AppsRig, thread: string, edit: { path: string }) => {
+    await (await canvasOnScreen(page)).locator("[data-layer-id]").first().click({ force: true });
+    const answers = await rig.tell(thread, [edit]);
+    await show(page, FIRST);
+    return answers;
+  },
+};
+for (const [how, end] of Object.entries(ENDS)) {
+  test("an edit that was answered with ok is kept when " + how + " right after it", async ({ page, rig }) => {
+    const { second, layer } = await twoThreads(page, rig, "on screen");
+    await storedDesign(page, rig, second, layer);
+    const kept: boolean[] = [];
+    for (let n = 0; n < 3; n++) {
+      await canvasOnScreen(page);
+      for (const answer of await end(page, rig, second, rename(layer, "Ended " + n + "."))) isOk(answer);
+      kept.push(await becomesStored(page, rig, "Ended " + n + "."));
+      // The page goes once it is done, and never stays behind.
+      if (!how.includes("leaves")) await expect(page.locator('[data-goat-app-thread="' + second + '"]')).toHaveCount(0);
+      await show(page, SECOND);
+      await rig.tell(second, [{ ...open, args: { ...open.args, clientRequestId: "open-again-" + n } }]);
+    }
+    console.log("KEPT when " + how + ": " + kept.join(" "));
+    expect(kept).toEqual([true, true, true]);
+  });
+}
+
+test("an edit that was answered with ok is kept when GOAT quits right after it", async ({ page, rig }) => {
+  test.skip(!rig.desktop, "only the desktop app quits with its host");
+  // Out of sight a page takes longest to store, and the host ends about a second after the quit.
+  const { second, layer } = await twoThreads(page, rig, "out of sight");
+  await storedDesign(page, rig, second, layer);
+  isOk((await rig.tell(second, [rename(layer, "Quit right after.")]))[0]);
+  await rig.quitDesktop();
+  expect(isInDesign(rig, "Quit right after.")).toBe(true);
+});

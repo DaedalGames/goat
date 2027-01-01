@@ -4,7 +4,7 @@ import { act, createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { KeyboardReport } from "../artifacts/ArtifactFrame.tsx";
-import { noteAppPageDead, noteAppPageFailed, noteUnsavedInput, startAppPages, useAppPages } from "../goat-apps/appPages.ts";
+import { noteAppPageDead, noteAppPageFailed, noteAppPageHost, noteAppPageSettles, noteUnsavedInput, startAppPages, useAppPages } from "../goat-apps/appPages.ts";
 import { setAppsHttpTransportForTest } from "../goat-apps/appsApi.ts";
 import { followInstalledApps, preloadStartApps, useRailApps } from "../goat-apps/deferredApps.ts";
 import { goatAppsStore } from "../goat-apps/GoatAppsStore.ts";
@@ -157,6 +157,40 @@ describe("pinned apps on the rail", () => {
     await ask({ threadId: "thr-2", open: false }, () => expect(tabs("thr-2")).toEqual([]));
     expect([tabs("thr-1"), tabs("thr-3")], "another window was faster for thr-3").toEqual([[], []]);
     expect(ui.set).not.toHaveBeenCalled();
+
+    // A page that is closed finishes what it stores, out of sight and without calls, and somebody can want it again meanwhile.
+    const running = () => Object.values(useAppPages.getState().pages).map((page) => page.load);
+    const settles = (at: number) => noteAppPageSettles(id, running()[0]!, at);
+    const stopClosing = startAppPages(null);
+    const told: boolean[] = [];
+    const close = async () => {
+      await ask({ threadId: "thr-2" }, () => expect(running()).toHaveLength(1));
+      noteAppPageHost(id, running()[0]!, async (finishing) => { told.push(finishing); return true; });
+      settles(Infinity);
+      await ask({ threadId: "thr-2", open: false }, () => expect(tabs("thr-2")).toEqual([]));
+      expect(running()).toHaveLength(1);
+    };
+    await close();
+    const [first] = running();
+    await ask({ threadId: "thr-2" }, () => expect(tabs("thr-2")).toEqual(["goat-app:notes"]));
+    expect([running(), told], "one page, and not a second one").toEqual([[first], [true, false]]);
+    await close();
+    settles(0);
+    expect(running()).toEqual([]);
+    // What is not stored in time is told to the agent and in the thread.
+    await close();
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 4_001);
+    await act(async () => { settles(Infinity); await vi.waitFor(() => expect(running()).toEqual([])); });
+    now.mockRestore();
+    expect(answers.at(-1)).toContain("not_stored");
+    expect([tabs("thr-2"), useAppPages.getState().ended[id]?.unsaved]).toEqual([["goat-app:notes"], "change"]);
+    // An app that may do less than its page ends it at once.
+    await close();
+    const [installed] = goatAppsStore.getSnapshot().installed;
+    act(() => goatAppsStore.show({ ...installed!, permissions: { ...installed!.permissions, storage: !installed!.permissions.storage } }));
+    expect(running()).toEqual([]);
+    act(() => goatAppsStore.show(installed!));
+    stopClosing();
 
     // The addresses of pictures go with the connection, and the apps and their pages stay. Another account ends both, and the
     // thread says what was not saved.

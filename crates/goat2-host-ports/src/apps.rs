@@ -258,6 +258,13 @@ impl AppsHub {
                 }
                 Ok(json!({ "ok": true }))
             }
+            "finish" => {
+                let page: Finish = read(body)?;
+                if let Some(render) = &self.parts.render {
+                    render.finish_app_frame(&page.app_id, page.frame_generation, page.finishing);
+                }
+                Ok(json!({ "ok": true }))
+            }
             "call_tool" => self.call_for_person(read(body)?).await,
             "answer_page" => Ok(self.answer_page(read(body)?)),
             "events" => self.page_events(read(body)?).await,

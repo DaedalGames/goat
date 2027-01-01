@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import type { DesktopPowerGuard } from "./app/DesktopPowerGuard.ts";
 import type { HostSupervisor } from "./hostSupervisor.ts";
 import { classifyMacTccQuitEvent, type MacQuitSenderIdentity } from "./macTccQuitFilter.ts";
+import { finishWindows } from "./finishWindows.ts";
 import { createMainQuit, findMatchingCrashpadPids, findStaleCrashpadPids, sweepStaleMacCrashpadHandlers, type MainQuitContext } from "./mainQuit.ts";
 
 interface FakeQuitEvent {
@@ -35,6 +36,7 @@ function createHarness(overrides: {
   /** The app is attached to a host it did not start in this run. */
   readonly attached?: { readonly stop: "stopped" | "busy" | "refused" | "none" };
   readonly installOnQuitVersion?: string;
+  readonly finishWindows?: () => Promise<void>;
 } = {}) {
   const listeners = new Map<string, Array<(event: Electron.Event) => void>>();
   const logs: string[] = [];
@@ -115,6 +117,7 @@ function createHarness(overrides: {
     abandonSubsystems: () => {},
     supervisor: supervisor as unknown as HostSupervisor,
     mainWindow: () => undefined,
+    ...(overrides.finishWindows ? { finishWindows: overrides.finishWindows } : {}),
     powerGuard,
     backgroundThrottling: { releaseAll() {} },
     updater: () => ({
@@ -176,6 +179,29 @@ async function flushMicrotasks(): Promise<void> {
     await Promise.resolve();
   }
 }
+
+it("stops the host only once the apps in the windows stored their last change", async () => {
+  const stored = Promise.withResolvers<void>();
+  const quit = createHarness({ busyThreads: 0, finishWindows: () => stored.promise });
+  quit.emitBeforeQuit(makeQuitEvent());
+  await flushMicrotasks();
+  assert.equal(quit.counts().hostStopCalls, 0);
+  stored.resolve();
+  await flushMicrotasks();
+  assert.equal(quit.counts().hostStopCalls, 1);
+});
+
+it("does not wait for good for a window that never answers", async (test) => {
+  test.mock.timers.enable({ apis: ["setTimeout"] });
+  const window = { isDestroyed: () => false, executeJavaScript: () => new Promise<never>(() => {}) };
+  let isDone = false;
+  const done = finishWindows([window]).then(() => { isDone = true; });
+  test.mock.timers.tick(4_499);
+  await flushMicrotasks();
+  assert.equal(isDone, false);
+  test.mock.timers.tick(1);
+  await done;
+});
 
 describe("macTccQuitFilter", () => {
   it("identifies macOS System Settings and TCC senders via 'spid' AppleEvent and explicit reasons", () => {

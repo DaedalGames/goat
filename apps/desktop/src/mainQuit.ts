@@ -178,6 +178,8 @@ export interface MainQuitContext {
   readonly supervisor: HostSupervisor;
   readonly dataDir?: string;
   readonly mainWindow: () => BrowserWindow | undefined;
+  /** Waits for what the apps in the windows still store. */
+  readonly finishWindows?: () => Promise<void>;
   readonly powerGuard: DesktopPowerGuard;
   readonly backgroundThrottling: { releaseAll(): void };
   readonly updater: () => {
@@ -362,6 +364,8 @@ export function createMainQuit(ctx: MainQuitContext): {
           if (ctx.isInstalled()) await ctx.updater().cancelHandOff();
           return;
         }
+        if (!fromTcc) await ctx.finishWindows?.();
+        if (myGen !== gen) return;
         if (answer === "keep" && !(await sup.detachAndRelease())) {
           if (myGen !== gen) return;
           ctx.log("quit: the host did not detach; nothing stopped");
