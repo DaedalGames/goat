@@ -1010,7 +1010,7 @@ fn a_row_is_offered_only_with_a_channel_a_login_path_and_a_newer_version() {
         command: "/home/u/.local/bin/agy".into(),
         real: "/home/u/.local/bin/agy".into(),
         version_text: "1.5.22".into(),
-        empty_version_exit_zero: false,
+        no_version: crate::service::runtime_install::NoVersion::Unsaid,
         kind,
         shadowed: Vec::new(),
         first_on_path: true,

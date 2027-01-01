@@ -330,7 +330,7 @@ impl LiveFleetBackend {
                 .map_err(|miss| miss.reason().to_owned()),
         };
         let version_diagnostic = if current.is_none()
-            && !install.empty_version_exit_zero
+            && install.no_version == runtime_install::NoVersion::Unsaid
             && install.version_text.is_empty()
             && install.refusal().is_none()
             && !matches!(
@@ -416,24 +416,33 @@ pub(in crate::service::fleet_updater) fn install_snapshot_with_details(
     } else if current.is_none() {
         (
             false,
-            Some(if install.empty_version_exit_zero {
-                format!(
+            Some(match install.no_version {
+                runtime_install::NoVersion::Empty => format!(
                     "{} returned empty version output (exit 0; the binary may be damaged or unsigned), so GOAT will not update it.",
                     install.command
-                )
-            } else {
-                let diag = version_diagnostic
-                    .map(str::to_owned)
-                    .or_else(|| version_read_diagnostic("", &install.version_text));
-                match diag {
-                    Some(diag) => format!(
-                        "GOAT could not read the version of {}, so it will not update it ({diag}).",
-                        install.command
-                    ),
-                    None => format!(
-                        "GOAT could not read the version of {}, so it will not update it.",
-                        install.command
-                    ),
+                ),
+                runtime_install::NoVersion::Late => format!(
+                    "The version of {} is unknown, so GOAT will not update it. It did not answer in time, and GOAT ended the check.",
+                    install.command
+                ),
+                runtime_install::NoVersion::Busy => format!(
+                    "The version of {} is unknown, so GOAT will not update it. An earlier version check of it still runs on that machine. End that one or restart the machine, then check again.",
+                    install.command
+                ),
+                runtime_install::NoVersion::Unsaid => {
+                    let diag = version_diagnostic
+                        .map(str::to_owned)
+                        .or_else(|| version_read_diagnostic("", &install.version_text));
+                    match diag {
+                        Some(diag) => format!(
+                            "GOAT could not read the version of {}, so it will not update it ({diag}).",
+                            install.command
+                        ),
+                        None => format!(
+                            "GOAT could not read the version of {}, so it will not update it.",
+                            install.command
+                        ),
+                    }
                 }
             }),
         )

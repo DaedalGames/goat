@@ -12,6 +12,60 @@ pub fn sh_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
+/// Shell functions for scripts that start a program which may never answer.
+///
+/// `goat_within SECONDS COMMAND` runs a command without input. When the time is over it ends the command and everything that the
+/// command started, politely first, and answers 124. macOS has no timeout(1). `goat_version SECONDS PROGRAM` asks for a version
+/// that way, and never while another check of the same program runs, also one of another GOAT: 125 when that one does not end.
+/// `goat_secs DEFAULT` is the limit. GOAT2_PROVIDER_PROBE_SECS (digits only) overrides it for tests, whose freshly written fake
+/// CLIs can wait on macOS's first-run scan under CI load (exit 124 in ci:full 49013330795).
+pub(crate) const WITHIN_SH: &str = r#"goat_secs() {
+  case "${GOAT2_PROVIDER_PROBE_SECS:-}" in ''|*[!0-9]*) echo "$1" ;; *) echo "$GOAT2_PROVIDER_PROBE_SECS" ;; esac
+}
+goat_family() {
+  for gf in "$@"; do echo "$gf"; done
+  [ $# -eq 0 ] || goat_family $(for gf in "$@"; do pgrep -P "$gf"; done)
+}
+goat_within() {
+  gw_s=$1; shift
+  "$@" </dev/null &
+  gw_p=$!
+  (
+    unset IFS
+    trap 'kill "$gw_z"; exit 1' TERM
+    sleep "$gw_s" & gw_z=$!
+    wait "$gw_z"
+    trap '' TERM
+    set -- $(goat_family "$gw_p")
+    kill "$@"; sleep 1; kill -9 "$@" $(goat_family "$@")
+    exit 0
+  ) </dev/null >/dev/null 2>&1 &
+  gw_d=$!
+  gw_c=0; wait "$gw_p" 2>/dev/null || gw_c=$?
+  kill "$gw_d" 2>/dev/null
+  wait "$gw_d" 2>/dev/null && return 124
+  return "$gw_c"
+}
+goat_version() {
+  gv_n=0
+  while pgrep -f "$2 --version" >/dev/null 2>&1; do
+    [ "$gv_n" -lt "$1" ] || return 125
+    sleep 1; gv_n=$((gv_n + 1))
+  done
+  goat_within "$1" "$2" --version
+}
+"#;
+
+/// `script` for another machine, where it ends itself soon after `limit`. When a connection breaks or GOAT stops waiting, nobody else
+/// ends it there. Only for a script that changes nothing.
+#[must_use]
+pub fn ends_itself(script: &str, limit: std::time::Duration) -> String {
+    format!(
+        "{WITHIN_SH}goat_main() {{\n{script}\n}}\ngoat_within {} goat_main\n",
+        limit.as_secs() + 2
+    )
+}
+
 /// awk reading a `#!/bin/sh` wrapper cmd-shim writes (pnpm `add -g` puts one per program in
 /// `PNPM_HOME`, @zkochan/cmd-shim `generateShShim`). The wrapper counts only in cmd-shim's own shape:
 /// `basedir` set only by cmd-shim's lines (`dirname "$0"`, or `$link` then `${basedir%/*}`), and
@@ -73,8 +127,8 @@ pub fn probe_script(
 #[must_use]
 pub fn fenced_probe_script(record: &str, app_dirs: Option<&[std::path::PathBuf]>) -> String {
     let record_line = format!(
-        "rec_file=$(mktemp) || exit 1\n\
-trap 'rm -f \"$rec_file\" ${{verr:+\"$verr\"}}' EXIT\n\
+        "[ -n \"$tmp\" ] || exit 1\n\
+rec_file=$tmp/record\n\
 printf '%s' {} > \"$rec_file\" || exit 1\n",
         sh_quote(record)
     );
@@ -94,8 +148,9 @@ fn script_with(record_line: &str, local: bool, apps: &str) -> String {
     format!(
         "LC_ALL=C; export LC_ALL\n\
 tab=$(printf '\\t')\n\
-verr=$(mktemp 2>/dev/null) || verr=\n\
-trap '[ -z \"$verr\" ] || rm -f \"$verr\"' EXIT\n\
+tmp=$(mktemp -d 2>/dev/null) && trap 'rm -rf \"$tmp\"' EXIT || tmp=\n\
+trap 'exit 1' HUP INT PIPE TERM\n\
+{WITHIN_SH}\
 {record_line}\
 login_path=\n\
 if [ -n \"$rec_file\" ] && [ -f \"$rec_file\" ] && [ \"$(head -n 1 \"$rec_file\")\" = '{RECORD_HEADER}' ]; then\n\
@@ -130,15 +185,20 @@ emit() {{\n\
       case \"$pr\" in */node_modules/*) real=$pr ;; esac\n\
     fi\n\
   fi\n\
-  v=; vempty=0\n\
-  base=${{cmd##*/}}\n\
-  case \"$prog\" in\n\
-    \"$base\") if [ -x \"$cmd\" ] && vo=$(\"$cmd\" --version </dev/null 2>\"${{verr:-/dev/null}}\"); then\n\
-      [ -n \"$vo\" ] || [ -z \"$verr\" ] || vo=$(head -c 4096 \"$verr\" | grep -E '[0-9]+[.][0-9]+[.][0-9]+' | head -n 1)\n\
-      if [ -z \"$vo\" ]; then vempty=1; else v=$(printf '%s\\n' \"$vo\" | head -n 5 | tr '\\t\\r\\n' '   '); fi; fi ;;\n\
-  esac\n\
+  v=; miss=$(C=\"$cmd\" awk -F'\\t' '$1 == ENVIRON[\"C\"] {{print $2; exit}}' \"$tmp/misses\" 2>/dev/null)\n\
+  if [ \"$prog\" = \"${{cmd##*/}}\" ] && [ -x \"$cmd\" ] && [ -n \"$tmp\" ] && [ -z \"$miss\" ]; then\n\
+    goat_version \"$(goat_secs 10)\" \"$cmd\" >\"$tmp/out\" 2>\"$tmp/err\"\n\
+    case $? in\n\
+      0) vo=$(cat \"$tmp/out\")\n\
+        [ -n \"$vo\" ] || vo=$(head -c 4096 \"$tmp/err\" | grep -E '[0-9]+[.][0-9]+[.][0-9]+' | head -n 1)\n\
+        if [ -z \"$vo\" ]; then miss=empty; else v=$(printf '%s\\n' \"$vo\" | head -n 5 | tr '\\t\\r\\n' '   '); fi ;;\n\
+      124) miss=late ;;\n\
+      125) miss=busy ;;\n\
+    esac\n\
+    [ -z \"$miss\" ] || printf '%s\\t%s\\n' \"$cmd\" \"$miss\" >>\"$tmp/misses\"\n\
+  fi\n\
   printf 'CAND\\t%s\\t%s\\t%s\\t%s\\t%s\\n' \"$rt\" \"$src\" \"$cmd\" \"$real\" \"$v\"\n\
-  [ \"$vempty\" = 1 ] && printf 'VEMPTY\\t%s\\n' \"$cmd\"\n\
+  [ -z \"$miss\" ] || printf 'MISS\\t%s\\t%s\\n' \"$cmd\" \"$miss\"\n\
   case \"$real\" in\n\
     */lib/node_modules/*)\n\
       pre=${{real%%/lib/node_modules/*}}\n\
@@ -282,15 +342,9 @@ for app in {apps}; do [ -d \"$app\" ] && lc_skip=1; done\n\
   case \"$lc_seen\" in *\"|$lc|\"*) continue ;; esac\n\
   lc_seen=\"$lc_seen|$lc|\"\n\
   emit {OPENCODEX} child \"$lc\" ocx-child\n\
-  lc_out=$(mktemp 2>/dev/null) || continue\n\
-  \"$lc\" status --json </dev/null >\"$lc_out\" 2>/dev/null &\n\
-  lc_pid=$!\n\
-  ( sleep 5; kill \"$lc_pid\" 2>/dev/null; sleep 1; kill -9 \"$lc_pid\" 2>/dev/null ) >/dev/null 2>&1 &\n\
-  lc_dog=$!\n\
-  wait \"$lc_pid\" 2>/dev/null\n\
-  kill \"$lc_dog\" 2>/dev/null\n\
-  st=$(head -c 8192 \"$lc_out\" | tr '\\t\\r\\n' '   ')\n\
-  rm -f \"$lc_out\"\n\
+  [ -n \"$tmp\" ] || continue\n\
+  goat_within \"$(goat_secs 5)\" \"$lc\" status --json >\"$tmp/child\" 2>/dev/null\n\
+  st=$(head -c 8192 \"$tmp/child\" | tr '\\t\\r\\n' '   ')\n\
   printf 'CHILD\\t%s\\t%s\\n' \"$lc\" \"$st\"\n\
 done\n\
 for app in {apps}; do\n\

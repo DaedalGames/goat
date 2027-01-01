@@ -27,7 +27,7 @@ use std::time::Duration;
 use tokio::process::Command;
 
 use super::runtime_install::{
-    BunFacts, Candidate, InstallKind, NpmFacts, OPENCODEX, ProbeFacts, RUNTIME_PROGRAMS,
+    BunFacts, Candidate, InstallKind, NoVersion, NpmFacts, OPENCODEX, ProbeFacts, RUNTIME_PROGRAMS,
     RuntimeInstall, RuntimeLocations, Source, VitePlusFacts, is_plan_token, link_child_kind,
     npm_package, parse_link_child_status, program_of, same_windows_npm_shim_pair,
 };
@@ -732,7 +732,7 @@ async fn candidate(
         bun: None,
         vite_plus: None,
         brew: None,
-        empty_version_exit_zero: false,
+        no_version: NoVersion::Unsaid,
         link_child: None,
         writable: None,
         windows: true,
@@ -782,7 +782,9 @@ async fn candidate(
     }
     let (ver, empty_zero) = native_version_probe(command, path).await;
     cand.version_text = ver;
-    cand.empty_version_exit_zero = empty_zero;
+    if empty_zero {
+        cand.no_version = NoVersion::Empty;
+    }
     cand
 }
 

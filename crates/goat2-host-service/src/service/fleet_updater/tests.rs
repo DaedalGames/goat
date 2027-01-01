@@ -2388,7 +2388,7 @@ fn extract_version_text_strips_ansi_escape_codes() {
 fn opencode_empty_exit_zero_surfaces_damaged_or_unsigned_diagnostic() {
     let output = "CAND\topencode\tpath\t/Users/junny/.bun/bin/opencode\t/Users/junny/.bun/install/global/node_modules/opencode-ai/bin/opencode\t\n\
                   BUN\t/Users/junny/.bun/bin/opencode\t/Users/junny/.bun\t/Users/junny/.bun\t/Users/junny/.bun/bin/bun\t../install/global/node_modules/opencode-ai/bin/opencode\topencode-ai\n\
-                  VEMPTY\t/Users/junny/.bun/bin/opencode\n";
+                  MISS\t/Users/junny/.bun/bin/opencode\tempty\n";
     let facts = runtime_install::parse_probe(output);
     let install = runtime_install::installs(&facts)
         .into_iter()
@@ -2417,7 +2417,7 @@ fn runs_ocx_recognizes_unix_and_windows_npm_cmd_shims() {
         command: cmd.into(),
         real: cmd.into(),
         version_text: "2.100.12".into(),
-        empty_version_exit_zero: false,
+        no_version: crate::service::runtime_install::NoVersion::Unsaid,
         kind: runtime_install::InstallKind::OpenCodexDesktop,
         shadowed: Vec::new(),
         first_on_path: true,
