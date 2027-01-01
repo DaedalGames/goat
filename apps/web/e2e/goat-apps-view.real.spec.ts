@@ -92,7 +92,8 @@ test("agents work in the page of an app while the person types, and the person g
     let left = /^Choose Team$/, right = /^Connect a repository$/, edits = 0;
     while (typing) {
       const [first, second] = ["팀으로 시작 " + edits, "저장소 연결 " + edits];
-      await Promise.all([retype(a, ofA!, left, first), retype(b, ofB!, right, second)]);
+      const answers = await Promise.all([retype(a, ofA!, left, first), retype(b, ofB!, right, second)]);
+      for (const answer of answers) expect(answer, "edit " + edits).toMatch(/status\W+completed/);
       for (const frame of [ofA!, ofB!]) for (const text of [first, second]) await expect(layer(frame, new RegExp("^" + text + "$")).last()).toBeAttached();
       [left, right] = [new RegExp("^" + first + "$"), new RegExp("^" + second + "$")];
       edits += 1;
