@@ -2,7 +2,7 @@
 
 ## Scope
 
-Base `bccea66027f`, with goat2 merged at `02529d34073`, branch `feat/perm-4b2-app-pages`. When the tools of an app fail, hang or do not exist, the agent of a thread can look at
+Base `bccea66027f`, with goat2 merged at `75ecd7e9753`, branch `feat/perm-4b2-app-pages`. When the tools of an app fail, hang or do not exist, the agent of a thread can look at
 the app's open page and use the mouse and the keyboard in it. It is the page the person sees in that thread. Off unless
 `GOAT2_APP_PAGE_VIEWS=1` is set for the desktop, which passes it to its host. Windows keeps its iframes also with it.
 
@@ -77,13 +77,23 @@ that a late event of the old one does not hit the new one. The crash of an app's
 
 Before that, agents of two threads in the same app had waited for each other, because their pages have the same short id.
 
+## After the draft
+
+- **First letters after a shortcut.** The window looked only every 300 ms whether something of GOAT waits for the keyboard. After a shortcut
+  from inside an app it now looks at every frame. Real keys, 60 ms per letter, 100 to 300 ms after the shortcut, 20 tries each: a jump to
+  another thread sent 1 letter into the old app before and 0 now, the shortcuts help 9 before and 4 now, all four at 100 ms. What is left
+  is the time GOAT needs to open something, 70 to 170 ms. Taking the keyboard out of the app at every shortcut would close that, but
+  would send letters meant for the app to GOAT after a shortcut that opens nothing.
+- **Shortcuts from every page.** The code for agents passed them on, so only from the page that it has. `passShortcut` in
+  `preview/Input.ts` now serves the full tab of an app and a second window as well. The command palette stays with the page, as in a
+  browser tab: GOAT Canvas has a Ctrl+K of its own.
+- **A crash of the app's process.** Killed in the real window, Electron told main nothing and the page stayed blank. The port of the
+  app's bridge closes at once, so the page now says that it stopped and offers to load again. All open pages of the app shared one process
+  in that run and ended together. The iframe was not tried.
+
 ## Open before the switch is turned on
 
-- GOAT's shortcuts work only from a page that an agent can reach. The full tab of an app, and the older of two windows that show one
-  thread, do not pass them on.
-- When a shortcut opens a dialog of GOAT from inside an app, the first letters typed within about 0.4 seconds can still go to the app.
 - Touch and pen are untested. Main looks for the mouse and the keys of the person only.
-- A crash of the app's own process probably leaves the page blank. Main hears only of the document around the app. Untested.
 - With a web server for development (`GOAT2_WEB_URL`) the views do not load.
 - Whether a select box or a file field that an agent presses opens a menu of the system, which could take the keyboard.
 
