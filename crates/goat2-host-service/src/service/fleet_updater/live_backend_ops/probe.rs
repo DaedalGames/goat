@@ -1,3 +1,4 @@
+use futures_util::future::join_all;
 use tokio::time::{Instant, timeout_at};
 
 use super::super::*;
@@ -172,6 +173,7 @@ impl LiveFleetBackend {
     ) -> Result<Vec<RuntimeProbeSnapshot>, String> {
         let deadline = Instant::now() + RUNTIMES_WITHIN;
         let (facts, login_path) = self.runtime_facts(target).await?;
+        let login_path = login_path.as_deref();
         let platform = if target.is_local {
             local_platform()
         } else {
@@ -182,7 +184,7 @@ impl LiveFleetBackend {
         // release that updater reports; any other stays the app's.
         let mut desktop_latest: HashMap<String, String> = HashMap::new();
         for install in installs.iter_mut().filter(|i| !i.no_version.is_silent()) {
-            let check = self.desktop_headless_check(target, install, login_path.as_deref());
+            let check = self.desktop_headless_check(target, install, login_path);
             let check = timeout_at(deadline, check).await.ok().flatten();
             if let Some(latest) = promote_desktop(install, check.as_ref()) {
                 desktop_latest.insert(install.row.clone(), latest);
@@ -196,58 +198,80 @@ impl LiveFleetBackend {
             }
             _ => None,
         });
-        let silent = || RoleRead::Unknown("GOAT got no answer from it in time".into());
-        let role = match (
-            link_child,
-            installs
-                .iter()
-                .find(|i| i.row == OPENCODEX_RUNTIME && runs_ocx(i)),
-        ) {
-            // OpenCodex Remote Link's agent is a Child while attached to a Home's link.
-            (Some(status), _) => match status.attached {
-                Some(true) => RoleRead::Role(OpenCodexRole::Child),
-                Some(false) => RoleRead::Standalone,
-                None => RoleRead::Unknown("ocx-child did not say whether it is attached".into()),
-            },
-            (None, Some(ocx)) if ocx.no_version.is_silent() => silent(),
-            (None, Some(ocx)) => {
-                let role = self.opencodex_role(target, ocx, login_path.as_deref());
-                (timeout_at(deadline, role).await).unwrap_or_else(|_| silent())
+        let is_silent =
+            (installs.iter()).any(|i| i.row == OPENCODEX_RUNTIME && i.no_version.is_silent());
+        let role = async {
+            match (
+                link_child,
+                installs
+                    .iter()
+                    .find(|i| i.row == OPENCODEX_RUNTIME && runs_ocx(i)),
+            ) {
+                // OpenCodex Remote Link's agent is a Child while attached to a Home's link.
+                (Some(status), _) => match status.attached {
+                    Some(true) => RoleRead::Role(OpenCodexRole::Child),
+                    Some(false) => RoleRead::Standalone,
+                    None if is_silent => RoleRead::Silent,
+                    None => {
+                        RoleRead::Unknown("ocx-child did not say whether it is attached".into())
+                    }
+                },
+                (None, Some(_)) if is_silent => RoleRead::Silent,
+                (None, Some(ocx)) => {
+                    let role = self.opencodex_role(target, ocx, login_path);
+                    let late = "GOAT got no answer from it in time";
+                    (timeout_at(deadline, role).await)
+                        .unwrap_or_else(|_| RoleRead::Unknown(late.into()))
+                }
+                (None, None) => RoleRead::Unknown("no OpenCodex command to ask".into()),
             }
-            (None, None) => RoleRead::Unknown("no OpenCodex command to ask".into()),
         };
-        let mut snapshots = Vec::new();
-        let diagnostic_deadline =
-            deadline.min(Instant::now() + Duration::from_secs(8).min(self.command_timeout));
-        for install in &installs {
-            let current = (!install.version_text.is_empty())
-                .then(|| extract_version_token(&install.version_text))
-                .flatten();
-            self.checked_installs
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .insert(
-                    (target.id.clone(), install.row.clone()),
-                    (current.clone(), install.identity()),
+        let versions: Vec<_> = (installs.iter())
+            .map(|install| {
+                let current = (!install.version_text.is_empty())
+                    .then(|| extract_version_token(&install.version_text))
+                    .flatten();
+                self.checked_installs
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .insert(
+                        (target.id.clone(), install.row.clone()),
+                        (current.clone(), install.identity()),
+                    );
+                current
+            })
+            .collect();
+        // At the same time, so that a program that hangs here costs no other row its latest version.
+        let desktop_latest = &desktop_latest;
+        let details = installs
+            .iter()
+            .zip(&versions)
+            .map(|(install, current)| async move {
+                let current = current.as_deref();
+                let details = self.probed_details(
+                    target,
+                    install,
+                    current,
+                    platform,
+                    login_path,
+                    desktop_latest,
                 );
-            let snapshot = self.build_probed_runtime_snapshot(
-                target,
-                install,
-                current.clone(),
-                platform,
-                login_path.as_deref(),
-                &desktop_latest,
-                &role,
-                diagnostic_deadline,
-            );
-            let snapshot = timeout_at(deadline, snapshot).await;
-            snapshots.push(snapshot.unwrap_or_else(|_| {
-                let latest = Err("Could not check the latest version in time; check again.".into());
+                timeout_at(deadline, details).await.unwrap_or_else(|_| {
+                    let late = "Could not check the latest version in time; check again.";
+                    (Err(late.to_owned()), None)
+                })
+            });
+        let (role, details) = tokio::join!(role, join_all(details));
+        let rows = installs.iter().zip(versions).zip(details);
+        Ok(rows
+            .map(|((install, current), (latest, diagnostic))| {
                 let path_known = login_path.is_some();
-                install_snapshot_with_details(install, current, latest, path_known, &role, None)
-            }));
-        }
-        Ok(snapshots)
+                let diagnostic = diagnostic.as_deref();
+                install_snapshot_with_details(
+                    install, current, latest, path_known, &role, diagnostic,
+                )
+            })
+            .collect())
     }
 }
 

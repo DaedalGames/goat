@@ -1060,7 +1060,7 @@ fn home_and_children_rows() -> Vec<MockTargetBehavior> {
     let ocx = |role| RuntimeProbeSnapshot {
         runtime: OPENCODEX_RUNTIME.to_string(),
         kind: FleetRuntimeKind::Opencodex,
-        open_codex_role: Some(role),
+        open_codex_role: Some(RoleRead::Role(role)),
         current_version: Some("2.100.12".into()),
         available_version: Some("2.100.14".into()),
         selectable: true,

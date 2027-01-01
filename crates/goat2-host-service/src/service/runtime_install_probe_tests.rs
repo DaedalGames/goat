@@ -93,7 +93,7 @@ fn a_version_check_waits_for_an_earlier_one_and_ends_without_its_connection() {
     let log = m.log.display();
     let both_run = format!("[ $(wc -l <'{log}') = 2 ] || [ $((n = n + 1)) = 200 ]");
     let wait = format!("PATH='{path}'; until {both_run}; do sleep 0.1; done");
-    let second = m.run(&format!("{wait}\n{}", there(&m.probe_text(2))));
+    let second = m.run(&format!("{wait}\n{}", there(&m.probe_text(10))));
     let found = row(&installs(&parse_probe(&second.1)), "codex").no_version;
     let folder = work.exists();
     assert_eq!((second.0, found, folder), (0, NoVersion::Busy, false));

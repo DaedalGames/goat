@@ -21,7 +21,8 @@ pub fn sh_quote(value: &str) -> String {
 /// `goat_ask FOLDER COMMAND` asks a program something that way, once, and `wait` waits for all answers. It comes back with the answer or
 /// after a moment, so that silent programs do not add up. The answer is in `$ga_f.out`, `$ga_f.err` and `$ga_f.code`: the exit code,
 /// `late`, or `busy` when this user already runs the same command and it does not end, also from another GOAT. Nothing is asked without
-/// FOLDER. `goat_round SECONDS` says when all questions that follow it have to be answered.
+/// FOLDER. `goat_round SECONDS` says when all questions that follow it have to be answered, in seconds since the first round began.
+/// No question gets more than these seconds, also when the clock is set back meanwhile.
 ///
 /// `goat_secs DEFAULT` is the limit. GOAT2_PROVIDER_PROBE_SECS (digits only) overrides it for tests, whose freshly written fake
 /// CLIs can wait on macOS's first-run scan under CI load (exit 124 in ci:full 49013330795).
@@ -50,7 +51,7 @@ goat_within() {
   wait "$gw_d" 2>/dev/null && { gw_c=late; return 124; }
   return "$gw_c"
 }
-goat_round() { ga_end=$(($(date +%s) + $1)); }
+goat_round() { ga_most=$1; [ -n "$ga_0" ] || ga_0=$(date +%s); ga_end=$((ga_0 + $1)); }
 goat_ask() {
   ga_f=$1/$(shift; printf '%s ' "$@" | cksum | tr ' ' _)
   [ -n "$1" ] && [ ! -e "$ga_f.asked" ] || return 0
@@ -58,8 +59,9 @@ goat_ask() {
   (
     unset IFS; ga_c=late
     ga_e=$(printf %s "$*" | sed 's/[][\.*^$+?(){}|]/\\&/g')
-    while ga_s=$((ga_end - $(date +%s))); [ "$ga_s" -gt 0 ]; do
-      if pgrep -U "$(id -u)" -f "^([^ ]+ (-[^ ]* )*)?$ga_e\$"; then ga_c=busy; sleep 1; continue; fi
+    ga_s=$((ga_end - $(date +%s))); [ "$ga_s" -le "$ga_most" ] || ga_s=$ga_most
+    while [ "$ga_s" -gt 0 ]; do
+      if pgrep -U "$(id -u)" -f "^([^ ]+ (-[^ ]* )*)?$ga_e\$"; then ga_c=busy; ga_s=$((ga_s - 1)); sleep 1; continue; fi
       goat_within "$ga_s" "$@" >"$ga_f.out" 2>"$ga_f.err"
       ga_c=$gw_c; break
     done
@@ -251,7 +253,7 @@ if [ -n \"$tmp\" ]; then\n\
   done <\"$tmp/first\"\n\
   npm_prefix\n\
   wait\n\
-  goat_round \"$(goat_secs 5)\"\n\
+  goat_round \"$(goat_secs 15)\"\n\
   for pair in {programs}; do\n\
     prog=${{pair#*:}}\n\
     p=$(command -v \"$prog\" 2>/dev/null || true)\n\
