@@ -426,7 +426,7 @@ pub(in crate::service::fleet_updater) fn install_snapshot_with_details(
                     install.command
                 ),
                 runtime_install::NoVersion::Busy => format!(
-                    "The version of {} is unknown, so GOAT will not update it. An earlier version check of it still runs on that machine. End that one or restart the machine, then check again.",
+                    "The version of {} is unknown, so GOAT will not update it. Another version check of it still runs on that machine. Check again in a minute. If it still runs then, end it or restart the machine.",
                     install.command
                 ),
                 runtime_install::NoVersion::Unsaid => {

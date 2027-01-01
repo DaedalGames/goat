@@ -807,6 +807,8 @@ pub(super) fn build_provider_diagnosis_command() -> String {
         "PATH=\"{PROVIDER_PATH_PREFIX}:$PATH\"\n\
 {WITHIN_SH}\
 probe_secs=$(goat_secs 5)\n\
+tmp=$(mktemp -d 2>/dev/null) && trap 'rm -rf \"$tmp\"' EXIT || tmp=\n\
+trap 'exit 1' HUP INT PIPE TERM\n\
 check_codex_state() {{\n\
   codex_home=\"${{CODEX_HOME:-$HOME/.codex}}\"\n\
   sqlite_home=\"${{CODEX_SQLITE_HOME:-}}\"\n\
@@ -856,14 +858,17 @@ check_codex_state() {{\n\
   return 0\n\
 }}\n\
 for cli in {cli_list}; do\n\
+  p=$(command -v \"$cli\" 2>/dev/null) && goat_ask \"$tmp\" \"$probe_secs\" \"$p\"\n\
+done\n\
+wait\n\
+for cli in {cli_list}; do\n\
   p=$(command -v \"$cli\" 2>/dev/null || true)\n\
   if [ -n \"$p\" ]; then\n\
-    rc=0\n\
-    out=$(goat_version \"$probe_secs\" \"$p\" 2>&1) || rc=$?\n\
-    case $rc in 124) out=\"no answer within $probe_secs s\" ;; 125) out='an earlier version check of it still runs' ;; esac\n\
-    line=$(printf '%s\\n' \"$out\" | head -n 1 | tr '\\t\\r\\n' '   ')\n\
+    goat_ask \"$tmp\" \"$probe_secs\" \"$p\"\n\
+    rc=$(cat \"$ga_f.code\" 2>/dev/null)\n\
+    line=$(cat \"$ga_f.out\" \"$ga_f.err\" 2>/dev/null | head -n 1 | tr '\\t\\r\\n' '   ')\n\
     clean_p=$(printf '%s' \"$p\" | tr '\\t\\r\\n' '   ')\n\
-    if [ \"$rc\" -eq 0 ]; then\n\
+    if [ \"$rc\" = 0 ]; then\n\
       if [ \"$cli\" = \"codex\" ]; then\n\
         state_rc=0\n\
         state_err=$(check_codex_state 2>/dev/null) || state_rc=$?\n\
@@ -875,7 +880,13 @@ for cli in {cli_list}; do\n\
       fi\n\
       printf 'PROVIDER\\t%s\\t1\\t%s\\t1\\t%s\\n' \"$cli\" \"$clean_p\" \"$line\"\n\
     else\n\
-      printf 'PROVIDER\\t%s\\t1\\t%s\\t0\\texit %s: %s\\n' \"$cli\" \"$clean_p\" \"$rc\" \"$line\"\n\
+      case \"$rc\" in\n\
+        late) line=\"no answer within $probe_secs s\" ;;\n\
+        busy) line='another version check of it still runs' ;;\n\
+        '') line='its answer could not be saved' ;;\n\
+        *) line=\"exit $rc: $line\" ;;\n\
+      esac\n\
+      printf 'PROVIDER\\t%s\\t1\\t%s\\t0\\t%s\\n' \"$cli\" \"$clean_p\" \"$line\"\n\
     fi\n\
   else\n\
     printf 'PROVIDER\\t%s\\t0\\t\\t0\\tnot installed\\n' \"$cli\"\n\

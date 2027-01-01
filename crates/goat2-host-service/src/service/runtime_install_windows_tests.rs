@@ -697,7 +697,8 @@ fn a_planted_ocx_child_exe_is_the_link_homes_agent() {
     assert!(link_child_files(None, None).is_empty());
 }
 
-/// The Windows probe reads a planted `ocx-child.exe` natively: its version and `status --json`.
+/// The Windows probe reads a planted `ocx-child.exe` natively: its version and `status --json`. It asks all others at the same time and each
+/// once, so that a silent one costs nobody else's version: here two of them answer only when the other one was asked too.
 #[cfg(unix)]
 #[tokio::test]
 async fn the_windows_probe_reads_a_planted_ocx_child() {
@@ -710,15 +711,32 @@ async fn the_windows_probe_reads_a_planted_ocx_child() {
     exe(&child, &link_child_cli(&log, "client", false));
     // The fake agent is a shell script: its PATH holds the tools it runs.
     let tools = fixture_tools(&root);
+    let asked = root.join("asked").display().to_string();
+    let codex = tools.join("codex.exe");
+    for (file, other) in [(&codex, "claude"), (&tools.join("claude.exe"), "codex")] {
+        let wait = format!("until grep {other} '{asked}'; do sleep 0.1; done");
+        exe(
+            file,
+            &format!("#!/bin/sh\necho \"$0 1.2.3\" >>'{asked}'\n{wait}\n"),
+        );
+    }
+    let record = RuntimeLocations {
+        login_path: String::new(),
+        binaries: vec![("codex".into(), codex.display().to_string())],
+    };
     let facts = probe_in(
         tools.as_os_str(),
         None,
-        None,
+        Some(record),
         &[],
         std::slice::from_ref(&child),
     )
     .await;
     let rows = crate::service::runtime_install::installs(&facts);
+    for (row, said) in rows.iter().zip(["claude.exe 1.2.3", "codex.exe 1.2.3"]) {
+        assert!(row.version_text.ends_with(said), "{rows:#?}");
+    }
+    assert_eq!(std::fs::read_to_string(&asked).unwrap().lines().count(), 2);
     let ocx = rows
         .iter()
         .find(|r| r.row == OPENCODEX)

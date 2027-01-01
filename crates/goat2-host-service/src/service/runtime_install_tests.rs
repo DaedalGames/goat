@@ -89,7 +89,8 @@ pub(crate) fn fixture_tools(root: &Path) -> PathBuf {
     std::fs::create_dir_all(&dir).unwrap();
     for tool in [
         "sh", "head", "awk", "sed", "grep", "tr", "realpath", "readlink", "cat", "cut", "uname",
-        "sleep", "mktemp", "mkdir", "chmod", "rm", "ln", "mv", "ls", "wc", "pgrep",
+        "sleep", "mktemp", "mkdir", "chmod", "rm", "ln", "mv", "ls", "wc", "tee", "pgrep", "cksum",
+        "id",
     ] {
         if let Some(found) = ["/bin", "/usr/bin"]
             .iter()

@@ -167,8 +167,16 @@ pub enum NoVersion {
     Empty,
     /// It did not answer in time, and the probe ended it.
     Late,
-    /// An earlier check of it does not end, so the probe started no other one.
+    /// Another check of it does not end, so the probe started none.
     Busy,
+}
+
+impl NoVersion {
+    /// It gave no answer just now, so there is no use in asking it something else.
+    #[must_use]
+    pub fn is_silent(self) -> bool {
+        matches!(self, Self::Late | Self::Busy)
+    }
 }
 
 /// One binary the probe found, with what is known about it.

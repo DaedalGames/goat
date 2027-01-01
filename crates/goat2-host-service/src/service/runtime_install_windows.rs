@@ -780,11 +780,7 @@ async fn candidate(
         };
         cand.writable = Some(real_ok && cmd_ok);
     }
-    let (ver, empty_zero) = native_version_probe(command, path).await;
-    cand.version_text = ver;
-    if empty_zero {
-        cand.no_version = NoVersion::Empty;
-    }
+    (cand.version_text, cand.no_version) = native_version_probe(command, path).await;
     cand
 }
 
@@ -851,13 +847,12 @@ pub async fn probe_in(
         platform: super::fleet_latest::local_platform(),
         ..ProbeFacts::default()
     };
+    let mut found: Vec<(&str, Source, PathBuf)> = Vec::new();
     for (runtime, recorded) in record.iter().flat_map(|r| r.binaries.iter()) {
         let file = PathBuf::from(recorded);
         if program_of(runtime).is_some() && file.is_file() {
             let file = resolve_windows_npm_shim(&file).unwrap_or(file);
-            facts
-                .candidates
-                .push(candidate(runtime, Source::Provider, &file, path, &extensions).await);
+            found.push((runtime, Source::Provider, file));
         }
     }
     for (runtime, program) in RUNTIME_PROGRAMS {
@@ -866,9 +861,7 @@ pub async fn probe_in(
             continue;
         };
         let first_str = first.to_string_lossy().into_owned();
-        facts
-            .candidates
-            .push(candidate(runtime, Source::Path, &first, path, &extensions).await);
+        found.push((runtime, Source::Path, first));
         for other in hits {
             let other_str = other.to_string_lossy().into_owned();
             if same_windows_npm_shim_pair(&first_str, &other_str) {
@@ -879,6 +872,20 @@ pub async fn probe_in(
                 .push(((*runtime).to_owned(), other_str, real_path(&other)));
         }
     }
+    // Each file once, and all at the same time, because one that never answers would use up the time of the others.
+    let mut files: Vec<_> = (found.iter().map(|(runtime, _, file)| (*runtime, file))).collect();
+    files.sort();
+    files.dedup();
+    let asked = (files.iter())
+        .map(|(runtime, file)| candidate(runtime, Source::Path, file, path, &extensions));
+    let asked = futures_util::future::join_all(asked).await;
+    facts.candidates = (found.iter())
+        .filter_map(|(runtime, source, file)| {
+            let mut found = asked[files.binary_search(&(*runtime, file)).ok()?].clone();
+            found.source = *source;
+            Some(found)
+        })
+        .collect();
     // OpenCodex Remote Link's agent: its fixed places, then PATH; each read natively (its
     // version and `status --json`), never run otherwise.
     let mut children: Vec<PathBuf> = link_child_files
@@ -893,8 +900,11 @@ pub async fn probe_in(
     }
     for file in children {
         let mut cand = candidate(OPENCODEX, Source::LinkChild, &file, path, &extensions).await;
-        let status = read_output(&file, &[OsStr::new("status"), OsStr::new("--json")], path).await;
-        cand.link_child = Some(parse_link_child_status(status.as_deref().unwrap_or("")));
+        if !cand.no_version.is_silent() {
+            let ask = [OsStr::new("status"), OsStr::new("--json")];
+            let status = read_output(&file, &ask, path).await;
+            cand.link_child = Some(parse_link_child_status(status.as_deref().unwrap_or("")));
+        }
         facts.candidates.push(cand);
     }
     facts

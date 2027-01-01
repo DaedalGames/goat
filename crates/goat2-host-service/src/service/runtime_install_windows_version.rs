@@ -3,7 +3,8 @@
 use std::ffi::OsStr;
 use std::path::Path;
 
-use super::{extension_of, read_output};
+use super::super::runtime_install::NoVersion;
+use super::{READ_TIMEOUT, extension_of, read_output};
 
 /// Lines of `--version` stdout the probe keeps, as the POSIX probe's `head -n 5` (#4796).
 const VERSION_LINES: usize = 5;
@@ -31,16 +32,17 @@ pub(super) async fn native_output(command: &Path, path: &OsStr) -> Option<String
     read_output(command, &[OsStr::new("--version")], path).await
 }
 
-/// `(version_lines, empty_exit_zero)` for `<exe> --version`.
-pub(super) async fn native_version_probe(command: &Path, path: &OsStr) -> (String, bool) {
-    match native_output(command, path).await {
-        Some(out) => {
-            let ver = version_lines(&out);
-            let empty_zero = ver.is_empty();
-            (ver, empty_zero)
-        }
-        None => (String::new(), false),
-    }
+/// The [version_lines] of `<exe> --version`, and why there are none.
+pub(super) async fn native_version_probe(command: &Path, path: &OsStr) -> (String, NoVersion) {
+    let asked = std::time::Instant::now();
+    let version = native_output(command, path).await;
+    let why = match version.as_deref().map(version_lines) {
+        Some(version) if !version.is_empty() => return (version, NoVersion::Unsaid),
+        Some(_) => NoVersion::Empty,
+        None if asked.elapsed() >= READ_TIMEOUT => NoVersion::Late,
+        None => NoVersion::Unsaid,
+    };
+    (String::new(), why)
 }
 
 /// [version_lines] of `<exe> --version` (an exe or com only), else empty: the probe's version text.

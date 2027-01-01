@@ -173,7 +173,7 @@ impl LiveFleetBackend {
         // An OpenCodex Desktop install whose own ocx updates headlessly here is offered with the
         // release that updater reports; any other stays the app's.
         let mut desktop_latest: HashMap<String, String> = HashMap::new();
-        for install in &mut installs {
+        for install in installs.iter_mut().filter(|i| !i.no_version.is_silent()) {
             let check = self
                 .desktop_headless_check(target, install, login_path.as_deref())
                 .await;
@@ -201,6 +201,9 @@ impl LiveFleetBackend {
                 Some(false) => RoleRead::Standalone,
                 None => RoleRead::Unknown("ocx-child did not say whether it is attached".into()),
             },
+            (None, Some(ocx)) if ocx.no_version.is_silent() => {
+                RoleRead::Unknown("it did not answer in time".into())
+            }
             (None, Some(ocx)) => {
                 self.opencodex_role(target, ocx, login_path.as_deref())
                     .await

@@ -603,7 +603,7 @@ fn the_windows_provider_diagnosis_reports_what_goat2_host_can_start() {
     let run = run_in_windows_powershell(&script, dir.path(), &[npm], default);
     let stdout = String::from_utf8_lossy(&run.stdout);
     assert!(
-        stdout.contains("pi.cmd\t0\texit 124: no answer within 5 s"),
+        stdout.contains("pi.cmd\t0\tno answer within 5 s"),
         "{run:?}"
     );
     assert!(

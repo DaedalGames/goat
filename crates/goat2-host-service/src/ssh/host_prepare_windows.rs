@@ -407,8 +407,8 @@ pub(crate) fn pen_identity_command(data_dir: &str) -> Result<String, String> {
 /// PATHEXT (goat2-releases#3). An unset PATHEXT is Windows' default, as goat2-host reads it. Windows PowerShell adds .CPL
 /// to PATHEXT when it starts, so an unset one reads as .CPL alone.
 ///
-/// `Ask` gives the exit code and the output of a version check. As in the POSIX diagnosis it has 5 seconds, tests set
-/// GOAT2_PROVIDER_PROBE_SECS, and one that does not answer is ended with everything it started.
+/// As in the POSIX diagnosis a version check has 5 seconds, which tests change with GOAT2_PROVIDER_PROBE_SECS, and after one second
+/// the next one starts beside it. One without an answer is ended with everything it started.
 fn provider_diagnosis_command() -> Result<String, String> {
     let clis = PROVIDER_CLIS
         .iter()
@@ -419,23 +419,28 @@ fn provider_diagnosis_command() -> Result<String, String> {
         r#"$env:Path=(Join-Path $env:LOCALAPPDATA 'goat2-host\bin')+';'+$env:Path
 if($env:PATHEXT -in $null,'','.CPL'){{$env:PATHEXT='.COM;.EXE;.BAT;.CMD'}}
 $s=$env:GOAT2_PROVIDER_PROBE_SECS -as [int];if(-not $s){{$s=5}}
-function Ask($p){{
-$i=New-Object Diagnostics.ProcessStartInfo $p,'--version'
+$all=foreach($n in @({clis})){{
+$c=Get-Command $n -CommandType Application -All -ErrorAction SilentlyContinue|Where-Object{{$_.Extension -in '.com','.exe','.bat','.cmd'}}|Select-Object -First 1
+$a=@{{n=$n;c=$c;e=[DateTime]::UtcNow.AddSeconds($s)}}
+if($c){{
+$i=New-Object Diagnostics.ProcessStartInfo $c.Source,'--version'
 $i.UseShellExecute=$false;$i.CreateNoWindow=$true
 $i.RedirectStandardInput=$true;$i.RedirectStandardOutput=$true;$i.RedirectStandardError=$true
-try{{$x=[Diagnostics.Process]::Start($i)}}catch{{return 1,"$_"}}
+try{{$x=$a.x=[Diagnostics.Process]::Start($i)
 $x.StandardInput.Close()
-$o=$x.StandardOutput.ReadToEndAsync(),$x.StandardError.ReadToEndAsync()
-if(-not $x.WaitForExit($s*1000)){{& "$env:SystemRoot\System32\taskkill.exe" /T /F /PID $x.Id 2>&1|Out-Null;return 124,"no answer within $s s"}}
-$x.ExitCode,(@($o|Where-Object{{$_.Wait(1000)}}|ForEach-Object{{$_.Result}}) -join "`n")
+$a.o=$x.StandardOutput.ReadToEndAsync(),$x.StandardError.ReadToEndAsync()
+[void]$x.WaitForExit(1000)}}catch{{$a.l="$_"}}
 }}
-foreach($n in @({clis})){{
-$c=Get-Command $n -CommandType Application -All -ErrorAction SilentlyContinue|Where-Object{{$_.Extension -in '.com','.exe','.bat','.cmd'}}|Select-Object -First 1
-if(-not $c){{"PROVIDER`t$n`t0`t`t0`tnot installed";continue}}
-$q=$c.Source -replace "[`t`r`n]",' '
-$r,$l=Ask $c.Source
-$l=[string]@($l -split '\r?\n'|Where-Object{{$_.Trim()}})[0] -replace "[`t`r`n]",' '
-if($r -eq 0){{"PROVIDER`t$n`t1`t$q`t1`t$l"}}else{{"PROVIDER`t$n`t1`t$q`t0`texit ${{r}}: $l"}}
+$a}}
+foreach($a in $all){{
+$n=$a.n;$x=$a.x;$h=0
+if(-not $a.c){{"PROVIDER`t$n`t0`t`t0`tnot installed";continue}}
+if(-not $x){{$l=$a.l}}
+elseif($x.WaitForExit([int][Math]::Max(0,($a.e-[DateTime]::UtcNow).TotalMilliseconds))){{
+$l=@(@($a.o|Where-Object{{$_.Wait(1000)}}|ForEach-Object{{$_.Result}}) -split '\r?\n'|Where-Object{{$_.Trim()}})[0]
+if($x.ExitCode -eq 0){{$h=1}}else{{$l="exit $($x.ExitCode): $l"}}
+}}else{{& "$env:SystemRoot\System32\taskkill.exe" /T /F /PID $x.Id 2>&1|Out-Null;$l="no answer within $s s"}}
+"PROVIDER`t$n`t1`t"+($a.c.Source -replace "[`t`r`n]",' ')+"`t$h`t"+("$l" -replace "[`t`r`n]",' ')
 }}"#
     ))
 }

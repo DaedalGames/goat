@@ -14,10 +14,15 @@ pub fn sh_quote(value: &str) -> String {
 
 /// Shell functions for scripts that start a program which may never answer.
 ///
-/// `goat_within SECONDS COMMAND` runs a command without input. When the time is over it ends the command and everything that the
-/// command started, politely first, and answers 124. macOS has no timeout(1). `goat_version SECONDS PROGRAM` asks for a version
-/// that way, and never while this user runs another check of the same program, also through another GOAT: 125 when that one does not
-/// end.
+/// `goat_within SECONDS COMMAND` runs a command without input. When the time is over it ends the command and everything below it,
+/// politely first, and answers 124 with `late` in `gw_c`. macOS has no timeout(1). A child whose own parent has ended before is not
+/// found and stays.
+///
+/// `goat_ask FOLDER SECONDS PROGRAM` asks a program for its version that way, once. It comes back with the answer or after a
+/// second, so that several silent programs do not add up, and `wait` waits for all. Then there are `$ga_f.out`, `$ga_f.err` and
+/// `$ga_f.code`, which is the exit code, `late`, or `busy` when this user has another check of the program that does not end, also
+/// from another GOAT. Nothing is asked without FOLDER.
+///
 /// `goat_secs DEFAULT` is the limit. GOAT2_PROVIDER_PROBE_SECS (digits only) overrides it for tests, whose freshly written fake
 /// CLIs can wait on macOS's first-run scan under CI load (exit 124 in ci:full 49013330795).
 pub(crate) const WITHIN_SH: &str = r#"goat_secs() {
@@ -33,9 +38,7 @@ goat_within() {
   gw_p=$!
   (
     unset IFS
-    trap 'kill "$gw_z"; exit 1' TERM
-    sleep "$gw_s" & gw_z=$!
-    wait "$gw_z"
+    while [ "$gw_s" -gt 0 ]; do sleep 1; gw_s=$((gw_s - 1)); done
     trap '' TERM
     set -- $(goat_family "$gw_p")
     kill "$@"; sleep 1; kill -9 "$@" $(goat_family "$@")
@@ -44,25 +47,33 @@ goat_within() {
   gw_d=$!
   gw_c=0; wait "$gw_p" 2>/dev/null || gw_c=$?
   kill "$gw_d" 2>/dev/null
-  wait "$gw_d" 2>/dev/null && return 124
+  wait "$gw_d" 2>/dev/null && { gw_c=late; return 124; }
   return "$gw_c"
 }
-goat_version() {
-  gv_n=0
-  while pgrep -U "$(id -u)" -f "$2 --version" >/dev/null 2>&1; do
-    [ "$gv_n" -lt "$1" ] || return 125
-    sleep 1; gv_n=$((gv_n + 1))
-  done
-  goat_within "$1" "$2" --version
+goat_ask() {
+  ga_f=$1/$(printf %s "$3" | cksum | tr ' ' _)
+  [ -n "$1" ] && [ ! -e "$ga_f.asked" ] || return 0
+  echo >"$ga_f.asked"
+  (
+    ga_e=$(printf %s "$3" | sed 's/[][\.*^$+?(){}|]/\\&/g'); ga_n=0
+    while pgrep -U "$(id -u)" -f "^([^ ]+ (-[^ ]* )*)?$ga_e --version\$"; do
+      [ "$ga_n" -lt 3 ] || { echo busy >"$ga_f.code"; exit; }
+      sleep 1; ga_n=$((ga_n + 1))
+    done
+    goat_within "$2" "$3" --version >"$ga_f.out" 2>"$ga_f.err"
+    echo "$gw_c" >"$ga_f.code"
+  ) </dev/null >/dev/null 2>&1 &
+  ga_n=0
+  until [ -s "$ga_f.code" ] || [ "$ga_n" -eq 10 ]; do sleep 0.1; ga_n=$((ga_n + 1)); done
 }
 "#;
 
 /// `script` for another machine, where it ends itself soon after `limit`. When a connection breaks or GOAT stops waiting, nobody else
-/// ends it there. Only for a script that changes nothing.
+/// ends it there. Only for a script that changes nothing. The `exit` is for the sh of macOS, which leaves out its EXIT trap otherwise.
 #[must_use]
 pub fn ends_itself(script: &str, limit: std::time::Duration) -> String {
     format!(
-        "{WITHIN_SH}goat_main() {{\n{script}\n}}\ngoat_within {} goat_main\n",
+        "{WITHIN_SH}goat_main() {{\n{script}\nexit\n}}\ngoat_within {} goat_main\n",
         limit.as_secs() + 2
     )
 }
@@ -146,6 +157,9 @@ fn script_with(record_line: &str, local: bool, apps: &str) -> String {
         .iter()
         .map(|(runtime, program)| format!("{runtime}:{program} "))
         .collect();
+    let names = (RUNTIME_PROGRAMS.iter().map(|(_, program)| *program))
+        .collect::<Vec<_>>()
+        .join("|");
     format!(
         "LC_ALL=C; export LC_ALL\n\
 tab=$(printf '\\t')\n\
@@ -165,13 +179,28 @@ else\n\
 {fallback_path}\
 fi\n\
 export PATH\n\
+if [ -n \"$tmp\" ]; then\n\
+  {{ [ -z \"$login_path\" ] || awk -F'\\t' 'NR>1 && $1==\"BIN\"{{print $3}}' \"$rec_file\"\n\
+    for pair in {programs}; do command -v \"${{pair#*:}}\"; done\n\
+    echo \"$HOME/.opencodex-desktop/bin/ocx\"; }} 2>/dev/null | grep -E '^/(.*/)?({names})$' >\"$tmp/first\"\n\
+  while IFS= read -r p; do\n\
+    [ -f \"$p\" ] && [ -x \"$p\" ] && goat_ask \"$tmp\" \"$(goat_secs 10)\" \"$p\"\n\
+  done <\"$tmp/first\"\n\
+  wait\n\
+fi\n\
+npm_prefix() {{\n\
+  [ -n \"$tmp\" ] && [ ! -e \"$tmp/npm\" ] || return 0\n\
+  goat_within \"$(goat_secs 10)\" \"$1\" prefix -g >\"$tmp/prefix\" 2>/dev/null\n\
+  [ \"$gw_c\" != late ] || : >\"$tmp/npm\"\n\
+  head -n 1 \"$tmp/prefix\"\n\
+}}\n\
 resolve() {{\n\
   r=$(realpath \"$1\" 2>/dev/null) && [ -n \"$r\" ] && {{ printf '%s' \"$r\"; return 0; }}\n\
   r=$(readlink -f \"$1\" 2>/dev/null) && [ -n \"$r\" ] && {{ printf '%s' \"$r\"; return 0; }}\n\
   return 1\n\
 }}\n\
 emit() {{\n\
-  rt=$1; src=$2; cmd=$3; prog=$4\n\
+  rt=$1; src=$2; cmd=$3; prog=$4; v=; miss=\n\
   case \"$cmd\" in /*) ;; *) return 0 ;; esac\n\
   [ -f \"$cmd\" ] || return 0\n\
   real=$(resolve \"$cmd\") || real=\n\
@@ -186,27 +215,24 @@ emit() {{\n\
       case \"$pr\" in */node_modules/*) real=$pr ;; esac\n\
     fi\n\
   fi\n\
-  v=; miss=$(C=\"$cmd\" awk -F'\\t' '$1 == ENVIRON[\"C\"] {{print $2; exit}}' \"$tmp/misses\" 2>/dev/null)\n\
-  if [ \"$prog\" = \"${{cmd##*/}}\" ] && [ -x \"$cmd\" ] && [ -n \"$tmp\" ] && [ -z \"$miss\" ]; then\n\
-    goat_version \"$(goat_secs 10)\" \"$cmd\" >\"$tmp/out\" 2>\"$tmp/err\"\n\
-    case $? in\n\
-      0) vo=$(cat \"$tmp/out\")\n\
-        [ -n \"$vo\" ] || vo=$(head -c 4096 \"$tmp/err\" | grep -E '[0-9]+[.][0-9]+[.][0-9]+' | head -n 1)\n\
-        if [ -z \"$vo\" ]; then miss=empty; else v=$(printf '%s\\n' \"$vo\" | head -n 5 | tr '\\t\\r\\n' '   '); fi ;;\n\
-      124) miss=late ;;\n\
-      125) miss=busy ;;\n\
-    esac\n\
-    [ -z \"$miss\" ] || printf '%s\\t%s\\n' \"$cmd\" \"$miss\" >>\"$tmp/misses\"\n\
+  if [ \"$prog\" = \"${{cmd##*/}}\" ] && [ -x \"$cmd\" ]; then\n\
+    goat_ask \"$tmp\" \"$(goat_secs 10)\" \"$cmd\"; wait\n\
+    miss=$(cat \"$ga_f.code\" 2>/dev/null)\n\
+    if [ \"$miss\" = 0 ]; then\n\
+      vo=$(cat \"$ga_f.out\")\n\
+      [ -n \"$vo\" ] || vo=$(head -c 4096 \"$ga_f.err\" | grep -E '[0-9]+[.][0-9]+[.][0-9]+' | head -n 1)\n\
+      if [ -z \"$vo\" ]; then miss=empty; else v=$(printf '%s\\n' \"$vo\" | head -n 5 | tr '\\t\\r\\n' '   '); fi\n\
+    fi\n\
   fi\n\
   printf 'CAND\\t%s\\t%s\\t%s\\t%s\\t%s\\n' \"$rt\" \"$src\" \"$cmd\" \"$real\" \"$v\"\n\
-  [ -z \"$miss\" ] || printf 'MISS\\t%s\\t%s\\n' \"$cmd\" \"$miss\"\n\
+  case \"$miss\" in empty|late|busy) printf 'MISS\\t%s\\t%s\\n' \"$cmd\" \"$miss\" ;; *) miss= ;; esac\n\
   case \"$real\" in\n\
     */lib/node_modules/*)\n\
       pre=${{real%%/lib/node_modules/*}}\n\
       npm_ok=0; rep=; w=0\n\
       if [ -x \"$pre/bin/npm\" ]; then\n\
         npm_ok=1\n\
-        rep=$(PATH=\"$pre/bin:$PATH\" \"$pre/bin/npm\" prefix -g </dev/null 2>/dev/null | head -n 1)\n\
+        rep=$(PATH=\"$pre/bin:$PATH\" npm_prefix \"$pre/bin/npm\")\n\
         rep_real=$(resolve \"$rep\") && rep=$rep_real\n\
       fi\n\
       path_npm=$(command -v npm 2>/dev/null || true)\n\
@@ -311,11 +337,11 @@ if [ -n \"$login_path\" ]; then\n\
   done\n\
 fi\n\
 for pair in {programs}; do\n\
-  rt=${{pair%%:*}}; prog=${{pair#*:}}; v=\n\
+  rt=${{pair%%:*}}; prog=${{pair#*:}}\n\
   p=$(command -v \"$prog\" 2>/dev/null || true)\n\
   case \"$p\" in /*) ;; *) continue ;; esac\n\
   emit \"$rt\" path \"$p\" \"$prog\"\n\
-  path_v=$v; tries=0; seen=0\n\
+  path_v=$v${{miss#empty}}; tries=0; seen=0\n\
   set -f; old_ifs=$IFS; IFS=:\n\
   for d in $PATH; do\n\
     c=\"$d/$prog\"\n\
@@ -324,8 +350,7 @@ for pair in {programs}; do\n\
       cr=$(resolve \"$c\") || cr=\n\
       printf 'ALSO\\t%s\\t%s\\t%s\\n' \"$rt\" \"$c\" \"$cr\"\n\
       if [ \"$seen\" = 1 ] && [ \"$tries\" -lt 4 ] && [ -z \"$path_v\" ]; then\n\
-        v=\n\
-        emit \"$rt\" next \"$c\" \"$prog\"; tries=$((tries + 1)); path_v=$v\n\
+        emit \"$rt\" next \"$c\" \"$prog\"; tries=$((tries + 1)); path_v=$v${{miss#empty}}\n\
       fi\n\
     fi\n\
   done\n\
@@ -343,7 +368,7 @@ for app in {apps}; do [ -d \"$app\" ] && lc_skip=1; done\n\
   case \"$lc_seen\" in *\"|$lc|\"*) continue ;; esac\n\
   lc_seen=\"$lc_seen|$lc|\"\n\
   emit {OPENCODEX} child \"$lc\" ocx-child\n\
-  [ -n \"$tmp\" ] || continue\n\
+  [ -n \"$tmp\" ] && [ -z \"${{miss#empty}}\" ] || continue\n\
   goat_within \"$(goat_secs 5)\" \"$lc\" status --json >\"$tmp/child\" 2>/dev/null\n\
   st=$(head -c 8192 \"$tmp/child\" | tr '\\t\\r\\n' '   ')\n\
   printf 'CHILD\\t%s\\t%s\\n' \"$lc\" \"$st\"\n\
@@ -356,7 +381,7 @@ for app in {apps}; do\n\
 done\n\
 npm_cmd=$(command -v npm 2>/dev/null || true)\n\
 if [ -n \"$npm_cmd\" ]; then\n\
-  npre=$(\"$npm_cmd\" prefix -g </dev/null 2>/dev/null | head -n 1)\n\
+  npre=$(npm_prefix \"$npm_cmd\")\n\
   case \"$npre\" in /*) ;; *) npre= ;; esac\n\
   if [ -z \"$npre\" ]; then\n\
     nreal=$(resolve \"$npm_cmd\") || nreal=\n\

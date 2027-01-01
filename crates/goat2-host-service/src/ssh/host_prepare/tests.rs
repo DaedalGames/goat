@@ -1069,23 +1069,37 @@ fn provider_diagnosis_finds_clis_outside_the_non_interactive_path() {
         ),
         "{cmd}"
     );
+    assert!(cmd.contains("\nprobe_secs=$(goat_secs 5)\n"), "{cmd}");
     let home = tempfile::tempdir().unwrap();
-    let fake = |dir: &str, name: &str, version: &str| {
+    let fake = |dir: &str, name: &str, script: &str| {
         let dir = home.path().join(dir);
         std::fs::create_dir_all(&dir).unwrap();
         let cli = dir.join(name);
-        std::fs::write(&cli, format!("#!/bin/sh\necho '{version}'\n")).unwrap();
+        std::fs::write(&cli, format!("#!/bin/sh\n{script}\n")).unwrap();
         std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
     };
     // Every other CLI is found first in ~/.local/bin, so no real program on this machine runs.
+    let runs = "echo runs >>\"$HOME/log\"";
     for name in PROVIDER_CLIS.iter().filter(|n| **n != "ocx") {
-        fake(".local/bin", name, "fake 1.0.0");
+        fake(".local/bin", name, &format!("{runs}; echo fake 1.0.0"));
     }
-    fake(".bun/bin", "ocx", "ocx 9.9.9");
+    fake(".bun/bin", "ocx", &format!("{runs}; echo ocx 9.9.9"));
+    // One never answers. A second is over when all six run, so its time is over soon after that.
+    fake(
+        ".local/bin",
+        "claude",
+        &format!("{runs}; exec /bin/sleep 99"),
+    );
+    let second = "until [ $(wc -l <\"$HOME/log\") -ge 6 ]; do /bin/sleep 0.1; done";
+    let sleep = format!("[ $1 = 1 ] || exec /bin/sleep $1\n{second}");
+    fake(".local/bin", "sleep", &sleep);
     let diagnosed = diagnose_providers(home.path(), &cmd);
-    let ocx = diagnosed.iter().find(|d| d.provider == "ocx").unwrap();
-    assert!(ocx.installed && ocx.healthy, "{ocx:?}");
-    assert_eq!(ocx.version.as_deref(), Some("ocx 9.9.9"));
+    let of = |name: &str| diagnosed.iter().find(|d| d.provider == name).unwrap();
+    assert!(of("ocx").installed && of("ocx").healthy, "{diagnosed:?}");
+    assert_eq!(of("ocx").version.as_deref(), Some("ocx 9.9.9"));
+    assert!(!of("claude").healthy, "{diagnosed:?}");
+    let silent = Some("no answer within 60 s");
+    assert_eq!(of("claude").detail.as_deref(), silent);
 }
 
 #[cfg(unix)]

@@ -294,20 +294,28 @@ impl LiveFleetBackend {
         Ok(cmd)
     }
 
+    /// [Self::runtime_command] for a script that only reads. On another machine it ends itself, because what stops here is only ssh.
+    pub(super) fn reading_command(
+        &self,
+        target: &FleetTarget,
+        script: &str,
+        timeout: Duration,
+    ) -> Result<Command, String> {
+        if target.is_local {
+            return self.runtime_command(target, script);
+        }
+        self.runtime_command(target, &runtime_install::ends_itself(script, timeout))
+    }
+
     /// Runs a read-only runtime script (probe, version, role), stopped at `timeout`. On this machine it starts whatever has the
-    /// name of a runtime, which agents can have put there, so with a Vault fence it runs behind it. On another machine the script
-    /// ends itself, because what stops here is only ssh.
+    /// name of a runtime, which agents can have put there, so with a Vault fence it runs behind it.
     pub(super) async fn run_runtime_script(
         &self,
         target: &FleetTarget,
         script: &str,
         timeout: Duration,
     ) -> Result<ScriptOutput, String> {
-        let mut cmd = if target.is_local {
-            self.runtime_command(target, script)?
-        } else {
-            self.runtime_command(target, &runtime_install::ends_itself(script, timeout))?
-        };
+        let mut cmd = self.reading_command(target, script, timeout)?;
         cmd.kill_on_drop(true);
         // For another machine this is ssh, which runs what files of the person name ([crate::ssh::host_key]).
         let output = goat2_host_kit::fenced_start::output_behind_fence(&mut cmd);
