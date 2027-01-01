@@ -535,6 +535,7 @@ impl Probe {
         let Some(unit) = policy::scope_of(&path, host, agent) else {
             return Ok(None);
         };
+        let agent_started = start_time(agent);
         let in_scope = |pid: &u32| {
             cgroup_of(*pid).is_some_and(|path| path.split('/').any(|part| part == unit))
         };
@@ -554,6 +555,10 @@ impl Probe {
         let mut why = "its commands keep starting processes".to_owned();
         for _ in 0..KEEP_ROUNDS {
             let left = waiting();
+            // Without the agent, its own programs look like something that it left running.
+            if ended(agent) || !same_process(agent, agent_started) {
+                return Err("the agent ended meanwhile".to_owned());
+            }
             let Some(&(first, started)) = left.first() else {
                 return Ok(scope);
             };

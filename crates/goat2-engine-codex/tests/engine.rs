@@ -1491,18 +1491,19 @@ async fn what_a_command_left_running_outlives_the_idle_stop() {
 
     let line = std::fs::read_to_string(&left).unwrap();
     let (pid, scope) = line.trim().split_once(' ').unwrap();
-    let exists = |path: String| std::path::Path::new(&path).exists();
     let gone = async {
-        while exists(format!("/sys/fs/cgroup{scope}")) {
+        while std::path::Path::new(&format!("/sys/fs/cgroup{scope}")).exists() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     };
     let ended = tokio::time::timeout(Duration::from_secs(10), gone).await;
-    let runs = exists(format!("/proc/{pid}"));
+    // One that ended with Codex can still be listed, in the scope of Codex.
+    let now = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).unwrap_or_default();
     // SAFETY: a plain signal to the process that the script started, which sleeps for a minute.
     unsafe { libc::kill(pid.parse().unwrap(), libc::SIGKILL) };
     assert!(scope.contains("/goat2-agent-") && ended.is_ok(), "{line}");
-    assert!(runs, "it ended with Codex");
+    let has_its_own = now.contains("/goat2-agent-") && !now.contains(scope);
+    assert!(has_its_own, "it ended with Codex: {now:?}");
 }
 
 fn terminals_list(id: u64, thread: &str, data: Value) -> [Entry; 2] {

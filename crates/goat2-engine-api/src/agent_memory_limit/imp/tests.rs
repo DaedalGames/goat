@@ -338,7 +338,7 @@ async fn an_owned_scope_stops_while_placing_is_suspended() {
 }
 
 /// A manager that refuses leaves everything where it is and says why, so that the agent is not stopped. What a command put
-/// into a scope of its own is not moved by either.
+/// into a scope of its own is not moved by either. Nor is a program of the agent itself when the agent ends in the middle.
 #[tokio::test(flavor = "multi_thread")]
 async fn what_an_agent_left_running_stays_put_when_it_cannot_move() {
     let _global = GLOBAL.lock().await;
@@ -351,7 +351,19 @@ async fn what_an_agent_left_running_stays_put_when_it_cannot_move() {
         Ok((scope, _)) => scope,
         Err(failure) => panic!("{}", failure.reason),
     };
-    let mut agent = sleeper();
+    let mut agent = Command::new("/bin/sh");
+    agent
+        .args([
+            "-c",
+            "setsid sleep 60 >/dev/null 2>&1 & echo $!; exec >/dev/null; wait",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped());
+    std::os::unix::process::CommandExt::process_group(&mut agent, 0);
+    let mut agent = crate::spawn_guard::spawn_locked(|| agent.spawn()).unwrap();
+    let mut own = String::new();
+    let read = (agent.stdout.take().unwrap()).read_to_string(&mut own);
+    let own: u32 = own.trim().parse().unwrap();
     let scope = adopt(agent.id());
     // Its shell ends at once, so no live parent leads to it any more.
     let mut shell = Command::new("/bin/sh");
@@ -377,11 +389,25 @@ async fn what_an_agent_left_running_stays_put_when_it_cannot_move() {
     let stayed = cgroup_of(left).unwrap_or_default();
     let moved = real.keep_detached(agent.id());
     let now = [left, its_child].map(|pid| cgroup_of(pid).unwrap_or_default());
-    // SAFETY: a plain signal to the session started above, which sleeps for a minute.
-    unsafe { libc::kill(-(left as i32), libc::SIGKILL) };
+
+    let back = real.call(&policy::attach_args(scope.unit(), &[left]));
+    let script = format!(
+        "kill -9 {}\nexec '{}' \"$@\"",
+        agent.id(),
+        real.busctl.as_ref().unwrap().display()
+    );
+    let mut ending = available_with(fake_busctl(dir.path(), &script));
+    ending.bus_env = real.bus_env.clone();
+    let broke_off = ending.keep_detached(agent.id());
+    let own_now = cgroup_of(own).unwrap_or_default();
+    // SAFETY: plain signals to the two sessions started above, which sleep for a minute.
+    unsafe {
+        libc::kill(-(left as i32), libc::SIGKILL);
+        libc::kill(-(own as i32), libc::SIGKILL);
+    }
     let _ = (agent.kill(), agent.wait());
 
-    assert!(attached.is_ok());
+    assert!(read.is_ok() && attached.is_ok() && back.is_ok());
     let why = "systemd refused: Call failed: Access denied";
     assert_eq!(refused, Err(why.to_owned()));
     assert!(stayed.ends_with(scope.unit()), "{stayed}");
@@ -389,6 +415,8 @@ async fn what_an_agent_left_running_stays_put_when_it_cannot_move() {
     assert_ne!(moved, scope);
     assert!(now[0].ends_with(moved.unit()), "{now:?}");
     assert!(now[1].ends_with(apart.unit()), "{now:?}");
+    assert_eq!(broke_off, Err("the agent ended meanwhile".to_owned()));
+    assert!(own_now.ends_with(scope.unit()), "{own_now}");
 }
 
 /// A systemd too old for a property gets the scope without that property and with the memory

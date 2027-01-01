@@ -56,7 +56,7 @@ Baseline `c51068e496c` (2026-12-31).
    move gives an answer within ten seconds. If something could not move, the agent stays too and is looked at again.
    The new scope goes with the host service it is bound to, and under a host that is no service the next host sweeps it.
    Any other stop ends the whole scope of the agent as before. What was moved out earlier is beyond its reach, as on a
-   Mac.
+   Mac. The sweep of Claude by marker (decision 6) still finds it there.
 
 ## Active Branches/SHAs
 

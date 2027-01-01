@@ -247,12 +247,10 @@ pub async fn spare_detached(
         return verdict;
     }
     match session.keep_detached().await {
+        // This took a moment. Work that the engine began by itself meanwhile keeps it.
+        Ok(_) if session.background_work_now().await => IdleVerdict::CheckAgainIn(ttl.unfocused),
         Ok(None) => verdict,
         Ok(Some(scope)) => {
-            // The move took a moment. Work that the engine began by itself meanwhile keeps it.
-            if session.background_work_now().await {
-                return IdleVerdict::CheckAgainIn(ttl.unfocused);
-            }
             let scope = scope.unit();
             tracing::info!(
                 scope,
