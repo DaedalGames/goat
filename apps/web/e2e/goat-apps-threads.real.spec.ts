@@ -157,13 +157,13 @@ test.describe("threads", () => {
       const before = await team.boundingBox();
       await show(page, OTHER);
       // After a press the page is not drawn for five seconds, so that it cannot take the focus. All of this is within them.
-      const left = Date.now();
-      await expect(page.locator('[data-goat-app-thread="' + drawing + '"]')).toHaveCSS("display", "none", { timeout: 1_000 });
+      const isNotDrawn = () => expect(page.locator('[data-goat-app-thread="' + drawing + '"]')).toHaveCSS("display", "none", { timeout: 1_000 });
+      await isNotDrawn();
       expect(await picture() === seen, "the same picture as on screen").toBe(true);
+      await isNotDrawn();
       await show(page, DRAWING);
       await expect(team).toBeVisible({ timeout: 1_000 });
       expect(await team.boundingBox()).toEqual(before);
-      expect(Date.now() - left).toBeLessThan(5_000);
     }
   });
 

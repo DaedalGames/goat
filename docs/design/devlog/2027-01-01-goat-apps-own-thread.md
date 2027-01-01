@@ -65,6 +65,8 @@ browser tab gets its place on the page back and an app does not.
 | critical | 0 | 1 minute | 4 |
 
 - On screen, loading or answering a call: never ended.
+- Asked for within the last minute: never ended, and no other page ends for it. Otherwise pages of other threads could
+  refuse a call its page. For a minute there can be more pages than the limit.
 - Used by an agent in the turn that still runs: not idle. It ends only when there are too many pages, after the others.
 - Input that is not saved: not idle, and memory pressure does not end it. Only more than 12 pages do, the one that was
   used longest ago first.
