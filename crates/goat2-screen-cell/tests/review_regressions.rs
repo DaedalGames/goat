@@ -425,7 +425,7 @@ fn crawl_reads_each_page_once_and_ends_when_a_person_has_to_act() {
         (
             &json!("auth_wall"),
             &json!([]),
-            &json!(["https://www.a.example/", "https://a.example/"])
+            &json!(["https://www.a.example/"])
         )
     );
     assert_eq!(

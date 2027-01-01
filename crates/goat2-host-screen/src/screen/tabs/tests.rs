@@ -3679,9 +3679,7 @@ async fn df804_list_tabs_fast_fails_within_bounded_timeout_instead_of_hanging_30
     for (args, most) in [(json!({}), 15), (json!({"limitMs": 1000}), 2)] {
         let start = tokio::time::Instant::now();
         let ctx = super::TabCallCtx {
-            run_id: "r1",
             turn_id: "turn-df804",
-            cell_id: "c1",
             ..direct_ctx_until(16_384, start + std::time::Duration::from_secs(30))
         };
         let (body, may_have_landed) = direct
