@@ -771,6 +771,14 @@ impl Runner {
                 })?;
 
                 let tid = card.id;
+                // Before its first message, so that no call of its agent comes earlier.
+                let noted = (self.store().lock().unwrap_or_else(|p| p.into_inner()))
+                    .pass_on_origin(&task.id, tid.as_str());
+                if let Err(err) = noted {
+                    let failed_run = mk_failed(Some(tid.as_str().to_owned()), &err.to_string());
+                    self.record_failed_firing(host, &task, now_ms, failed_run, automatic, true);
+                    return Err(err);
+                }
                 let persist_bound = if task.fresh_session {
                     Some(tid.as_str().to_owned())
                 } else {

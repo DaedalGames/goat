@@ -168,6 +168,7 @@ impl Host {
                 let creator = ScheduleCreator {
                     model_selection: project.default_model_selection,
                     runtime_mode: Some(ceiling),
+                    is_outside: true,
                     ..Default::default()
                 };
                 match self.schedule_create_as(a, id, None, creator) {
@@ -182,7 +183,7 @@ impl Host {
                     Some(refused) => refused,
                     None => {
                         self.peer_schedule_effect(&a.scheduled_task_id.clone(), async {
-                            self.schedule_update_as(a, None, ceiling, None, false)
+                            self.schedule_update_as(a, None, ceiling, None, false, true)
                         })
                         .await
                     }
@@ -281,7 +282,7 @@ impl Host {
             self.bot_binding(req.bound_thread_id.as_deref()),
             thread.as_ref(),
         )?;
-        self.inner.bot.scheduled_tasks().create_task(req)
+        (self.inner.bot.scheduled_tasks()).create_task_of(req, creator.is_outside)
     }
 
     /// Changes a scheduled task for a caller in `caller_mode`: the local `schedule.update` (its
@@ -295,6 +296,7 @@ impl Host {
         caller_mode: goat2_contracts::RuntimeMode,
         bind_to: Option<&ThreadId>,
         person_asked: bool,
+        is_outside: bool,
     ) -> SurfaceResult {
         // Enforce privilege ceiling before modifying prompt, schedule, binding, or enabling:
         // a restricted thread must never escalate by editing a higher-privilege task.
@@ -399,6 +401,11 @@ impl Host {
             None
         };
 
+        // A script alone may be somebody else's. Only a new prompt of the owner makes the task theirs again.
+        let is_outside = match is_outside {
+            true => (args.prompt.is_some() || args.gate_script.is_some()).then_some(true),
+            false => args.prompt.is_some().then_some(false),
+        };
         let trigger = schedule_update_trigger(args.schedule.as_ref(), &existing.schedule);
         let req = crate::scheduled_tasks::UpdateTaskRequest {
             id: args.scheduled_task_id,
@@ -418,6 +425,7 @@ impl Host {
             gate_script: args.gate_script,
             gate_timeout_ms: args.gate_timeout_ms,
             webhook_routing_patch: trigger.webhook_routing_patch,
+            is_outside,
             ..window
         };
         let protected = self.bot_binding(existing.bound_thread_id.as_deref())
@@ -479,4 +487,6 @@ pub struct ScheduleCreator {
     pub runtime_mode: Option<goat2_contracts::RuntimeMode>,
     pub cwd: Option<String>,
     pub project_id: Option<String>,
+    /// Not the owner nor an agent of theirs, or nobody can say.
+    pub is_outside: bool,
 }

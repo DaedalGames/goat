@@ -58,8 +58,8 @@ async fn bridge_server() -> (String, Arc<Mutex<Vec<String>>>) {
 
 /// The owner's agent sets a bridge up without a window: an app from a folder, its secrets from the Vault, its server and
 /// its webhook. A message wakes the owner's bot, which reads and answers through the server. A wrong signature, the
-/// Vault fence, a worker, a client from outside and whatever that client has a part in get nowhere, and the secrets are in
-/// nothing GOAT says or keeps.
+/// Vault fence, a client from outside and its threads get nowhere. What such a client writes into the owner's own
+/// full-access run lets that run use the app, and change nothing. The secrets are in nothing GOAT says or keeps.
 #[tokio::test]
 async fn a_bridge_wakes_the_owners_bot_which_answers_through_it() {
     const READ: &str = "app.bridge.receive_messages";
@@ -236,7 +236,41 @@ async fn a_bridge_wakes_the_owners_bot_which_answers_through_it() {
     r.says(&fork, "go on").await;
     let at_fork = r.agent_of(&fork).await;
     others.push(("fork", at_fork.clone()));
-    // A message of theirs closes the owner's own thread for the run that it reaches, and no longer.
+    // A schedule begins a thread that names nobody. It is of whoever gave the schedule its prompt last.
+    let scheduled = async |by: &McpGrant, title: &str, rewritten_by: &[&McpGrant]| {
+        let task = json!({
+            "title": title, "prompt": "go", "bindToCurrentThread": false, "clientRequestId": title,
+            "schedule": {"type": "interval", "everyMs": 3_600_000}
+        });
+        let task = r.mcp(by, "schedule.create", task).await.unwrap()["scheduledTaskId"].clone();
+        for (n, writer) in rewritten_by.iter().enumerate() {
+            let key = format!("{title} {n}");
+            let update = json!({"scheduledTaskId": task, "prompt": key});
+            r.mcp(writer, "schedule.update", update).await.unwrap();
+        }
+        let run = json!({"taskId": task, "clientRequestId": format!("run {title}")});
+        let run = r.mcp(by, "schedule.run", run).await.unwrap();
+        let agent = r
+            .agent_of(&ThreadId::new(run["threadId"].as_str().unwrap()))
+            .await;
+        // Its thread stays what it is without the task.
+        let delete = json!({"scheduledTaskId": task});
+        r.mcp(by, "schedule.delete", delete).await.unwrap();
+        agent
+    };
+    let theirs_by_making = scheduled(&at_theirs, "made by them", &[]).await;
+    others.push(("made by them", theirs_by_making));
+    let theirs_by_writing = scheduled(&r.grant, "written by them", &[&at_theirs]).await;
+    others.push(("written by them", theirs_by_writing));
+    for rewritten_by in [&[][..], &[&at_theirs, &r.grant]] {
+        let title = format!("own, rewritten {}", rewritten_by.len());
+        let own = scheduled(&r.grant, &title, rewritten_by).await;
+        let read = r.mcp(&own, READ, json!({})).await;
+        assert!(read.is_ok(), "{title}: {read:?}");
+        let removed = manage(&own, "uninstall", remove()).await;
+        assert_eq!(removed, Err("not_allowed".into()), "{title}");
+    }
+    // A message of theirs keeps the run of the owner's own thread that it reaches from managing apps, and no longer.
     let (mine, _) = start_thread_with_options(host, codex, "mine", &cwd, full(), None, None).await;
     let agent = r.agent_of(&mine).await;
     let list = async |agent: &McpGrant| r.mcp(agent, "goat_apps.list", json!({})).await;
@@ -256,7 +290,7 @@ async fn a_bridge_wakes_the_owners_bot_which_answers_through_it() {
         r.once(|| (steers() > n).then_some(())).await;
         assert_eq!(list(&agent).await, Err("not_allowed".into()));
         let read = r.mcp(&agent, READ, json!({})).await;
-        assert_eq!(read, Err("app_not_available".into()));
+        assert!(read.is_ok(), "using an app goes on: {read:?}");
         let beside = side_chat(&format!("theirs-{n}")).await;
         assert_eq!(beside, Err("not_allowed".into()));
         // It may put its words into what the owner queued. Then that does not count as the owner's any more.
@@ -311,6 +345,14 @@ async fn a_bridge_wakes_the_owners_bot_which_answers_through_it() {
         assert_eq!(list(other).await, refused, "{name}");
         let removed = manage(other, "uninstall", remove()).await;
         assert_eq!(removed, refused, "{name}");
+        let read = r.mcp(other, READ, json!({})).await;
+        let open = manage(other, "open", remove()).await;
+        let (reads, opens) = match *name {
+            // A worker of the owner uses apps as the owner's agent does. This one has no window to open.
+            "worker" => (None, "app_has_no_page"),
+            _ => (Some("app_not_available".to_owned()), reason),
+        };
+        assert_eq!((read.err(), open), (reads, Err(opens.into())), "{name}");
     }
     let refused = r.mcp(&outside, SEND, send).await;
     assert_eq!(refused, Err("app_not_available".into()));
