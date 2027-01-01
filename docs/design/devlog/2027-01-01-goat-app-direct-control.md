@@ -87,6 +87,14 @@ Before that, agents of two threads in the same app had waited for each other, be
 - With a web server for development (`GOAT2_WEB_URL`) the views do not load.
 - Whether a select box or a file field that an agent presses opens a menu of the system, which could take the keyboard.
 
+- A page has to live on for a few seconds after it was closed or left, until its writes are quiet. Today an edit that Canvas answered with
+  ok is lost when its page ends at once, with an iframe and with a view (the view was not tried). The fix for iframes is built in another
+  lane. Main ends a view in `end` in `AppPageViews.ts`, and has to wait for the same signal there. The wait needs a limit, and such a page
+  is hidden, reaches no agent and has no keyboard.
+
+Measured from the answer until the store has the edit, with GOAT Canvas on Linux: 0.9 s in an iframe on screen, 1.8 to 1.9 s in an iframe
+out of sight, and 0.89 to 1.02 s in a view out of sight.
+
 ## Checks on macOS, for whoever runs them
 
 NOT RUN. The keys and presses for macOS (`apps/web/e2e/support/realInput.swift`) were written on Linux and never compiled or used on a Mac.
