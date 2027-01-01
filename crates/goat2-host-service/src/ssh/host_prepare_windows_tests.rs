@@ -573,7 +573,8 @@ fn the_windows_provider_diagnosis_reports_what_goat2_host_can_start() {
             .unwrap(),
     );
     let default = Some(".COM;.EXE;.BAT;.CMD");
-    let run = run_in_windows_powershell(&diagnosis, dir.path(), &[npm.clone()], default);
+    let run =
+        run_in_windows_powershell(&diagnosis, dir.path(), std::slice::from_ref(&npm), default);
     assert!(run.status.success(), "{run:?}");
     let stdout = String::from_utf8_lossy(&run.stdout);
     let line = |cli: &str| {
