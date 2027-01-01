@@ -23,6 +23,7 @@
 // Adapted from GOAT v1 @ 916b5ccc1b2: the cell-budget rule of apps/server/src/screenCode/PreviewTargetHost.ts:763-773
 // (input operations carry the cell's remaining budget to the browser broker). No Electron imports: runs under
 // node --test.
+import { isForAppPage, mayUseInAppPage } from "../appPages/appPageRelay.ts";
 import { cancelRelayRequest, deadlineClock, relayRequestSeq, settleRelayRequest, type AgentTabRef, type AutomationEvent, type AutomationPort, type AutomationReceipt, type AutomationRefusal } from "../preview/automation/AutomationPort.ts";
 import { diffObservations, scopeObservation, type Observation } from "../preview/automation/Observation.ts";
 import type { ScreenTabOutcome } from "./ScreenTabOps.ts";
@@ -136,6 +137,8 @@ export interface ScreenRelayDeps {
     /** Every open agent tab as a state event; without it the host is not told which tabs are left after a reconnect. */
     openAgentTabs?(): ReadonlyArray<{ readonly threadKey: string; readonly event: AutomationEvent }>;
   };
+  /** The same for the pages of apps, when this desktop shows them in views of their own. */
+  readonly appPages?: ScreenRelayDeps["automation"] | undefined;
   readonly connect: (url: string, options?: RelayConnectOptions) => RelaySocket;
   /** A display label for this machine (attach.machine). */
   readonly machine: string;
@@ -509,10 +512,11 @@ export function createScreenRelay(deps: ScreenRelayDeps) {
     cancelRelayRequest(id);
   };
   /** This connection's ports, one per thread, with their event subscriptions. */
-  const ports = new Map<string, { readonly port: AutomationPort; readonly off: () => void }>();
+  const browserPorts = new Map<string, { readonly port: AutomationPort; readonly off: () => void }>();
+  const appPorts: typeof browserPorts = new Map();
   const sentFaviconByTab = new Map<string, string>();
 
-  const closePorts = () => { for (const { port, off } of ports.values()) { off(); port.dispose(); } ports.clear(); };
+  const closePorts = () => { for (const ports of [browserPorts, appPorts]) { for (const { port, off } of ports.values()) { off(); port.dispose(); } ports.clear(); } };
   const cancelTimer = () => { if (timer !== null) clearTimer(timer); timer = null; };
   const cancelLiveness = () => { if (livenessTimer !== null) clearTimer(livenessTimer); livenessTimer = null; };
   const armLiveness = (own: RelaySocket, delayMs: number) => {
@@ -566,10 +570,11 @@ export function createScreenRelay(deps: ScreenRelayDeps) {
       backoff = Math.min(backoff * 2, retry.max);
     }
   };
-  const portFor = (own: RelaySocket, threadKey: string): AutomationPort => {
+  const portFor = (own: RelaySocket, threadKey: string, source = deps.automation): AutomationPort => {
+    const ports = source === deps.automation ? browserPorts : appPorts;
     const existing = ports.get(threadKey);
     if (existing) return existing.port;
-    const port = deps.automation.portFor(threadKey);
+    const port = source.portFor(threadKey);
     const off = port.subscribe((event) => {
       // A lost event may be a takeover: detach the relay so every host owner becomes unknown.
       if (event.kind === "overflow") {
@@ -590,11 +595,13 @@ export function createScreenRelay(deps: ScreenRelayDeps) {
    * followed from here on, so a tab that closes before the host asks about its thread is still reported.
    */
   const listTabs = (own: RelaySocket) => {
-    for (const { threadKey, event } of deps.automation.openAgentTabs?.() ?? []) {
-      portFor(own, threadKey);
-      const frame = eventFrame(threadKey, event);
-      if (frame) send(own, frame);
-      if (socket !== own) return;
+    for (const source of [deps.automation, ...(deps.appPages ? [deps.appPages] : [])]) {
+      for (const { threadKey, event } of source.openAgentTabs?.() ?? []) {
+        portFor(own, threadKey, source);
+        const frame = eventFrame(threadKey, event);
+        if (frame) send(own, frame);
+        if (socket !== own) return;
+      }
     }
     tabsListed = true;
     attachTo?.(own);
@@ -691,11 +698,16 @@ export function createScreenRelay(deps: ScreenRelayDeps) {
       reply(refused("expired"));
       return;
     }
-    const port = portFor(own, threadKey);
+    const reqObj = request as Record<string, unknown>;
+    const inAppPage = isForAppPage(reqObj);
+    if (inAppPage && !deps.appPages) return reply(refused("tab_closed"));
+    if (inAppPage && !mayUseInAppPage(reqObj["op"])) return reply(refused("unsupported_op"));
+    const port = portFor(own, threadKey, inAppPage ? deps.appPages : deps.automation);
+    // A run that ended lets go of the pages of apps as well.
+    if (reqObj["op"] === "release_claimed_tabs" && typeof reqObj["through"] === "string") appPorts.get(threadKey)?.port.releaseClaimedTabs?.(reqObj["through"]);
     const entry = { cancelled: false };
     serving.set(id, entry);
     const clock = () => (entry.cancelled ? Number.POSITIVE_INFINITY : monotonic());
-    const reqObj = request as Record<string, unknown>;
     void serveRequest(port, id, reqObj, deadline, clock, deps.log).then((outcome) => {
       if (serving.get(id) === entry) {
         serving.delete(id);
@@ -852,7 +864,7 @@ export function createScreenRelay(deps: ScreenRelayDeps) {
       case "screen_browser_policy": {
         const policy = attached ? parseAgentBrowserPolicy(frame["policy"]) : null;
         if (policy !== null && installAgentBrowserPolicy(policy)) {
-          void closeDisallowedAgentTabs([...ports.values()].map((entry) => entry.port), policy, deps.log);
+          void closeDisallowedAgentTabs([...browserPorts.values()].map((entry) => entry.port), policy, deps.log);
         }
         return;
       }

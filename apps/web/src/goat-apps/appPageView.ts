@@ -1,0 +1,70 @@
+// The page of an app in the desktop app, which main draws in a view above this window. Here it is an empty slot with the
+// place of the page. The slot says when nothing of GOAT lies over it, and shows a still picture while something does.
+
+export type AppPageViews = NonNullable<NonNullable<Window["goat2Desktop"]>["appPages"]>;
+
+/** Main takes the page away when it has not heard for a second that its place is free. */
+const SAY_AGAIN_MS = 300;
+const PORT = "goat2:app-page-port";
+
+interface Request {
+  readonly page: string;
+  readonly app: string;
+  readonly name: string;
+  readonly thread: string | null;
+  readonly url: string;
+  readonly allowForms: boolean;
+}
+
+/** What the bridge of an iframe needs of it (attachArtifactBridge), for a page that is no part of this document. */
+function frameOf(slot: HTMLElement) {
+  const source = new MessageChannel().port1;
+  const frame = Object.defineProperties(new EventTarget(), { contentWindow: { value: source }, isConnected: { get: () => slot.isConnected } });
+  return { frame: frame as unknown as HTMLIFrameElement, source };
+}
+
+export function attachAppPageView(views: AppPageViews, slot: HTMLElement, request: Request, attachFrame: (frame: HTMLIFrameElement) => (() => void) | undefined): () => void {
+  const { page } = request;
+  const { frame, source } = frameOf(slot);
+  const detach = attachFrame(frame);
+  let free = false;
+  const place = () => {
+    const { x, y, width, height } = slot.getBoundingClientRect();
+    views.place({ page, rect: { x, y, width, height }, free });
+  };
+  const onPort = (event: MessageEvent) => {
+    const data = event.data as { readonly type?: unknown; readonly page?: unknown; readonly bridges?: unknown } | null;
+    if (event.source !== window || data?.type !== PORT || data.page !== page) return;
+    window.dispatchEvent(new MessageEvent("message", { source, origin: "null", data: { type: "goat.bridge.hello", bridges: data.bridges }, ports: [...event.ports] }));
+  };
+  const stopEvents = views.onEvent((event) => {
+    if (event.page !== page) return;
+    if (event.type === "load") frame.dispatchEvent(new Event("load"));
+    if (event.type === "picture" && !free) slot.style.backgroundImage = event.picture ? "url(" + event.picture + ")" : "";
+  });
+  // Chromium says "visible" only when it can guarantee that nothing lies over the slot, whatever drew it. Anything it
+  // does not know counts as covered, and so does no answer.
+  const seen = new IntersectionObserver((entries) => {
+    const last = entries.at(-1) as (IntersectionObserverEntry & { readonly isVisible?: boolean }) | undefined;
+    free = last?.isVisible === true && last.intersectionRatio === 1;
+    slot.dataset.free = String(free);
+    place();
+    if (free) setTimeout(() => { if (free) slot.style.backgroundImage = ""; }, 250);
+  }, { threshold: [0, 1], trackVisibility: true, delay: 100 } as IntersectionObserverInit);
+  const moved = new ResizeObserver(() => { if (free) place(); });
+  const again = setInterval(() => { if (free) place(); }, SAY_AGAIN_MS);
+  window.addEventListener("message", onPort);
+  void views.open(request).then(() => {
+    seen.observe(slot);
+    moved.observe(slot);
+  });
+  return () => {
+    clearInterval(again);
+    seen.disconnect();
+    moved.disconnect();
+    stopEvents();
+    window.removeEventListener("message", onPort);
+    views.close(page);
+    detach?.();
+  };
+}

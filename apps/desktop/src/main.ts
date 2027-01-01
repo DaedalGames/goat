@@ -1,3 +1,4 @@
+import { appPageViewsEnabled } from "./appPages/appPageGuests.ts";
 import { desktopText, desktopPluralId, setDesktopUiStrings, DESKTOP_TEXT_EN, localizeHostBlocked, type DesktopTextId } from "./i18n/desktopText.ts";
 import { isSafeModeLaunch, withSafeAppearance } from "./window/appearanceSafeMode.ts";
 import type { MacPermissionTarget } from "./permissions/MacPermissionHelper.ts";
@@ -621,6 +622,7 @@ ipcMain.on(IPC_CHANNELS.HOST_INFO, (event) => {
     ...endpoint,
     build: { commit: build.commit, branch: build.branch, builtAt: build.builtAt, dirty: build.dirty },
     windowFullscreen: BrowserWindow.fromWebContents(event.sender)?.isFullScreen() === true,
+    appPageViews: appPageViewsEnabled(process.env),
     ...bench?.hostInfo(),
   };
 });

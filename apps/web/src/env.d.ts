@@ -428,6 +428,13 @@ export interface Goat2DesktopBridge {
   readonly threadPopouts?: DesktopThreadPopoutsBridge;
   /** The isolated Files panel document viewer; given only to a page main trusts. */
   readonly docViewer?: DesktopDocViewerBridge;
+  /** The pages of GOAT Apps in views of their own (apps/desktop/src/appPages); given only to a page main trusts. */
+  readonly appPages?: {
+    readonly open: (request: { readonly page: string; readonly app: string; readonly name: string; readonly thread: string | null; readonly url: string; readonly allowForms: boolean }) => Promise<boolean>;
+    readonly close: (page: string) => void;
+    readonly place: (place: { readonly page: string; readonly rect: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }; readonly free: boolean }) => void;
+    readonly onEvent: (listener: (event: { readonly page: string; readonly type: "load" | "gone" } | { readonly page: string; readonly type: "picture"; readonly picture: string | null }) => void) => () => void;
+  };
   readonly platform: string;
   openPermissionGuide?(pane: "screen-recording" | "accessibility", target?: DesktopPermissionGuideTarget): Promise<boolean>;
   openSystemSettings?(pane: "screen-recording" | "accessibility" | "input-monitoring" | "full-disk-access" | "microphone" | "notifications" | "automation", target?: DesktopPermissionGuideTarget): Promise<boolean>;

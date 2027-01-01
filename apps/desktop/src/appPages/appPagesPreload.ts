@@ -1,0 +1,44 @@
+// What GOAT's own window can do with the pages of apps. A port cannot go through the context bridge, so it comes as a message.
+import type { IpcRenderer } from "electron";
+import { APP_PAGE_CLOSE, APP_PAGE_EVENT, APP_PAGE_OPEN, APP_PAGE_PLACE, APP_PAGE_PORT } from "./channels.ts";
+
+export interface AppPageRequest {
+  readonly page: string;
+  readonly app: string;
+  readonly name: string;
+  /** The thread whose agent may use the page, as environment and thread. Null: no agent may. */
+  readonly thread: string | null;
+  readonly url: string;
+  readonly allowForms: boolean;
+}
+export interface AppPagePlace {
+  readonly page: string;
+  readonly rect: { readonly x: number; readonly y: number; readonly width: number; readonly height: number };
+  /** GOAT draws nothing over the rectangle. Main shows the page only for a moment after it last heard this. */
+  readonly free: boolean;
+}
+export type AppPageEvent = { readonly page: string } & ({ readonly type: "load" } | { readonly type: "gone" } | { readonly type: "picture"; readonly picture: string | null });
+export interface AppPagesBridge {
+  readonly open: (request: AppPageRequest) => Promise<boolean>;
+  readonly close: (page: string) => void;
+  readonly place: (place: AppPagePlace) => void;
+  readonly onEvent: (listener: (event: AppPageEvent) => void) => () => void;
+}
+
+export function appPagesBridge(ipc: Pick<IpcRenderer, "invoke" | "send" | "on" | "removeListener">): { readonly appPages: AppPagesBridge } {
+  ipc.on(APP_PAGE_PORT, (event, hello: { readonly page: string; readonly bridges: readonly string[] }) => {
+    window.postMessage({ type: APP_PAGE_PORT, ...hello }, window.location.origin, [...event.ports]);
+  });
+  return {
+    appPages: Object.freeze({
+      open: (request: AppPageRequest) => ipc.invoke(APP_PAGE_OPEN, request) as Promise<boolean>,
+      close: (page: string) => ipc.send(APP_PAGE_CLOSE, page),
+      place: (place: AppPagePlace) => ipc.send(APP_PAGE_PLACE, place),
+      onEvent: (listener: (event: AppPageEvent) => void) => {
+        const heard = (_event: unknown, event: AppPageEvent) => listener(event);
+        ipc.on(APP_PAGE_EVENT, heard);
+        return () => void ipc.removeListener(APP_PAGE_EVENT, heard);
+      },
+    }),
+  };
+}

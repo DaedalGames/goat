@@ -1,3 +1,5 @@
+import type { DesktopPreviewTabState } from "./previewContracts.ts";
+import type { AppPageGuests } from "../appPages/appPageGuests.ts";
 import { redactAxTreePasswords } from "@goat2/browser-core";
 import { createAgentTabIdleThrottle } from "./AgentTabIdleThrottle.ts";
 import { createAnnotationCapture } from "./AnnotationCapture.ts";
@@ -77,8 +79,12 @@ export const createPreviewManager = (
       ensureReady(input: { readonly requestId: string; readonly deadlineAt?: number }): Promise<AgentTabRendererReadyResult>;
       hasReadyRenderer(): boolean;
     };
+    readonly onForwardedShortcuts?: (shortcuts: ReadonlyArray<PreviewForwardedShortcut>) => void;
+    /** This manager holds the pages of apps, and no browser tab. */
+    readonly appPages?: AppPageGuests;
   },
 ) => {
+  const appPages = options?.appPages;
   const egress: AgentEgressOptions = { dnsCheck: true, failClosedOnDnsError: true, ...options?.egress };
   let currentMainWindow: Electron.BrowserWindow | undefined;
   const store = createTabStore(port);
@@ -161,6 +167,7 @@ export const createPreviewManager = (
   const input = createGuestInput({
     port,
     store, keyboardShield,
+    appPages,
     onRecordingInput: (tabId, wc, raw) => recording?.handleGuestInput(tabId, wc, raw),
     resolvePopup: (tabId) => tabs.getPopup(tabId),
     wakeForAgentInput: async (_tabId, wc) => {
@@ -215,6 +222,7 @@ export const createPreviewManager = (
     input,
     screencast,
     mainWindow: () => currentMainWindow,
+    appPages,
     popupPreload: options?.popupPreload,
     popupRegistry: createManagedPopupRegistry({
       onRegister: (record) => recordPopupWebContents(record.openerTabId, record.webContents.id),
@@ -358,6 +366,11 @@ export const createPreviewManager = (
       runAsAgentInput: (opts, fn) => input.withAgentInputInjection(tabId, fn, opts),
     };
   };
+  /** An agent reads the name of an app, and not the address at which the host serves it. */
+  const shownToAgents = (state: DesktopPreviewTabState): DesktopPreviewTabState => {
+    const shown = appPages?.shownAs(state.tabId);
+    return shown && state.navStatus.kind !== "Idle" ? { ...state, navStatus: { ...state.navStatus, ...shown } } : state;
+  };
   const domHelpers = createAutomationDomHelpers(domSession);
   const inPage = createInPageRunner(domSession);
   const automation = createAutomationPorts({
@@ -366,7 +379,7 @@ export const createPreviewManager = (
     tabs: {
       state: (tabId) => {
         const stored = store.get().get(tabId);
-        if (stored) return stored;
+        if (stored) return shownToAgents(stored);
         const popup = tabs.getPopup(tabId);
         return popup ? syntheticPopupTabState(popup, input.isHumanControlling(tabId) ? "human" : "agent") : null;
       },
@@ -404,6 +417,7 @@ export const createPreviewManager = (
           return (options.downloads?.() ?? []).filter((record) => record.webContentsId !== null && ids.has(record.webContentsId));
         },
       } : {}),
+      ...(appPages ? { appPage: (tabId: string) => appPages.shownAs(tabId)?.url ?? null } : {}),
       getPopup: tabs.getPopup,
       adoptPopup: tabs.adoptPopup,
       zoomControl: (runtimeTabId) => {
@@ -412,7 +426,7 @@ export const createPreviewManager = (
         return wc && !wc.isDestroyed() ? { getZoomFactor: () => wc.getZoomFactor(), setZoomFactor: (f) => wc.setZoomFactor(f) } : null;
       },
       subscribe: (listener) => {
-        const unsubStore = store.subscribe(listener);
+        const unsubStore = store.subscribe((tabId, state) => listener(tabId, shownToAgents(state)));
         const unsubPopup = input.subscribePopupController((popupTabId, controller) => {
           const popup = tabs.getPopup(popupTabId);
           const state = popup ? syntheticPopupTabState(popup, controller === "human" ? "human" : "none") : null;
@@ -712,6 +726,7 @@ export const createPreviewManager = (
         return true;
       },
       wake: ({ deadlineAt, ...request }) => {
+        if (appPages) return false; // the host has the page opened before an agent asks for it
         const deadline = rendererDeadline(deadlineAt);
         if (deadline === null) return false;
         emitAgentTab({ action: "wake", ...request, ...deadline });
@@ -800,8 +815,10 @@ export const createPreviewManager = (
       currentMainWindow === undefined || currentMainWindow.isDestroyed()
         ? undefined
         : currentMainWindow.webContents,
-    setForwardedShortcuts: (shortcuts: ReadonlyArray<PreviewForwardedShortcut>): void =>
-      input.setForwardedShortcuts(shortcuts),
+    setForwardedShortcuts: (shortcuts: ReadonlyArray<PreviewForwardedShortcut>): void => {
+      input.setForwardedShortcuts(shortcuts);
+      options?.onForwardedShortcuts?.(shortcuts);
+    },
     createTab: (tabId: string, defaults?: DesktopPreviewTabDefaults) => tabs.createTab(tabId, defaults),
     recordPageNotice: tabs.recordPageNotice,
     closeTab,

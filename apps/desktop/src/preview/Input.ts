@@ -1,3 +1,4 @@
+import type { AppPageGuests } from "../appPages/appPageGuests.ts";
 import type { AgentKeyboardShield } from "./AgentKeyboardShield.ts";
 import { createBackgroundPointerGuard } from "./backgroundPointerGuard.ts";
 import { matchesKeybindingShortcut } from "@goat2/client/keybinding-shortcut";
@@ -219,8 +220,10 @@ export const createGuestInput = (deps: {
   readonly wakeForAgentInput?: (tabId: string, wc: Electron.WebContents) => Promise<void>;
   readonly keyboardShield?: AgentKeyboardShield;
   readonly wallNow?: () => number;
+  readonly appPages?: AppPageGuests | undefined;
 }) => {
   const { port, store, keyboardShield } = deps;
+  const hostOf = (wc: Electron.WebContents): Electron.WebContents | null => (deps.appPages ? deps.appPages.ownerOf(wc) : wc.hostWebContents);
   const wallNow = deps.wallNow ?? (() => Date.now());
   const hostPlatform = port.platform;
   let forwardedShortcuts: ReadonlyArray<PreviewForwardedShortcut> = [];
@@ -622,7 +625,7 @@ export const createGuestInput = (deps: {
       // Only local keyboard events hit before-input-event (agent CDP/widget input bypasses it).
       if (keyboardShield?.shields(tabId)) {
         event.preventDefault();
-        const host = wc.hostWebContents;
+        const host = hostOf(wc);
         const forwarded = input.type === "keyDown" && !input.isAutoRepeat && forwardedCommandOf(input);
         if (forwarded && host && !host.isDestroyed()) forwardPreviewCommand(host, forwarded.command);
         return;
@@ -644,7 +647,7 @@ export const createGuestInput = (deps: {
       const imeComposing = isImeComposingInput(input);
       if (!input.meta && !input.control && imeComposing) return;
       syncMenuShortcuts(wc, input);
-      const host = wc.hostWebContents;
+      const host = hostOf(wc);
       const forwarded =
         input.type === "keyDown" &&
         host &&
@@ -657,6 +660,8 @@ export const createGuestInput = (deps: {
         if (!input.isAutoRepeat) forwardPreviewCommand(host, forwarded.command);
         return;
       }
+      // An app that loads again would lose what it has open. GOAT has a button for it.
+      if (deps.appPages) return;
       if (isPreviewHardReloadShortcut(input, hostPlatform)) {
         event.preventDefault();
         if (input.isAutoRepeat) return;
@@ -676,7 +681,7 @@ export const createGuestInput = (deps: {
       }
     };
     const unhandledShortcut = (event: Electron.IpcMainEvent, input: unknown) => {
-      const host = wc.hostWebContents;
+      const host = hostOf(wc);
       if (event.senderFrame !== wc.mainFrame || !host || host.isDestroyed() || !holdsKeyboardFocus(wc))
         return;
       const keys = decodePageShortcut(input);

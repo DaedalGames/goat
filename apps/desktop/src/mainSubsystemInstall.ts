@@ -21,6 +21,8 @@ import {
   systemPreferences,
   webContents,
 } from "electron";
+import { appPageViewsEnabled } from "./appPages/appPageGuests.ts";
+import { installAppPages } from "./appPages/installAppPages.ts";
 import type { DesktopPowerGuard } from "./app/DesktopPowerGuard.ts";
 import { desktopText } from "./i18n/desktopText.ts";
 import type { HostSupervisor } from "./hostSupervisor.ts";
@@ -161,19 +163,27 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
     mainWindow,
     notice: (webContentsId, message) => previewManager.recordPageNotice(webContentsId, message),
   });
+  const previewPort: Parameters<typeof createPreviewManager>[0] = {
+    fromId: (id) => webContents.fromId(id),
+    platform: process.platform,
+    windowInBackground: guestWindowInBackground,
+    now: () => Date.now(),
+    setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
+    clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+    log,
+    imageFromBuffer: (buffer) => nativeImage.createFromBuffer(Buffer.from(buffer)),
+  };
+  const appPages = appPageViewsEnabled(process.env)
+    ? installAppPages({
+        dist: join(deps.popupPreload, "../.."), applicationUrl: deps.applicationUrl, trustedInvoke, log, port: previewPort, options: { backgroundThrottling },
+        windowOf: (contents) => liveAppWindows().find((win) => win.webContents === contents) ?? null,
+      })
+    : undefined;
   const previewManager = createPreviewManager(
-    {
-      fromId: (id) => webContents.fromId(id),
-      platform: process.platform,
-      windowInBackground: guestWindowInBackground,
-      now: () => Date.now(),
-      setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
-      clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
-      log,
-      imageFromBuffer: (buffer) => nativeImage.createFromBuffer(Buffer.from(buffer)),
-    },
+    previewPort,
     {
       backgroundThrottling,
+      onForwardedShortcuts: (shortcuts) => appPages?.setForwardedShortcuts(shortcuts),
       popupPreload: deps.popupPreload,
       agentTabHost,
       onGuestPromptReset: (webContentsId) => getPromptBridge().cancelForWebContents(webContentsId),
@@ -253,6 +263,7 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
     permissionGuideAvailable: packagedGuideAvailable(process.platform, app.isPackaged),
     canHostTabs: () => agentTabHost.canHostTabs(),
     automation: previewManager.automation,
+    appPages: appPages?.automation,
     connect: connectRelayWebSocket,
     machine: hostname(),
     log,

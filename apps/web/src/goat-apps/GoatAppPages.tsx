@@ -12,6 +12,7 @@ import { isHostedWeb } from "../hosted/hostedHttp.ts";
 import { useWebT } from "../i18n/index.ts";
 import { useStableCallback } from "../lib/useLatest.ts";
 import { attachPage, isInjected, openPage, type PageSession } from "./appPageFrame.ts";
+import { attachAppPageView } from "./appPageView.ts";
 import { appPageOpened, noteAppPageFailed, reloadAppPage, startAppPages, useAppPages, type AppPage } from "./appPages.ts";
 import { closeGoatAppRender, resolveAppsHttpTransport } from "./appsApi.ts";
 import { keepTypingFocus } from "./keepTypingFocus.ts";
@@ -68,7 +69,7 @@ function HostedAppPage({ page }: { readonly page: AppPage }) {
 function LoadedAppPage({ page }: { readonly page: AppPage }) {
   const { app } = page;
   const t = useWebT();
-  const { shown, openError, openRender, resolvedRenderSrc, attachSession, attachFrame } = useAppRender(page);
+  const { shown, openError, openRender, resolvedRenderSrc, attachSession, attachFrame, attachView } = useAppRender(page);
   return (
     <div ref={attachSession} className="goat-app-page-body">
       {openError ? (
@@ -81,6 +82,9 @@ function LoadedAppPage({ page }: { readonly page: AppPage }) {
             </button>
           </div>
         </div>
+      ) : openRender && resolvedRenderSrc && appViews(page) ? (
+        <div key={openRender.frameGeneration} ref={attachView} className="goat-app-iframe goat-app-view" data-goat-app-frame={app.manifest.id}
+          data-shown={shown ? "true" : "false"} role="group" aria-label={app.manifest.name}/>
       ) : openRender && resolvedRenderSrc ? (
         <iframe key={openRender.frameGeneration} ref={attachFrame}
           className="goat-app-iframe" data-goat-app-frame={app.manifest.id}
@@ -92,6 +96,9 @@ function LoadedAppPage({ page }: { readonly page: AppPage }) {
     </div>
   );
 }
+
+/** Where main draws the page, in the desktop app. A page that GOAT writes into a shell itself stays an iframe. */
+const appViews = (page: AppPage) => (isHostedWeb() || isInjected(page) ? undefined : window.goat2Desktop?.appPages);
 
 function useAppRender(page: AppPage) {
   const { id, app, load } = page;
@@ -144,5 +151,12 @@ function useAppRender(page: AppPage) {
     ? attachPage(iframe, page, openRender, session.current, { shown: () => setShown(true), failed, paused: t("goatApps.sidebar.paused") })
     : undefined));
 
-  return { shown, openError, openRender, resolvedRenderSrc, attachSession, attachFrame };
+  const attachView = useStableCallback((slot: HTMLElement | null) => {
+    const views = appViews(page);
+    return slot && views && resolvedRenderSrc
+      ? attachAppPageView(views, slot, { page: id, app: app.manifest.id, name: app.manifest.name, thread: page.threadId === null ? null : page.place, url: resolvedRenderSrc, allowForms: app.permissions.network === true }, attachFrame)
+      : undefined;
+  });
+
+  return { shown, openError, openRender, resolvedRenderSrc, attachSession, attachFrame, attachView };
 }

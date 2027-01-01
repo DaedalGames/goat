@@ -94,6 +94,8 @@ export function createPersonTabs(deps: {
   const isPersistent = (runtimeTabId: string): boolean => tabs.guestPartition?.(runtimeTabId)?.startsWith("persist:") === true;
 
   const visible = (runtimeTabId: string, state: DesktopPreviewTabState): string | AutomationRefusal => {
+    const app = tabs.appPage?.(runtimeTabId);
+    if (app) return app;
     if (!isPersistent(runtimeTabId)) return refusal("restricted_url", "Agents may not use this tab.");
     const url = addressOf(state);
     if (webOriginOf(url) === null) return refusal("restricted_url", "Agents may only use web pages.");
@@ -168,7 +170,7 @@ export function createPersonTabs(deps: {
   const claimable = (threadKey: string, runtimeTabId: string, claim: PersonTabClaim): { readonly state: DesktopPreviewTabState; readonly url: string } | AutomationRefusal => {
     const state = tabs.state(runtimeTabId);
     if (state === null || state.webContentsId === null) return refusal("tab_closed", "This thread has no open tab with this id.");
-    if (!isPersistent(runtimeTabId)) return refusal("restricted_url", "Agents may not use this tab.");
+    if (!isPersistent(runtimeTabId) && !tabs.appPage?.(runtimeTabId)) return refusal("restricted_url", "Agents may not use this tab.");
     if (!claim.mentioned && personHolds(runtimeTabId, state)) return refusal("user_in_control", "The person is using this tab.");
     const url = visible(runtimeTabId, state);
     if (typeof url !== "string") return url;
@@ -216,7 +218,7 @@ export function createPersonTabs(deps: {
     }
     const before = claimable(threadKey, runtimeTabId, claim);
     if ("kind" in before) return over() ?? before;
-    if (deps.egress?.dnsCheck === true || deps.egress?.lookup !== undefined) {
+    if (!tabs.appPage?.(runtimeTabId) && (deps.egress?.dnsCheck === true || deps.egress?.lookup !== undefined)) {
       const denied = await checkAgentUrlDns(before.url, deps.egress);
       if (denied) return denied;
     }
