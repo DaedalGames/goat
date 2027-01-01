@@ -45,6 +45,8 @@ export class AppsRig {
   private host: ChildProcess | undefined;
   private web: Server | undefined;
   private port = 0;
+  /** Of the listener that a host opens for webhooks from elsewhere. */
+  private webhookPort = 0;
   /** The same after a restart: a desktop window is told the new one, and this page is not. */
   private readonly token = randomUUID();
 
@@ -61,6 +63,7 @@ export class AppsRig {
     const agent = replayProviderInstance(process.execPath, join(import.meta.dirname, "toolCallAgent.ts"), "none");
     writeFileSync(join(this.dataDir, "provider-instances.json"), JSON.stringify(scratchProviderInstances(agent)));
     this.port = await freePort();
+    this.webhookPort = await freePort();
   }
 
   async start() {
@@ -81,10 +84,14 @@ export class AppsRig {
   }
 
   get base() { return "http://127.0.0.1:" + this.port; }
+  get webhookBase() { return "http://127.0.0.1:" + this.webhookPort; }
 
   async startHost() {
     this.webUrl = "http://" + WEB.name + ":" + WEB_PORT;
-    const env = { ...hostEnv(process.env, this.dataDir), GOAT2_HOST_PORT: String(this.port), GOAT2_HOST_TOKEN: this.token, GOAT2_WEB_URL: this.webUrl, GOAT2_SHELL_PROBE: "0" };
+    const env = {
+      ...hostEnv(process.env, this.dataDir), GOAT2_HOST_PORT: String(this.port), GOAT2_HOST_TOKEN: this.token, GOAT2_WEB_URL: this.webUrl, GOAT2_SHELL_PROBE: "0",
+      GOAT2_WEBHOOK_LISTEN_ADDR: "127.0.0.1:" + this.webhookPort,
+    };
     const err = openSync(this.log, "a");
     const host = spawn(process.env.GOAT2_REAL_HOST_BIN ?? join(root, "target/debug/goat2-host"), ["serve"], { env, stdio: ["ignore", "pipe", err], windowsHide: true });
     closeSync(err);
