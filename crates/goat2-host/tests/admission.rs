@@ -896,10 +896,8 @@ async fn hard_resources_hold_the_first_run_until_a_healthy_reading() {
             },
         ),
     ];
-    assert_eq!(
-        Settings::default().critical_recover,
-        Duration::from_secs(90)
-    );
+    let got = Settings::default().critical_recover;
+    assert_eq!(got, Duration::from_secs(90));
     for (name, critical, healthy) in cases {
         let t = setup_with_policy(None, None, Duration::from_secs(30), Some(true)).await;
         t.machine.set(critical);
@@ -1194,10 +1192,8 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
     let t = setup().await;
     let mut watch = t.host.watch_host_status();
     let calm_value = t.host.host_status().unwrap();
-    assert_eq!(
-        calm_value.pressure.level,
-        goat2_contracts::HostPressureLevel::Ok
-    );
+    let got = calm_value.pressure.level;
+    assert_eq!(got, goat2_contracts::HostPressureLevel::Ok);
     assert_eq!(calm_value.admission.max_runs, None);
 
     t.machine.set(load_critical());
@@ -1225,6 +1221,7 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
     assert_eq!(value.admission.waiting, 1);
     let frame = serde_json::to_value(goat2_contracts::HostFrame::HostStatus {
         vault_fence: None,
+        vault_lock: None,
         contracts_version: goat2_contracts::HOST_CONTRACTS_VERSION,
         remote_thread_commands: false,
         remote_secret_answers: false,
@@ -1297,6 +1294,7 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
         remote_bots: false,
         remote_routines: false,
         remote_secrets: false,
+        vault_items: false,
         remote_fleet_routing: false,
         remote_usage_ledger: false,
         keybindings: false,

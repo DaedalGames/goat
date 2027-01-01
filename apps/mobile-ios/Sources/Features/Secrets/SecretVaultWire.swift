@@ -1,13 +1,16 @@
 import Foundation
+#if canImport(GoatClientCore)
+import GoatClientCore
+#endif
 
 /// A reference to a 1Password item. It names a value and is not one.
 enum OnePasswordReference {
-    /// `isOnePasswordReference` (packages/contracts/src/secretReference.ts).
     static func isValid(_ raw: String) -> Bool {
-        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard text.utf16.count <= 1024 else { return false }
-        let name = "[A-Za-z0-9._-](?:[A-Za-z0-9 ._-]*[A-Za-z0-9._-])?"
-        return text.range(of: "^op://\(name)(?:/\(name)){2,3}(?:\\?[a-z-]+=[A-Za-z0-9_-]+)?$", options: .regularExpression) != nil
+        #if canImport(GoatClientCore)
+        return isOnePasswordReference(text: raw.trimmingCharacters(in: .whitespacesAndNewlines))
+        #else
+        return false
+        #endif
     }
 
     /// Also a damaged one, which must not pass as a plain value.
@@ -84,7 +87,13 @@ extension SecretVaultDetails {
             guard let object = entry as? [String: Any],
                   let id = object["id"] as? String, isReference(id),
                   let name = label(object["name"]) else { return nil }
-            let provider = (object["provider"] as? String) ?? VaultChoiceItem.localVault
+            // Only a missing one means the vault of the machine.
+            let provider: String
+            switch object["provider"] {
+            case nil: provider = VaultChoiceItem.localVault
+            case let named as String: provider = named
+            default: return nil
+            }
             guard isProviderSlug(provider), seen.insert("\(provider)\n\(id)").inserted else { return nil }
             return VaultChoiceItem(
                 id: id, name: name, origin: label(object["origin"]), username: label(object["username"]), provider: provider

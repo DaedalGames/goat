@@ -63,6 +63,7 @@ import ns_fleetUpdates from "./fr/fleetUpdates.json";
 import ns_forge from "./fr/forge.json";
 import ns_fork from "./fr/fork.json";
 import ns_genui from "./fr/genui.json";
+import ns_goatApps from "./fr/goatApps.json";
 import ns_goatSteps from "./fr/goatSteps.json";
 import ns_handoff from "./fr/handoff.json";
 import ns_help from "./fr/help.json";
@@ -100,6 +101,7 @@ import ns_providerSetup from "./fr/providerSetup.json";
 import ns_providers from "./fr/providers.json";
 import ns_providers_account from "./fr/providers.account.json";
 import ns_providers_addAccount from "./fr/providers.addAccount.json";
+import ns_providers_aside from "./fr/providers.aside.json";
 import ns_providers_auth from "./fr/providers.auth.json";
 import ns_providers_details from "./fr/providers.details.json";
 import ns_providers_firstRun from "./fr/providers.firstRun.json";
@@ -116,6 +118,7 @@ import ns_pullRequestPanel from "./fr/pullRequestPanel.json";
 import ns_pulls from "./fr/pulls.json";
 import ns_rail from "./fr/rail.json";
 import ns_rail_hostPressureAgents from "./fr/rail.hostPressureAgents.json";
+import ns_rail_more from "./fr/rail.more.json";
 import ns_relay from "./fr/relay.json";
 import ns_remote from "./fr/remote.json";
 import ns_remoteVault from "./fr/remoteVault.json";
@@ -263,6 +266,7 @@ const catalog = {
   ...ns_forge,
   ...ns_fork,
   ...ns_genui,
+  ...ns_goatApps,
   ...ns_goatSteps,
   ...ns_handoff,
   ...ns_help,
@@ -300,6 +304,7 @@ const catalog = {
   ...ns_providers,
   ...ns_providers_account,
   ...ns_providers_addAccount,
+  ...ns_providers_aside,
   ...ns_providers_auth,
   ...ns_providers_details,
   ...ns_providers_firstRun,
@@ -316,6 +321,7 @@ const catalog = {
   ...ns_pulls,
   ...ns_rail,
   ...ns_rail_hostPressureAgents,
+  ...ns_rail_more,
   ...ns_relay,
   ...ns_remote,
   ...ns_remoteVault,

@@ -14,21 +14,15 @@ use tokio::time::Instant;
 fn slow_site() -> Route {
     Arc::new(|path: &str| match path {
         // The document commits at once, but an image it asks for never answers: no load event.
-        "/slow" => (
-            "text/html".to_owned(),
-            Vec::new(),
-            "<html><body><h1>Dashboard</h1><img src=\"/stuck.png\"></body></html>".to_owned(),
-        ),
+        "/slow" => {
+            html_reply("<html><body><h1>Dashboard</h1><img src=\"/stuck.png\"></body></html>")
+        }
         "/stuck.png" | "/never" => (
             "image/png".to_owned(),
             vec![(":hang".to_owned(), String::new())],
             String::new(),
         ),
-        _ => (
-            "text/html".to_owned(),
-            Vec::new(),
-            "<html><body>Home</body></html>".to_owned(),
-        ),
+        _ => html_reply("<html><body>Home</body></html>"),
     })
 }
 
@@ -247,13 +241,11 @@ async fn a_dialog_that_opens_during_a_navigation_answers_it_at_once() {
     // Nothing is sent to a page that already waits on a dialog.
     let blocked = send(&port, json!({"op": "reload", "tabRef": tab})).await;
     assert_eq!(refusal(blocked), "dialog_open");
-    ok_parts(
-        send(
-            &port,
-            json!({"op": "dialog", "tabRef": tab, "accept": true}),
-        )
-        .await,
-    );
+    answered(
+        &port,
+        json!({"op": "dialog", "tabRef": tab, "accept": true}),
+    )
+    .await;
     assert!(read_until(&port, &tab.unwrap(), "Loaded").await);
     port.shutdown().await;
 }
@@ -276,13 +268,11 @@ async fn a_persons_tab_keeps_its_beforeunload_question() {
     ok_parts(send(&port, json!({"op": "claim", "tabRef": tab})).await);
     let (_, seen) = ok_parts(send(&port, json!({"op": "observe", "tabRef": tab})).await);
     assert_eq!(seen.unwrap()["dialog"]["type"], "beforeunload");
-    ok_parts(
-        send(
-            &port,
-            json!({"op": "dialog", "tabRef": tab, "accept": false}),
-        )
-        .await,
-    );
+    answered(
+        &port,
+        json!({"op": "dialog", "tabRef": tab, "accept": false}),
+    )
+    .await;
     assert!(
         read_until(&port, &tab, "edited").await,
         "the page and its draft stayed"
@@ -491,4 +481,36 @@ async fn an_attached_chrome_tab_shows_beforeunload_instead_of_answering_it() {
     assert!(recorder.calls.lock().unwrap().is_empty());
     let open = browser.with_tab("tab-1", |t| t.dialog.clone()).flatten();
     assert_eq!(open.unwrap().kind, "beforeunload");
+}
+
+#[tokio::test]
+async fn a_named_claim_never_takes_a_page_that_changed_during_masking() {
+    use crate::direct_cdp::{browser::Browser, ops::observe_tests::scripted};
+    let browser = Arc::new(std::sync::OnceLock::<std::sync::Weak<Browser>>::new());
+    let target = browser.clone();
+    let fx = scripted("https://app.example/", move |method, _| {
+        if method == "Storage.getCookies" {
+            target
+                .get()?
+                .upgrade()?
+                .with_tab("tab-1", |t| t.url = "https://other.example/".into());
+        }
+        None
+    })
+    .await;
+    browser.set(Arc::downgrade(&fx.browser)).unwrap();
+    let tab = fx
+        .handle
+        .with_tab(|t| {
+            t.controller = Controller::Human;
+            t.tab_ref()
+        })
+        .unwrap();
+    let req = json!({"tabId":"tab-1", "tabRef":tab, "expectedOrigin":"https://app.example"});
+    let outcome = super::claim(&fx.handle, req.as_object().unwrap()).await;
+    assert_eq!(outcome["reason"], "stale_tab_mention", "{outcome}");
+    assert_eq!(
+        fx.handle.with_tab(|t| t.controller),
+        Some(Controller::Human)
+    );
 }

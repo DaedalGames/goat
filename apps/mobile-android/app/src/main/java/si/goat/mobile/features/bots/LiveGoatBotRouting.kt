@@ -94,12 +94,14 @@ internal object LiveGoatBotRouting {
                     hostStatus = status,
                 )
             }
+            // The outbox drains by paired environment, which can differ from the bot's node ID.
+            val paired = runtime.hostLookup(requested) ?: runtime.allHostsProvider().firstOrNull { it.nodeId == requested }
             return BotTargetRoute(
-                transportEnvId = requested,
+                transportEnvId = paired?.environmentId ?: requested,
                 targetNodeId = requested,
-                isRemoteHub = false,
+                isRemoteHub = paired == null,
                 expectedPoolOwner = null,
-                hostStatus = runtime.frames.fleetState.hostStatus(requested),
+                hostStatus = runtime.frames.fleetState.hostStatus(paired?.environmentId ?: requested),
             )
         }
         val fallbackEnv = runtime.resolveAttachedSocket(null)?.environmentId
@@ -114,6 +116,47 @@ internal object LiveGoatBotRouting {
             expectedPoolOwner = if (fallbackLocalOwner) status?.poolOwner else null,
             hostStatus = status,
         )
+    }
+
+    fun withConfirmedOwner(
+        route: BotTargetRoute,
+        botId: String?,
+        lastPoolRoute: BotTargetRoute?,
+        connected: Boolean,
+        currentStatus: Boolean,
+        runtime: LiveGoatCoreClientRuntime,
+    ): BotTargetRoute {
+        val paired = route.transportEnvId ?: return route
+        val previous = lastPoolRoute?.takeIf { it.targetNodeId == route.targetNodeId }
+        val local = route.hostStatus?.poolOwner
+        fun unavailable() = route.copy(transportEnvId = null, isRemoteHub = true, expectedPoolOwner = null)
+        if (route.hostStatus?.invalidPoolOwner == true) return unavailable()
+
+        if (!route.isRemoteHub && previous == null && local == null) {
+            // A manual pool moves only its main. The other bots still belong to this computer.
+            val main = route.hostStatus?.poolMain ?: return route
+            if (!currentStatus || runtime.frames.isLocalEnvironmentNode(paired, main.nodeId)) return unavailable()
+            // A link can name the pairing's node ID and omit the bot. Never substitute the first local profile.
+            if (botId.isNullOrBlank() || botId == "goat" || botId == main.botId) return unavailable()
+            val machine = runtime.frames.botRoster.machines.value[paired] ?: return unavailable()
+            val member = machine.profiles[botId]?.entry ?: return unavailable()
+            return if (machine.socket == route.hostStatus.sourceSocketId && !member.isMain) route else unavailable()
+        }
+        // A cached status can identify an offline queue, but only this socket can confirm a live owner.
+        if (currentStatus && (route.isRemoteHub || route.expectedPoolOwner != null)) return route
+        if (connected) return unavailable()
+        if (route.isRemoteHub) return route
+        val source = previous?.transportEnvId ?: paired
+        val status = runtime.frames.fleetState.hostStatus(source)
+        val owner = status?.poolOwner
+        val advertised = status?.poolMain?.nodeId
+        if (owner == null || !owner.isReady || !runtime.frames.isLocalEnvironmentNode(paired, owner.nodeId) ||
+            (advertised != null && advertised != owner.nodeId) || route.hostStatus?.poolMain != null ||
+            (previous != null && previous.expectedPoolOwner != owner) || (local != null && local != owner)
+        ) {
+            return unavailable()
+        }
+        return route.copy(expectedPoolOwner = owner)
     }
 
     private fun resolveCanonicalOwnerEnvId(cleanBotId: String?, runtime: LiveGoatCoreClientRuntime): String? {
@@ -163,7 +206,7 @@ internal object LiveGoatBotRouting {
             bots
         }
         return if (botId.isNullOrBlank()) {
-            scoped.firstOrNull { it.isMain } ?: scoped.firstOrNull()
+            scoped.firstOrNull { it.isMain }
         } else {
             scoped.firstOrNull { it.id == botId }
         }

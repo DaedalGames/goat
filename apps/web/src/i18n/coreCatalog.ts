@@ -27,6 +27,8 @@ const domains = import.meta.glob<Readonly<Record<string, string>>>(
     "!./translations/en/contextUsage.json",
     // groups/hostPressureAgents.ts
     "!./translations/en/rail.hostPressureAgents.json",
+    // groups/railMore.ts
+    "!./translations/en/rail.more.json",
     // groups/artifactShare.ts
     "!./translations/en/artifactShare.json",
     // groups/artifactAi.ts
@@ -63,6 +65,7 @@ const domains = import.meta.glob<Readonly<Record<string, string>>>(
     "!./translations/en/routines.json",
     "!./translations/en/sourceControl.json",
     // groups/providers.ts
+    "!./translations/en/providers.aside.json",
     "!./translations/en/providers.account.json",
     "!./translations/en/providers.addAccount.json",
     "!./translations/en/providers.policy.json",
@@ -108,6 +111,8 @@ const domains = import.meta.glob<Readonly<Record<string, string>>>(
     "!./translations/en/voiceModels.json",
     // groups/terminals.ts
     "!./translations/en/terminals.json",
+    // groups/goatApps.ts
+    "!./translations/en/goatApps.json",
     // groups/terminalPaste.ts
     "!./translations/en/terminalPaste.json",
     // groups/cloudAgents.ts

@@ -15,6 +15,7 @@ pub mod control_media;
 pub mod cua_event_lines;
 pub mod engines;
 pub mod goat_port;
+pub mod handoff_lease;
 pub mod headless_browser;
 pub mod image_ingest;
 pub mod journal;
@@ -33,7 +34,9 @@ pub mod site_notes;
 pub mod supervisor;
 mod tabs;
 pub use self::tabs::auth_diagnostics;
-pub(crate) use self::tabs::{is_blocked_cookie_evaluate_expression, route_host_blocked};
+pub(crate) use self::tabs::{
+    dialog_page_refusal, is_blocked_cookie_evaluate_expression, route_host_blocked,
+};
 pub(crate) use tabs::jpeg_dimensions;
 #[doc(hidden)]
 pub mod test_support;

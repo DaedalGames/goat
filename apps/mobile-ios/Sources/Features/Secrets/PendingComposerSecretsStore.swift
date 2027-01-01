@@ -88,7 +88,8 @@ final class PendingComposerSecretsStore {
     private func uniqueName(_ name: String, in scope: String) -> String {
         let used = Set(chips(in: scope).map(\.name) + (ready[scope] ?? []).map(\.name))
         guard used.contains(name) else { return name }
-        return (2...).lazy.map { "\(name)_\($0)" }.first { !used.contains($0) } ?? name
+        // 64 characters is the longest name that every client reads.
+        return (2...).lazy.map { "_\($0)" }.map { String(name.prefix(64 - $0.count)) + $0 }.first { !used.contains($0) } ?? name
     }
 }
 
@@ -98,6 +99,10 @@ struct SecretRequestForm: Equatable, CustomStringConvertible, CustomReflectable 
     var username = ""
     var setupKey = ""
     var card: [String: String] = [:]
+    /// The saved card to use. Only its security code is typed then.
+    var savedCard: VaultChoiceItem?
+    /// New with every pick, so that the same card picked again is not the earlier pick.
+    var pickID: UUID?
     /// The composer key the value came from. It is dropped once it was used.
     var readyID: UUID?
     /// The 1Password account a typed op:// reference is read from, when there are several.
@@ -105,6 +110,14 @@ struct SecretRequestForm: Equatable, CustomStringConvertible, CustomReflectable 
 
     var description: String { "<redacted>" }
     var customMirror: Mirror { Mirror(self, children: [:]) }
+
+    /// The code of one card must not go out with another one.
+    mutating func pickCard(_ picked: VaultChoiceItem?) {
+        guard picked != savedCard else { return }
+        card = [:]
+        savedCard = picked
+        pickID = UUID()
+    }
 }
 
 @MainActor

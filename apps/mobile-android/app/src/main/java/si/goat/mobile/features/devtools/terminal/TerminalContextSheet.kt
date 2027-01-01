@@ -1,5 +1,8 @@
 package si.goat.mobile.features.devtools.terminal
 
+import si.goat.mobile.designsystem.components.GoatSheetHeader
+import si.goat.mobile.designsystem.components.GoatFormSheetBack
+import si.goat.mobile.designsystem.components.rememberGoatFormSheet
 import si.goat.mobile.designsystem.components.clearFocusOnOutsideTouch
 import si.goat.mobile.R
 import androidx.compose.ui.res.stringResource
@@ -29,13 +32,10 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -53,7 +53,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -134,12 +133,7 @@ fun TerminalContextSheet(
             modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp).padding(bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(
-                text = stringResource(R.string.b25_a4_attach_title),
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = colors.foreground,
-                modifier = Modifier.semantics { heading() },
-            )
+            GoatSheetHeader(stringResource(R.string.b25_a4_attach_title), onClose = onDismiss, parentPadding = 16.dp)
             Text(
                 text = if (tooLong) stringResource(R.string.b25_a4_attach_too_long) else stringResource(R.string.b25_a4_attach_hint),
                 style = MaterialTheme.typography.bodySmall,
@@ -199,9 +193,9 @@ fun TerminalComposeSheet(
     val closeLabel = stringResource(R.string.b25_a4_compose_close)
     val inputLabel = stringResource(R.string.b25_a4_compose_input)
     val scope = rememberCoroutineScope()
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var text by remember { mutableStateOf("") }
     var sending by remember { mutableStateOf(false) }
+    val form = rememberGoatFormSheet(isDirty = text.isNotBlank(), isBusy = sending, onClose = onDismiss)
     var errorMessage by remember { mutableStateOf<String?>(null) }
     val canSend = text.isNotEmpty() && !sending
 
@@ -228,13 +222,15 @@ fun TerminalComposeSheet(
     }
 
     ModalBottomSheet(
-        onDismissRequest = { if (!sending) onDismiss() },
-        sheetState = sheetState,
+        onDismissRequest = onDismiss,
+        sheetState = form.state,
+        properties = form.properties,
         containerColor = colors.card,
         contentColor = colors.foreground,
         shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
         modifier = modifier.clearFocusOnOutsideTouch(),
     ) {
+        GoatFormSheetBack(form)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -244,28 +240,7 @@ fun TerminalComposeSheet(
                 .padding(bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = stringResource(R.string.b25_a4_compose_command),
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.foreground,
-                    modifier = Modifier.semantics { heading() },
-                )
-                Box(
-                    modifier = Modifier
-                        .size(GoatTokens.MinTouchTarget)
-                        .clip(CircleShape)
-                        .clickable(enabled = !sending, role = Role.Button, onClick = onDismiss)
-                        .semantics { contentDescription = closeLabel },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(Icons.Rounded.Close, contentDescription = null, tint = colors.foregroundMuted, modifier = Modifier.size(18.dp))
-                }
-            }
+            GoatSheetHeader(stringResource(R.string.b25_a4_compose_command), onClose = form.close, closeEnabled = !sending, closeContentDescription = closeLabel, parentPadding = 16.dp)
             Text(
                 text = stringResource(R.string.b25_a4_compose_hint),
                 fontSize = 12.sp,

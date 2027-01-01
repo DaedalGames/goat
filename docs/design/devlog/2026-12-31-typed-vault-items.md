@@ -16,6 +16,8 @@ site, the kind and the owner's rule together with the value.
   does one this build does not know. Outside full access a person approves each request.
 - **A picked item answers like typed text.** A saved login or card becomes the same answer the person would have typed, so one set
   of checks covers both. The person types the security code of a card, because the Vault has no field for it.
+- **Only the window of this computer and a paired phone may pick a saved item.** A browser that is only signed in to the account
+  can type an answer, and sees no saved items.
 - **A use is written down before the value leaves.** If the line in `vault-audit.jsonl` cannot be written, the value stays. The
   lines are a hash chain: a changed or missing line shows, but somebody who can write the file can make the whole chain again.
 
@@ -30,6 +32,19 @@ site, the kind and the owner's rule together with the value.
 - **An older record put back does not loosen a rule.** The sealed generation file repeats the rule of every item, taken from the
   item that was sealed and not from the folder. Of two rules that differ the stricter one counts, and a raw record of an item is
   refused. A looser rule is repeated only once the counter outside the folder has advanced.
+- **A page login is compared and saved under one lock.** Two windows can both hear that a login is new. The second save then finds
+  the first one and changes nothing, unless the person agreed to replace the password. The answers name no entry, user name or value.
+- **Checks and saves of page logins share one limit,** ten at once and then one every six seconds, because both tell whether a
+  password is right. Only the window of this computer may send them. A locked Vault answers before the limit counts.
+- **A secret in a message stays out of the message.** The host keeps it in memory for 15 minutes and the message carries a ref. It
+  works once and only in its own thread, on one site or, without a site, in a desktop or phone app. A plain answer to a request
+  can be used in the whole project, so these have a scope of their own. Only the ways that fill a page or an app look that scope
+  up. A sign-in to a provider or the secret of a webhook does not, because it would store the value or send it on. Four can wait
+  for each thread, apart from the answers.
+- **Every window knows whether the Vault is locked.** Host status has `vaultLock` when the Vault can be locked, and goes out again
+  after a command that can change it. Reading it finishes no earlier work, because status is built often.
+- **An error does not always mean that nothing changed.** When the first rule of a raw value is sealed and the counter cannot
+  follow, the rule stays, the owner gets an error and the history has the change. Saving it again completes it.
 - **A locked keychain is asked less and less often.** After a locked or busy answer or a cancelled prompt the next try waits
   1 second, then twice as long each time, up to 30 seconds.
 
@@ -49,6 +64,16 @@ site, the kind and the owner's rule together with the value.
 - A build from before the repeated rules refuses the whole Vault once there is an item in it, the MCP sign-ins included. Nothing
   is lost, and the newer build opens it again.
 - After the person unlocks the keychain, a value can stay unavailable for up to 30 seconds.
+- Creating a login says when the site already has one with that user name, and changing a password shows whether there was an earlier
+  one. Neither counts against the limit. Only the owner's window and own phone can send them.
+- User names are compared without regard to case for ASCII letters only.
+- A secret of a message is gone after a restart of the host. The same request sent again after its use keeps the value once more,
+  under another ref.
+- A desktop app fill does not check that the field hides its text. A secret of a message, like a plain answer, that is filled into an
+  ordinary text field can then be read in that window.
+- Removing a phone does not take back a secret it sent for a message. That ends after its use or 15 minutes.
+- When an agent tool saves the first secret of a Vault with a passphrase, open windows learn that it can be locked with the next
+  change of host status.
 
 ## Proof
 

@@ -1,6 +1,9 @@
 //! Sending a tab call over the relay and unwrapping its outcome, including the bounded `listTabs` retry.
 
 use super::*;
+use crate::direct_cdp::egress::is_explicit_loopback_host;
+use crate::screen::engines::ChromeExtensionEngine;
+use goat2_contracts::BrowserEngine;
 use goat2_contracts::screen_relay::{ScreenTabDiagnosticRule, ScreenTabRefusalDiagnostic};
 
 pub(super) struct OkReply {
@@ -138,7 +141,7 @@ pub(super) fn unwrap_tab_outcome(
                 let body = json!({"error": {
                     "code": reason,
                     "message": "The target was clicked, but the keyboard focus is not in it, so no text or key was sent.",
-                    "nextStep": "Observe the tab: something may have taken the focus or replaced the field. Then target the field that takes the text.",
+                    "nextStep": "Observe the tab: something may have taken the focus or replaced the field. Then target the field that takes the text. A canvas or the page itself cannot hold the focus: click it, then press the key without a target.",
                     "effectStarted": true,
                     "detail": {"clickSent": true, "textSent": false},
                 }});
@@ -154,7 +157,7 @@ pub(super) fn unwrap_tab_outcome(
                 return Err((
                     json!({"error": {"code": reason, "message": message,
                     "effectStarted": false, "nothingSent": true,
-                    "nextStep": "Use an owner-authorized run to access Chrome."}}),
+                    "nextStep": "Chrome is refused to a run that was stopped or has ended, and to a thread of an archived or shared bot. Use GOAT browser instead (engine: \"builtin\")."}}),
                     false,
                 ));
             }
@@ -288,6 +291,21 @@ pub(super) async fn send_list_tabs_bounded(
     thread: &goat2_contracts::ThreadId,
     deadline: Instant,
 ) -> Result<OkReply, (Value, bool)> {
+    let no_answer = |message| {
+        (
+            refused(
+                "no_answer",
+                message,
+                "Check that the GOAT desktop app is responsive, then retry listTabs().",
+            ),
+            false,
+        )
+    };
+    let timeout = || {
+        no_answer(
+            "The desktop preview relay did not answer list_tabs within the bounded response timeout.",
+        )
+    };
     for attempt in 0..LIST_TABS_MAX_ATTEMPTS {
         let now = Instant::now();
         if now >= deadline {
@@ -301,89 +319,45 @@ pub(super) async fn send_list_tabs_bounded(
                     false,
                 )
             } else {
-                (
-                    refused(
-                        "no_answer",
-                        "The desktop preview relay did not answer list_tabs within the bounded response timeout.",
-                        "Check that the GOAT desktop app is responsive, then retry listTabs().",
-                    ),
-                    false,
-                )
+                timeout()
             });
         }
-        let attempt_deadline = deadline.min(now + LIST_TABS_ATTEMPT_TIMEOUT);
-        let send_result = match tokio::time::timeout_at(
-            attempt_deadline + RELAY_TIMEOUT_GRACE,
-            port.send_with_upload_roots(
-                thread,
-                ScreenTabRequest::ListTabs {},
-                attempt_deadline,
-                &[],
-            ),
-        )
-        .await
-        {
-            Ok(res) => res,
-            Err(_) => TabSend::NoAnswer,
-        };
-        match send_result {
-            TabSend::Unavailable => {
-                return Err((unavailable_from(port), false));
-            }
+        let until = deadline.min(now + LIST_TABS_ATTEMPT_TIMEOUT);
+        let request = ScreenTabRequest::ListTabs {};
+        let send = port.send_with_upload_roots(thread, request, until, &[]);
+        let result = tokio::time::timeout_at(until + RELAY_TIMEOUT_GRACE, send)
+            .await
+            .unwrap_or(TabSend::NoAnswer);
+        match result {
+            TabSend::Unavailable => return Err((unavailable_from(port), false)),
             TabSend::Answered(outcome) => return unwrap_tab_outcome(outcome, false),
-            TabSend::NotSent => {
-                let can_retry = attempt + 1 < LIST_TABS_MAX_ATTEMPTS
-                    && deadline.saturating_duration_since(Instant::now())
-                        >= LIST_TABS_RETRY_MIN_REMAINING;
-                if can_retry {
-                    continue;
-                }
-                return Err(if attempt == 0 {
-                    (
-                        refused(
-                            "not_sent",
-                            "The tab request was not sent: the cell's deadline passed or the desktop reattached first; nothing was sent.",
-                            "Run the step again if the cell has time left.",
-                        ),
-                        false,
-                    )
-                } else {
-                    (
-                        refused(
-                            "no_answer",
-                            "The desktop preview relay stopped answering list_tabs within the bounded response timeout.",
-                            "Check that the GOAT desktop app is responsive, then retry listTabs().",
-                        ),
-                        false,
-                    )
-                });
+            _ if attempt + 1 < LIST_TABS_MAX_ATTEMPTS
+                && deadline.saturating_duration_since(Instant::now())
+                    >= LIST_TABS_RETRY_MIN_REMAINING =>
+            {
+                continue;
             }
-            TabSend::NoAnswer => {
-                let can_retry = attempt + 1 < LIST_TABS_MAX_ATTEMPTS
-                    && deadline.saturating_duration_since(Instant::now())
-                        >= LIST_TABS_RETRY_MIN_REMAINING;
-                if can_retry {
-                    continue;
-                }
-                return Err((
-                    refused(
-                        "no_answer",
-                        "The desktop preview relay did not answer list_tabs within the bounded response timeout.",
-                        "Check that the GOAT desktop app is responsive, then retry listTabs().",
-                    ),
-                    false,
+            TabSend::NotSent if attempt == 0 => return Err(not_sent()),
+            TabSend::NotSent => {
+                return Err(no_answer(
+                    "The desktop preview relay stopped answering list_tabs within the bounded response timeout.",
                 ));
             }
+            TabSend::NoAnswer => return Err(timeout()),
         }
     }
-    Err((
+    Err(timeout())
+}
+
+fn not_sent() -> (Value, bool) {
+    (
         refused(
-            "no_answer",
-            "The desktop preview relay did not answer list_tabs within the bounded response timeout.",
-            "Check that the GOAT desktop app is responsive, then retry listTabs().",
+            "not_sent",
+            "The tab request was not sent: the cell's deadline passed or the desktop reattached first; nothing was sent.",
+            "Run the step again if the cell has time left.",
         ),
         false,
-    ))
+    )
 }
 
 pub(super) async fn send_and_unwrap_with_upload_roots(
@@ -397,6 +371,20 @@ pub(super) async fn send_and_unwrap_with_upload_roots(
     if matches!(request, ScreenTabRequest::ListTabs {}) {
         return send_list_tabs_bounded(port, thread, deadline).await;
     }
+    let requested = match &request {
+        ScreenTabRequest::OpenInEngine { engine, .. }
+        | ScreenTabRequest::ListEngineTabs { engine, .. }
+        | ScreenTabRequest::ClaimExternalTab { engine, .. } => Some(engine.clone()),
+        _ => None,
+    };
+    let loopback = match &request {
+        ScreenTabRequest::OpenInEngine { url, .. } => {
+            url::Url::parse(&agent_url::normalized(url.as_str()))
+                .is_ok_and(|url| url.host_str().is_some_and(is_explicit_loopback_host))
+        }
+        _ => false,
+    };
+    let tab = crate::screen::headless_browser::request_tab_owned(&request);
     let send_result = match tokio::time::timeout_at(
         deadline + RELAY_TIMEOUT_GRACE,
         port.send_with_upload_roots(thread, request, deadline, upload_roots),
@@ -408,16 +396,7 @@ pub(super) async fn send_and_unwrap_with_upload_roots(
     };
     let outcome = match send_result {
         TabSend::Unavailable => return Err((unavailable_from(port), false)),
-        TabSend::NotSent => {
-            return Err((
-                refused(
-                    "not_sent",
-                    "The tab request was not sent: the cell's deadline passed or the desktop reattached first; nothing was sent.",
-                    "Run the step again if the cell has time left.",
-                ),
-                false,
-            ));
-        }
+        TabSend::NotSent => return Err(not_sent()),
         TabSend::NoAnswer => {
             return Err(if effecting {
                 (
@@ -441,5 +420,98 @@ pub(super) async fn send_and_unwrap_with_upload_roots(
         }
         TabSend::Answered(outcome) => outcome,
     };
+    if let ScreenTabOutcome::Refused {
+        reason, receipt, ..
+    } = &outcome
+        && receipt
+            .as_ref()
+            .is_none_or(|r| r.kind == ScreenTabReceiptKind::Refused)
+    {
+        if reason.as_str() == "bot_challenge"
+            && let Some(tab) = tab
+        {
+            super::super::handoff_lease::hold(&tab, true);
+        }
+        if let Some(engine @ (BrowserEngine::Chrome | BrowserEngine::Aside)) = requested {
+            let code = reason.as_str();
+            if code == "extension_not_connected" {
+                // The router checks consent before reporting a missing connection.
+                let connected = port
+                    .chrome_bridge_broker()
+                    .map(|b| b.connected_profiles())
+                    .unwrap_or_default();
+                let step = ChromeExtensionEngine::connection_step(&engine, &connected);
+                return Err((
+                    refused(
+                        code,
+                        "The requested browser profile is not connected.",
+                        step,
+                    ),
+                    false,
+                ));
+            }
+            if code == "blocked_host" && loopback {
+                return Err((
+                    refused(
+                        code,
+                        "Signed-in browser extensions block loopback by default to protect local services.",
+                        r#"For local development on loopback use engine: "builtin". Respect any host blocks set by the person."#,
+                    ),
+                    false,
+                ));
+            }
+        }
+    }
     unwrap_tab_outcome(outcome, effecting)
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn extension_open_guidance_distinguishes_aside_only_and_loopback() {
+    use crate::chrome_bridge::broker::ChromeBridgeBroker;
+    use crate::chrome_bridge::tests::{connect_fake_extension, short_temp_dir};
+    use crate::screen::engines::{
+        chrome_authorizer::TestChromeAuthorizer, host_routing_port_with_chrome,
+    };
+    use crate::screen::relay::fake::FakeDesktop;
+    use goat2_contracts::{
+        ThreadId,
+        screen_relay::{ScreenRelayUrl, ScreenTabRefusalReason},
+    };
+    let tmp = short_temp_dir();
+    let broker = ChromeBridgeBroker::start(tmp.path(), "2.0.0").unwrap();
+    let relay = super::tests::relay();
+    let router = host_routing_port_with_chrome(relay.clone(), "test", Some(broker.handle()), None);
+    router.set_chrome_authorizer(Arc::new(TestChromeAuthorizer));
+    let open = async |port: &dyn TabPort, engine, code: &str| {
+        let request = ScreenTabRequest::OpenInEngine {
+            engine,
+            url: ScreenRelayUrl::new("http://127.0.0.1:3000/").unwrap(),
+            profile: None,
+        };
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        let thread = ThreadId::new("t");
+        let Err((body, false)) = send_and_unwrap(port, &thread, request, deadline, true).await
+        else {
+            panic!("expected a refusal before dispatch");
+        };
+        assert_eq!(body["error"]["code"], code);
+        body["error"]["nextStep"].as_str().unwrap().to_owned()
+    };
+    let chrome = async || open(&router, BrowserEngine::Chrome, "extension_not_connected").await;
+    assert!(chrome().await.contains("No Chrome or Aside"));
+    let (_aside, ..) =
+        connect_fake_extension(tmp.path(), "aside", &"1".repeat(32), "Personal", None).await;
+    let step = chrome().await;
+    assert!(step.contains("Aside is connected") && step.contains(r#"engine: "aside""#));
+    broker.shutdown().await;
+    let _blocked = FakeDesktop::attach(&relay, |_| {
+        Some(ScreenTabOutcome::Refused {
+            reason: ScreenTabRefusalReason::BlockedHost,
+            receipt: None,
+            diagnostic: None,
+        })
+    });
+    let step = open(&*relay, BrowserEngine::Aside, "blocked_host").await;
+    assert!(step.contains("loopback") && step.contains(r#"engine: "builtin""#));
 }

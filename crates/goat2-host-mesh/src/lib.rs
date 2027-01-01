@@ -8,6 +8,10 @@
 //!
 //! Files keep their goat2-host file names so every moved file is a git rename.
 
+// Linked so its isolation runs before the tests.
+#[cfg(test)]
+use goat2_host_testkit as _;
+
 pub(crate) use goat2_host_api as api;
 pub(crate) use goat2_host_diagnostics as diagnostics;
 pub(crate) use goat2_host_kit::util;
@@ -32,6 +36,7 @@ pub(crate) mod pen_service {
 
 pub mod account_join;
 pub mod caller_authority;
+pub mod chrome_relay;
 pub mod code_join;
 pub mod control_plane;
 pub mod device_replacement;

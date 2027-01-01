@@ -18,10 +18,12 @@ import {
   type LifecycleReqFrame,
   type UiMessage,
 } from "./protocol.ts";
+import { controlScriptParams } from "./sensitiveSurface.ts";
 import type { TabLifecycleManager } from "./tabLifecycle.ts";
 import type { AppModePopupFallbackManager } from "./uiPanelFallback.ts";
 import type { UrlGuard } from "./urlGuard.ts";
 import type { VaultPermissionGate } from "./vaultPermissionGate.ts";
+import type { WsCarrier } from "./wsCarrier.ts";
 
 export interface BridgeRoutesDeps {
   readonly api: ChromeGlobalApi;
@@ -33,6 +35,7 @@ export interface BridgeRoutesDeps {
   readonly tabLifecycle: TabLifecycleManager;
   readonly downloadGuard: DownloadGuardManager;
   readonly nativePort: NativePortManager;
+  readonly wsCarrier: WsCarrier;
   readonly vaultGate: VaultPermissionGate;
   readonly panelFallback: AppModePopupFallbackManager;
   readonly persistSessionState: () => Promise<void>;
@@ -90,7 +93,7 @@ function readRequiredNumber(
 export function withCatalogScript(catalog: ScriptCatalog, req: CdpCallFrame): Record<string, unknown> | undefined {
   if (req.scriptId === undefined) return req.params;
   const functionDeclaration = findScript(catalog, req.scriptId, req.scriptSha256);
-  if (functionDeclaration !== null && req.method === "Runtime.callFunctionOn") return { ...req.params, functionDeclaration };
+  if (functionDeclaration !== null && req.method === "Runtime.callFunctionOn") return controlScriptParams(req.scriptId, functionDeclaration, req.params);
   throw new BridgeOperationError({
     code: "NO_SCRIPT",
     message: "This extension has no such copy of the page script. Send its text.",
@@ -164,7 +167,9 @@ export async function handleLifecycleReqHelper(
       assertAgentNotPaused(deps);
       const threadKey = readString(payload, "threadKey", "default");
       const url = readRequiredString(payload, "url");
-      return deps.tabLifecycle.openTab(threadKey, url);
+      const made = await deps.tabLifecycle.openTab(threadKey, url);
+      deps.humanYield.frames.openedByAgent(made.externalTabId);
+      return made;
     }
     case "list_tabs":
       return deps.tabLifecycle.listTabs();
@@ -363,6 +368,12 @@ export async function handleUiMessageHelper(
       return deps.buildUiSnapshot();
     case "goat.ui.open_panel":
       await deps.panelFallback.openForWindow(message.windowId);
+      return deps.buildUiSnapshot();
+    case "goat.ui.ws_pair":
+      await deps.wsCarrier.pair(String(message.code));
+      return deps.buildUiSnapshot();
+    case "goat.ui.ws_forget":
+      await deps.wsCarrier.forget();
       return deps.buildUiSnapshot();
   }
 }

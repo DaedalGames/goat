@@ -54,6 +54,8 @@ internal data class HostStatusRecord(
     val poolMain: PoolMainBotRecord? = null,
     /** Whether the computer reads `quotedMessage`. Null until its own status says so. */
     val quotedReply: Boolean? = null,
+    val sourceSocketId: String? = null,
+    val invalidPoolOwner: Boolean = false,
 )
 
 /**
@@ -284,7 +286,7 @@ internal class LiveGoatCoreClientFleetState(
         return true
     }
 
-    fun handleHostStatusFrame(environmentId: String, root: JSONObject): Boolean {
+    fun handleHostStatusFrame(environmentId: String, root: JSONObject, socketId: String? = null): Boolean {
         val contractsVersion = root.optInt("contractsVersion", 0)
         val pressureLevel = root.optJSONObject("pressure")?.optNonNullString("level")
             ?.ifBlank { root.optNonNullString("pressure") }.orEmpty().ifBlank { "nominal" }
@@ -294,15 +296,18 @@ internal class LiveGoatCoreClientFleetState(
         val admissionBlocked = admissionObj?.optBoolean("blocked", false)
             ?: admissionObj?.optNonNullString("mode")?.equals("reject", ignoreCase = true)
             ?: false
+        val owner = parsePoolOwner(root.optJSONObject("poolOwner"))
         synchronized(lock) {
             hostStatusByEnv[environmentId] = HostStatusRecord(
                 environmentId = environmentId,
+                sourceSocketId = socketId,
                 contractsVersion = contractsVersion,
                 pressureLevel = pressureLevel,
                 diskLevel = diskLevel,
                 admissionBlocked = admissionBlocked,
                 updatedAtMs = clockMs(),
-                poolOwner = parsePoolOwner(root.optJSONObject("poolOwner")),
+                poolOwner = owner,
+                invalidPoolOwner = owner == null && root.has("poolOwner"),
                 poolMain = parsePoolMain(root.optJSONObject("poolMain")),
                 // A status about another machine says nothing about the computer that relayed it.
                 quotedReply = if (root.isNull("machine")) root.optBoolean("quotedReply") else hostStatusByEnv[environmentId]?.quotedReply,

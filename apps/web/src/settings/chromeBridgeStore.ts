@@ -45,6 +45,8 @@ export interface ChromeBridgeStatusPayload {
   readonly wrapperExists: boolean;
   readonly wrapperPath: string;
   readonly defaultExtensionId: string | null;
+  /** Null for a development build of the extension, absent on an older host. */
+  readonly chromeWebStoreUrl?: string | null;
   readonly allowedExtensionIds: readonly string[];
   readonly connectedProfiles: readonly ChromeBridgeProfileItem[];
   readonly browsers: readonly ChromeBridgeBrowserItem[];
@@ -100,7 +102,7 @@ interface ResolvedBridgeEndpoint {
   readonly token: string | null;
 }
 
-function resolveBridgeEndpoint(): ResolvedBridgeEndpoint | null {
+export function resolveBridgeEndpoint(): ResolvedBridgeEndpoint | null {
   const hosted = hostedHttp();
   if (hosted) {
     return { base: hosted.base.replace(/\/$/, ""), fetchFn: hosted.fetch, token: null };
@@ -110,16 +112,16 @@ function resolveBridgeEndpoint(): ResolvedBridgeEndpoint | null {
   return { base: base.replace(/\/$/, ""), fetchFn: fetch.bind(globalThis), token: hostAuthToken() };
 }
 
-function buildBridgeUrl(
+export function buildBridgeUrl(
   base: string,
-  path: "/api/browser/chrome-bridge/status" | "/api/browser/chrome-bridge/install" | "/api/browser/chrome-bridge/uninstall",
+  path: `/api/browser/chrome-bridge/${"status" | "install" | "uninstall" | "ws" | "download-extension" | "extension.zip"}`,
   remoteMachineId: string | null,
 ): string {
   const query = remoteMachineId ? `?machine=${encodeURIComponent(remoteMachineId)}` : "";
   return `${base}${path}${query}`;
 }
 
-function buildAuthHeaders(token: string | null, withJsonBody: boolean): Record<string, string> {
+export function buildAuthHeaders(token: string | null, withJsonBody: boolean): Record<string, string> {
   const headers: Record<string, string> = {};
   if (token) {
     headers.Authorization = `Bearer ${token}`;
@@ -410,7 +412,8 @@ export function useChromeBridgeStatus(
         if (entry.snapshot.status === "idle") {
           void refreshChromeBridge(key, remoteMachineId);
         }
-        const stopLiveRefresh = startLiveRefresh(key, remoteMachineId);
+        // One for all the cards that show this machine, as each reading ends the one before it.
+        const stopLiveRefresh = entry.listeners.size > 1 ? () => {} : startLiveRefresh(key, remoteMachineId);
         const unsubscribe = subscribeDesktopHostEndpoint(() => {
           if (entry.listeners.size > 0 && resolveBridgeEndpoint() !== null) {
             void refreshChromeBridge(key, remoteMachineId);

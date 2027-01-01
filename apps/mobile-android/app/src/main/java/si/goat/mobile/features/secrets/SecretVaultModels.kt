@@ -1,7 +1,9 @@
 package si.goat.mobile.features.secrets
 
+import si.goat.mobile.core.ffi.DirectSecretScanUniFfi
 import java.net.IDN
 import java.net.URI
+import java.text.Normalizer
 import java.util.Locale
 import org.json.JSONArray
 import org.json.JSONObject
@@ -111,6 +113,10 @@ data class SecretVaultContext(
 private const val MAX_CHOICES = 20
 private const val MAX_LABEL_CHARS = 80
 private const val MAX_ID_CHARS = 1024
+private const val MAX_CHOICE_NAME_CHARS = 1024
+
+/** The longest name the vault of a computer takes. */
+private const val MAX_VAULT_NAME_CHARS = 128
 
 /** Reads the optional vault fields stored with a secret request. A missing field never fails the request. */
 fun parseSecretVaultContext(secret: JSONObject): SecretVaultContext {
@@ -277,7 +283,8 @@ private fun parseVaultChoices(raw: JSONArray?): List<VaultChoiceItem> {
         .mapNotNull { raw.optJSONObject(it) }
         .mapNotNull { json ->
             val id = (json.opt("id") as? String)?.takeIf { it.isNotBlank() && it.length <= MAX_ID_CHARS } ?: return@mapNotNull null
-            val name = displayLabel(json.opt("name") as? String) ?: return@mapNotNull null
+            // Two names can differ in their last characters only.
+            val name = displayLabel(json.opt("name") as? String, MAX_CHOICE_NAME_CHARS) ?: return@mapNotNull null
             val provider = when (val value = json.opt("provider")) {
                 null, JSONObject.NULL -> LOCAL_VAULT_PROVIDER
                 is String -> value.trim().ifEmpty { return@mapNotNull null }
@@ -295,6 +302,18 @@ private fun parseVaultChoices(raw: JSONArray?): List<VaultChoiceItem> {
         .take(MAX_CHOICES)
         .toList()
 }
+
+/** The cards of this list whose names a person can tell apart on screen. */
+internal fun List<VaultChoiceItem>.distinctOnScreen(): List<VaultChoiceItem> {
+    val looks = groupingBy { it.nameOnScreen }.eachCount()
+    return filter { it.name.length <= MAX_VAULT_NAME_CHARS && it.nameOnScreen.isNotEmpty() && looks[it.nameOnScreen] == 1 }
+}
+
+/** Characters that a font draws as nothing. [displayLabel] takes away only the format characters of one UTF-16 unit. */
+private val INVISIBLE = Regex("[\\p{Cf}\\u034F\\u115F\\u1160\\u17B4\\u17B5\\u180B-\\u180F\\u2800\\u3164\\uFE00-\\uFE0F\\uFFA0\\x{E0100}-\\x{E01EF}]")
+
+private val VaultChoiceItem.nameOnScreen
+    get() = Normalizer.normalize(name.replace(INVISIBLE, ""), Normalizer.Form.NFKC).replace(Regex("[\\s\\p{Z}]+"), " ").trim()
 
 /**
  * The scheme, host and port of [raw], or null when it is not a plain web origin. User info is refused because
@@ -371,43 +390,44 @@ data class PendingComposerSecretChip(
     val secured: Boolean = true,
     val providerId: String = "",
     val sent: Boolean = false,
-)
+) {
+    /** What the message carries for this chip. The computer reads a reference by itself, so the message has to name it in full. */
+    val messageToken: String get() = if (providerId.isEmpty()) "[secret:$name]" else masked
+
+    override fun toString(): String = "PendingComposerSecretChip([REDACTED])"
+}
 
 /** Keeps secret references out of editable text. A message carries `[secret:NAME]` only from the moment it is sent. */
 object ComposerSecretReferences {
     data class Stripped(val text: String, val names: List<String>)
 
-    private const val NAME = "[A-Za-z_][A-Za-z0-9_]{0,63}"
-    /** The last form names a file that a host keeps secrets in. "notes (saved in `docs/plan.md`)" is ordinary text. */
-    private val references = Regex(
-        """\[secret:($NAME)]""" +
-            """|\[($NAME)]\((?:goat|t3)-context://v1/secret[^\s)]{0,200}\)""" +
-            """|\b($NAME) \(saved in `[^`\r\n]{0,1000}/(?:secrets/files|secret-files)/[^`\r\n]{1,128}`(?:;[^()\r\n]{0,200})?\)""",
-    )
+    private fun find(text: String): List<Pair<IntRange, String>> =
+        if ("[secret:" !in text && "-context://v1/secret" !in text && "(saved in " !in text) emptyList() else DirectSecretScanUniFfi.references(text)
 
     fun strip(text: String): Stripped {
-        if ("[secret:" !in text && "-context://v1/secret" !in text && "(saved in " !in text) return Stripped(text, emptyList())
-        val names = LinkedHashSet<String>()
+        val found = find(text)
+        if (found.isEmpty()) return Stripped(text, emptyList())
         val out = StringBuilder()
         var cursor = 0
-        for (match in references.findAll(text)) {
-            names += match.groupValues.drop(1).first { it.isNotEmpty() }
-            out.append(text, cursor, match.range.first)
-            cursor = match.range.last + 1
+        for ((range, _) in found) {
+            out.append(text, cursor, range.first)
+            cursor = range.last + 1
             // One of the two spaces around a removed reference goes with it.
             val atGap = out.isEmpty() || out.last().isWhitespace()
             if (atGap && cursor < text.length && text[cursor] == ' ') cursor++
         }
         out.append(text, cursor, text.length)
-        return Stripped(if (names.isEmpty()) text else out.toString().trimEnd(' '), names.toList())
+        return Stripped(out.toString().trimEnd(' '), found.map { it.second }.distinct())
     }
 
     /** One line of text for a list, with each reference shown as its name. */
-    fun readable(text: String): String = references.replace(text) { match -> match.groupValues.drop(1).first { it.isNotEmpty() } }
+    fun readable(text: String): String = text.withReplaced(find(text))
 
-    fun outgoingText(text: String, names: List<String>): String {
-        if (names.isEmpty()) return text
-        val markers = names.distinct().joinToString(" ") { "[secret:$it]" }
+    fun outgoingText(text: String, names: List<String>): String = withTokens(text, names.map { "[secret:$it]" })
+
+    fun withTokens(text: String, tokens: List<String>): String {
+        if (tokens.isEmpty()) return text
+        val markers = tokens.distinct().joinToString(" ")
         return if (text.isBlank()) markers else text.trimEnd() + " " + markers
     }
 }

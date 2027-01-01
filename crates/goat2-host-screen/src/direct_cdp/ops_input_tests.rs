@@ -128,7 +128,7 @@ async fn page_text(port: &crate::direct_cdp::port::DirectCdpTabPort, tab: &Value
     page.unwrap().to_string()
 }
 
-async fn open_page(
+pub(super) async fn open_page(
     port: &crate::direct_cdp::port::DirectCdpTabPort,
     body: &'static str,
 ) -> (Server, Value) {
@@ -147,7 +147,7 @@ async fn assert_refusal(
     assert_eq!(refusal(outcome), expected, "{op}");
 }
 
-fn selector(s: &str) -> Value {
+pub(super) fn selector(s: &str) -> Value {
     json!({"kind": "selector", "selector": s})
 }
 
@@ -548,7 +548,7 @@ async fn framed(
     (vec![page, other], address)
 }
 
-async fn run_op(
+pub(super) async fn run_op(
     port: &crate::direct_cdp::port::DirectCdpTabPort,
     tab: &Value,
     mut op: Value,
@@ -717,7 +717,7 @@ async fn a_left_click_passes_through_a_label_or_an_editor_and_a_right_one_does_n
 }
 
 /// Runs each op and compares its outcome: ok, "differs" when the field holds something else, or the reason.
-async fn assert_outcomes(
+pub(super) async fn assert_outcomes(
     port: &crate::direct_cdp::port::DirectCdpTabPort,
     tab: &Value,
     cases: impl IntoIterator<Item = (Value, &'static str)>,
@@ -1183,7 +1183,7 @@ async fn closed_shadow_controls_take_select_select_text_and_checked() {
         assert!(read_until(&port, &tab, wanted).await, "{wanted}");
     }
     // A ref the last observation did not hand out stays closed.
-    let foreign = json!({"kind": "ref", "elementRef": {"backendNodeId": 1_000_000_001u64}});
+    let foreign = json!({"kind": "ref", "elementRef": {"backendNodeId": 1_999_999_999u64}});
     let refused = json!({"op": "select", "target": foreign, "label": "Beta"});
     assert_refusal(&port, &tab, refused, "field_mismatch").await;
     port.shutdown().await;

@@ -1,14 +1,14 @@
 // Domain re-arming, OOPIF child session attachment, isolated-world evaluation,
 // onDetach state transitions, and bounded screenshot capture helpers for DebuggerManager.
 
-import { mayForwardEvent, trackMainFrame } from "./cdpAllowlist.ts";
+import { forwardedParams, trackMainFrame } from "./cdpAllowlist.ts";
 import { capConsoleEvent } from "./consoleEventCaps.ts";
 import { ISOLATED_WORLD_NAME } from "./controlBar.ts";
 import { captureInTime, evaluateInFrame, watchAttachedTab, watchFrames, watchNewFrame, watchPage, type WatchedFrame } from "./takeoverGuards.ts";
 import type { HumanYieldManager } from "./humanYield.ts";
 import type { ClockAdapter } from "./nativePort.ts";
 import { trackDialog } from "./tabCommandQueue.ts";
-import { BridgeOperationError, PROTOCOL_VERSION, isRecord, type DetachReason } from "./protocol.ts";
+import { BridgeOperationError, PROTOCOL_VERSION, isRecord, type CommandEffect, type DetachReason } from "./protocol.ts";
 import type { UrlGuard } from "./urlGuard.ts";
 import { classifyWithheldTabUrl } from "./extensionOriginBarrier.ts";
 import {
@@ -227,6 +227,7 @@ export async function executeCaptureScreenshotHelper(
   params: Record<string, unknown> | undefined,
   sessionId: string | undefined,
   effectiveBudgetMs: number | undefined,
+  effect: CommandEffect,
 ): Promise<Record<string, unknown>> {
   const tabId = tab.id;
   if (tabId === undefined) {
@@ -253,7 +254,9 @@ export async function executeCaptureScreenshotHelper(
 
   const runtime = ctx.attachedTabs.get(tabId);
   const loaderId = runtime?.mainLoaderId;
-  await ctx.humanYield.setOverlayHiddenForScreenshot(tabId, true);
+  // For the person's own live view: several a second would make the control bar blink, and the agent has seen nothing.
+  const isLiveView = effect === "read";
+  if (!isLiveView) await ctx.humanYield.setOverlayHiddenForScreenshot(tabId, true);
   try {
     const target: ChromeDebuggee =
       sessionId !== undefined && sessionId.length > 0 ? { tabId, sessionId } : { tabId };
@@ -266,13 +269,13 @@ export async function executeCaptureScreenshotHelper(
       const message = "The page changed while its picture was taken. Take it again.";
       throw new BridgeOperationError({ code: "stale_generation", message, nothingSent: true });
     }
-    ctx.humanYield.recordObservationCompleted(tabId, "Page.captureScreenshot");
+    if (!isLiveView) ctx.humanYield.recordObservationCompleted(tabId, "Page.captureScreenshot");
     return result ?? {};
   } catch (err) {
     if (err instanceof BridgeOperationError) throw err;
     throw mapCdpCommandError("Page.captureScreenshot", err);
   } finally {
-    await ctx.humanYield.setOverlayHiddenForScreenshot(tabId, false);
+    if (!isLiveView) await ctx.humanYield.setOverlayHiddenForScreenshot(tabId, false);
   }
 }
 
@@ -451,7 +454,7 @@ export function handleDebuggerEventHelper(
     }
   } else {
     const isBlocked = ctx.callbacks.onCdpNetworkInspect?.(tabId, method, safeParams) === true;
-    trackMainFrame(runtime, source.sessionId, method, safeParams, isBlocked);
+    trackMainFrame(runtime, source.sessionId, method, safeParams, isBlocked, ctx.clock.wallNow());
     if (isBlocked) return;
     if (
       method === "Network.responseReceived" &&
@@ -517,13 +520,14 @@ export function handleDebuggerEventHelper(
     if (dialogSeq !== undefined) safeParams["dialogSeq"] = dialogSeq;
   }
 
-  if (!mayForwardEvent(method, runtime, ctx.getTabState(tabId))) return;
+  const sent = forwardedParams(method, safeParams, runtime, ctx.getTabState(tabId));
+  if (!sent) return;
   ctx.callbacks.emitCdpEvent({
     v: PROTOCOL_VERSION,
     t: "cdp.event",
     tabId,
     ...(source.sessionId !== undefined ? { sessionId: source.sessionId } : {}),
     method,
-    params: capConsoleEvent(method, safeParams),
+    params: capConsoleEvent(method, sent),
   });
 }

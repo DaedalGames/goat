@@ -38,7 +38,7 @@ Locators (second pull request):
   gives its label, never what it holds.
 - The page script is a file of its own. The pattern matcher is left out unless a step has a pattern, because the host
   checks every byte of an expression.
-- Held keys, held mouse buttons, paste and pacing need host changes and follow separately.
+- Held keys, held mouse buttons and paste need host changes and follow separately.
 
 Request wait (third pull request):
 
@@ -61,6 +61,118 @@ Several CSS matches (fourth pull request):
 - The end of a drag is looked up twice: once before the start is scrolled, only to refuse several matches, and again after. A
   review found that keeping the element of the first lookup dropped on the wrong row of a list that reuses its elements.
 - After an action has been sent, a lookup that finds several matches is never answered as "nothing was sent".
+
+Pause after writes (fifth pull request):
+
+- `GOAT2_BROWSER_PACE_MS` on the host sets a pause of up to 5 seconds after each write on a tab. It is off by default.
+- The host holds the answer to the write back. The first version paused before a write. A review found that the element had been
+  looked up by then, so a click could land on what the page had put in its place meanwhile.
+- Opening a tab, navigation, clicks, keys, text, fields, lists, drags and uploads pause. The keys for copy, cut and paste do not, because a
+  copy of the person could pass for one of the agent for longer. Secret fills do not, because they hold the permit of the vault.
+  `evaluate` and answers to dialogs do not either.
+- An action of two calls never pauses in the middle. The cell marks its first call. `tab.press("Enter", "#field")` pauses after
+  the key. A fill with a target does not pause at all.
+- A pause leaves half a second of the cell's time for the answer. A write that pauses is refused as `not_sent` in that time,
+  because the next one would follow without a pause. An action of two calls is refused in the last one and a half seconds. If its
+  click takes longer than that leaves, the key can still be refused after the click, and the answer is `unknown_outcome`.
+- While a pause lasts, the cell keeps its turn in the browser. The pause is a courtesy to sites. An agent can avoid it.
+- With the pause on, text locators in one `Promise.all` still look up all their elements before the first write. A wait for a
+  download that starts beside its click begins after the pause, so an attached Chrome can miss a small file.
+- An emergency stop during a pause reports the finished write as interrupted. After `screen.openTab` the site note is then not shown.
+- A shorter pause for loops over many pages follows with the helper for such loops. Nothing would use it yet.
+
+Replace and paste (sixth pull request):
+
+- `tab.type(text, target, { replace: true })` and `tab.paste(text, target?, { html })` reach the host's verified replace and
+  paste. Locators have both. A replace on a tab names its field, and the cell refuses one without before it sends anything.
+- When the field ends up with other text than given, the result says `matches: false` with a short note.
+- `tab.paste` pauses like typing. It brings its own text, so the reason for leaving out the paste key does not apply.
+- A review found that a locator with `.first()` called itself without end when it pasted, and before that when it selected. Locators
+  now use the tab's own methods. A low-level call that names its field `target` is refused, because the host would drop the name.
+- A temporary test, not kept, ran both against Chrome in plain fields, a field that cuts its text and an editor.
+- After an unknown outcome on a tab the rest of the cell does not run, also after an observation, although the message says
+  so. This is as before.
+- On Windows, a start as a scheduled task is refused when `GOAT2_BROWSER_PACE_MS` differs from the setting of the account.
+
+Key for a field (seventh pull request):
+
+- `tab.press(key, target)` is one call. It used to click and then send the key wherever the focus was. The engines now check that
+  the focus landed on the target and answer `focus_mismatch` when it did not.
+- The engines compare the page before and after an input to say whether it did something. For a key with a target they now look
+  after the click. Before, the click would have counted: a key that did nothing in an empty field was answered as confirmed, and
+  so was one on a checkbox that the click had toggled. Both tests fail with the old order.
+- A desktop without `browser_field_writes` never gets a key with a target.
+- Late effects of the click get 50 ms to show before that look, as they had when the click was a call of its own. What shows later
+  can still count for the key.
+- The direct engine looks for a dialog and a moved focus once more right before the key. A review found that a dialog in that
+  moment swallowed the key, and the answer was confirmed. Desktop checks the focus of the target there, which also finds a dialog.
+- A point has no element whose focus could be checked. After a click on a point the direct engine looks for another page instead.
+  Desktop does not, so there the key can reach the page that the click opened.
+- A key for a password field in a frame of another site is refused and nothing is sent, because typing there is. The two calls
+  allowed it. A key without a target still works after the fill.
+- A canvas or the page itself cannot hold the focus, so a key for it is refused after the click. It needs a click and a key without
+  a target.
+- The low-level `press_key` and the steps of `tab.batch` used to ignore a target. They now click it.
+- Copy, cut and paste keys with a target are refused before anything is sent, as on Desktop. The clipboard is checked right before
+  the call. With the click inside the call, the person could copy something in between, and the key would paste it.
+- Only the secret fills are still two calls.
+
+Reading rows (eighth pull request):
+
+- `tab.extract` reads repeated parts of a page as plain objects. It is one read-only script in the page, sent as an evaluate call, so
+  the masking, blocked sites and cookie rules of that call apply.
+- A page can put a secret into several cells, and a rule that needs the word before a token does not match the token alone. The script
+  sends the whole text of each row too. The host masks it, and the cell drops every text that is no longer in it. The agent gets `null`
+  and a count.
+- Hidden text and text in editors is dropped the same way. A first version dropped the whole row when one cell could be edited.
+- Desktop refuses an answer over 64,000 bytes and cuts a text over 4096 characters. The script counts bytes and stops at a whole row,
+  because a page in Korean reaches the limit with a third of the letters. The text of a long row goes out in pieces that overlap, and a
+  value must still be in every piece that had it. In a single piece a token can stand without the word that shows what it is.
+- A review found that one long comment failed the whole call on Desktop, and that Desktop had masked the names in the answer after a row
+  such as `password=`. The answer is now a list without names.
+- Desktop masks neighbouring texts together. A harmless row beside `password=` is withheld too.
+- Two more reviews found leaks that all came from changing a text before the host masked it. Without its line breaks, a Cookie header or a
+  private key is not recognised. With other spaces or accents, or cut, a secret that the host knows from a field or a cookie is not found.
+  The host now gets the text as the page has it, and once more without breaks for a token after the word Bearer. The cell cleans up
+  after the masking. A text over 2000 characters is left out, because it could be part of a secret that no piece has whole.
+- A random test in Chrome put secrets at random places and compared the answer with a masked evaluate of the same elements. It found none
+  in 12,000 rows, and 182 in 1,000 rows of the version before. Its first form had no secrets the host knows from fields and cookies, and
+  passed that version.
+- Known limit: when a page splits a secret of more than about 2,800 characters over several elements, a field that selects one of them can
+  show its part. A masked evaluate of the whole row hides it, one of that element shows it too.
+- Links and labels are masked alone, as in any evaluate call. Frames and shadow roots are not read.
+
+Text of a locator (ninth pull request):
+
+- `text()` of a locator and the names in a `target_ambiguous` answer had the same fault as the first versions of extract. The page script
+  cleaned the text up before the host masked it. A Cookie header in the middle of a text and a known secret with two spaces were shown.
+- The script now sends the text as the page has it and once more on one line. The cell goes through both in order. What is hidden in
+  either stays hidden, and the words on the same line can go with it.
+- A first version sent every text twice. The host refuses a reply over 64 KB, so long pages could not be read any more. A text that
+  does not fit twice is now sent once, as the page has it. A token on the line after the word Bearer then shows, as in an evaluate call.
+  A text that does not fit even once goes without its indentation. Known limit: a known secret with indented or blank lines inside is not found
+  in such a text.
+- A name put together from several elements keeps a line break between them, or a Cookie header in the second one would show.
+- Desktop reads an answer together with the one before it. After a text that ended in `token=` it masked the names in the next answer, and
+  the locator found nothing. Each text now ends with a line break. An answer that is masked all the same is an error.
+- The random test found 189 texts in 1,000 pages before that a masked evaluate of the same element hides, and none in 12,000 after.
+
+Collecting rows (tenth pull request):
+
+- `tab.collect` repeats the read of extract while it scrolls. The page script says how far the last row lies below the edge, and the scroll
+  goes that far and half a screen. The last row read stays in sight, so a list that reuses its elements skips none.
+- The script answers with a print of the text and links of all rows it has read. When it no longer fits, the list changed and is read from
+  its start. A first version looked at the last known row only, and lost rows of lists that reuse a fixed set of elements.
+- Whether a list ended is told by the scroll position. The first version took the place of the last row for it and stopped too early.
+- Only rows that follow each other count for the scroll. A table that shows a part of its rows has an empty one as high as the rest, and
+  can have one with a total below it.
+- Many lists draw rows before their data comes. Two versions scrolled past them and called it the end: one waited for nothing, one only for
+  rows without any content, and a checkbox or a row number was content enough. Loading is now told by the fields that were asked for, and
+  by other elements in the place of rows. `incomplete` says when the data did not come in time.
+- An element in `in` that does not scroll is refused. The distance was measured on it and rows were lost.
+- The script waits in the page for new rows, so a scroll takes two of the 64 calls of a cell.
+- An error after the first rows ends the read and is named in `stopped`. The rows are kept.
+- The pause between writes has no smaller value for this, as once planned: it does not count scrolls.
 
 ## Verification Proofs
 The pull request lists the commands and results for its final head. Pi 1.12.0 loaded the two files in RPC mode, and refused

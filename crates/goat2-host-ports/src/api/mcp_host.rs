@@ -16,6 +16,7 @@ use super::types::{
     not_supported, not_supported_msg, unavailable,
 };
 use super::*;
+use crate::mcp::aside_answers::AsideAnswer;
 use crate::{
     auth::ClientTokenGrant,
     bot::decisions::{DecisionListArgs, DecisionReadArgs},
@@ -24,6 +25,7 @@ use crate::{
     mcp::{keys::KeysHandle, schedule::*},
     remote_symmetry::RemoteRepoMapTarget,
     screen::{
+        engines::RoutingTabPort,
         journal::{CellJournalStore, EphemeralScriptStore},
         supervisor::Supervisor,
     },
@@ -85,6 +87,9 @@ pub trait McpHost: Send + Sync + 'static {
     fn aside_turn_open_to(&self, _client: &ClientTokenGrant) -> bool {
         false
     }
+    /// Keeps the answer to a call that acted as an Aside turn, so the row Aside prints for it is known as GOAT's
+    /// ([crate::mcp::aside_answers]).
+    fn note_aside_answer(&self, _turn: &AsideTurnRef, _answer: AsideAnswer) {}
     /// What `tools/list` shows an Aside that signed in as `client`. It never depends on a running turn, as Aside keeps
     /// one list for all its conversations. None: the list of every outside client.
     fn aside_tool_list(&self, _client: &ClientTokenGrant) -> Option<AsideToolList> {
@@ -654,6 +659,10 @@ pub trait McpHost: Send + Sync + 'static {
     }
     /// Shared QuickJS cell supervisor for `code.run` (`goat_run`).
     fn screen_supervisor(&self) -> Option<Arc<Supervisor>> {
+        None
+    }
+    /// The browser router that holds a tab while a person answers its CAPTCHA.
+    fn engine_router(&self) -> Option<Arc<RoutingTabPort>> {
         None
     }
     /// Host-authoritative cell replay journal store.

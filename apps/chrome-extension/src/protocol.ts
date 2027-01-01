@@ -204,7 +204,8 @@ export function parseScriptCall(
   method: string,
   { effect, scriptId, scriptSha256, actor, loaderId }: Record<string, unknown>,
 ): CallTerms & Pick<CdpCallFrame, "effect" | "scriptId" | "scriptSha256"> {
-  const declared = method === "Runtime.callFunctionOn" && (effect === "read" || effect === "observe" || effect === "hit_test");
+  const isRead = effect === "read" && (method === "Runtime.callFunctionOn" || method === "Page.captureScreenshot");
+  const declared = isRead || (method === "Runtime.callFunctionOn" && (effect === "observe" || effect === "hit_test"));
   return {
     effect: declared ? effect : "act",
     ...(typeof scriptId === "string" ? { scriptId } : {}),
@@ -288,7 +289,8 @@ export interface TabUpdatedFrame {
   readonly title?: string;
   readonly status?: string;
   readonly discarded: boolean;
-  readonly minimized: boolean;
+  /** Absent when the browser does not say. */
+  readonly minimized?: boolean;
 }
 
 export interface TabRemovedFrame {
@@ -307,7 +309,8 @@ export interface ExternalTabSummary {
   readonly pinned: boolean;
   readonly incognito: boolean;
   readonly discarded: boolean;
-  readonly windowMinimized: boolean;
+  /** Absent when the browser does not say. */
+  readonly windowMinimized?: boolean;
   readonly groupId: number | null;
   readonly agentOwned: boolean;
 }
@@ -360,6 +363,10 @@ export interface BridgeUiSnapshot {
   readonly downloadsApiAvailable?: boolean;
   readonly notificationsPermissionGranted: boolean;
   readonly fileSchemeAccessAllowed: boolean;
+  /** This profile reaches GOAT over the encrypted WebSocket. */
+  readonly wsPaired: boolean;
+  /** Why the last pairing or connection over it failed. */
+  readonly wsFailure: string | null;
 }
 
 export type UiMessage =
@@ -370,7 +377,9 @@ export type UiMessage =
   | { readonly type: "goat.ui.set_agent_paused"; readonly paused: boolean }
   | { readonly type: "goat.ui.detach_all" }
   | { readonly type: "goat.ui.reconnect" }
-  | { readonly type: "goat.ui.open_panel"; readonly windowId: number };
+  | { readonly type: "goat.ui.open_panel"; readonly windowId: number }
+  | { readonly type: "goat.ui.ws_pair"; readonly code: string }
+  | { readonly type: "goat.ui.ws_forget" };
 
 export class BridgeOperationError extends Error {
   readonly code: string;

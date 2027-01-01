@@ -148,6 +148,47 @@ const __ambiguous = (steps, count, candidates) => {
 };
 const __missing = (steps, waitMs) =>
   new ScreenError('target_missing', 'Nothing matches ' + __describeSteps(steps) + (waitMs > 0 ? ' within ' + waitMs + ' ms' : '') + '; nothing was sent.', true);
+const __CUT = '…[truncated]';
+// Where the text goes on in the one-line form after a secret: at the next lines of 12 characters that stand there, or at
+// the last lines. A cell may not compute for long, so the search ends after a while and the rest stays hidden.
+const __resume = (parts, from, line, at, search) => {
+  for (let k = from; k < parts.length && search.left > 0; k += 1) {
+    let end = k + 1;
+    let run = parts[k];
+    while (run.length < 12 && end < parts.length) run += ' ' + parts[end++];
+    if (end === parts.length && run.endsWith(__CUT)) run = run.slice(0, -__CUT.length);
+    search.left -= 1;
+    const found = run.length < 12 ? (line.endsWith(' ' + run) ? line.length - run.length - 1 : -1) : line.indexOf(' ' + run, Math.max(0, at - 1));
+    if (found >= Math.max(0, at - 1)) return { k, at: found + 1 };
+  }
+  return undefined;
+};
+// One text from its masked forms (the page's own, a break, the same on one line): what is hidden in either stays hidden.
+const __textOfForms = (forms) => {
+  const [own, , second] = Array.isArray(forms) ? forms : [];
+  if (typeof second !== 'string') return __normNfc(own);
+  const cut = second.endsWith(__CUT);
+  const line = __normNfc(cut ? second.slice(0, -__CUT.length) : second);
+  const parts = own.split(/[\r\n]+/).map(__normNfc).filter((part) => part !== '');
+  const kept = [];
+  const search = { left: 500 };
+  for (let k = 0, at = 0; k < parts.length; k += 1) {
+    // Desktop marks where it cut a text.
+    const part = k === parts.length - 1 && parts[k].endsWith(__CUT) ? parts[k].slice(0, -__CUT.length) : parts[k];
+    if (line.startsWith(part, at) && (part !== parts[k] || [undefined, ' '].includes(line[at + part.length]))) {
+      kept.push(parts[k]);
+      at += part.length + 1;
+      continue;
+    }
+    if (cut && part.startsWith(line.slice(at))) return [...kept, line.slice(at) + __CUT].join(' ');
+    kept.push('[REDACTED]');
+    const next = __resume(parts, k + 1, line, at, search);
+    if (next === undefined) break;
+    ({ at } = next);
+    k = next.k - 1;
+  }
+  return kept.join(' ');
+};
 // Asks the page itself, read-only. Answers undefined when nothing matches yet.
 const __askPage = async (page, steps, mode) => {
   const spec = __safeStringify({ steps, mode });
@@ -155,12 +196,15 @@ const __askPage = async (page, steps, mode) => {
   const matcher = steps.some((step) => __isRegexSpec(step.name ?? step.text ?? step.hasText)) ? __compileLinearRegex.toString() : 'null';
   const answer = await page.call('tab_evaluate', { expression: __LOCATOR_PAGE_FN + '(' + spec + ', ' + matcher + ')' });
   const found = answer ? answer.result : undefined;
-  if (!found || typeof found !== 'object') throw new ScreenError('unknown_outcome', 'Locator evaluation returned an unexpected result.', false);
+  if (!found || !['ok', 'missing', 'ambiguous', 'unreachable', 'invalid_selector'].includes(found.status) || (found.status === 'ok' && found[mode] === undefined))
+    throw new ScreenError('unknown_outcome', 'The page gave the locator no readable answer. It may be masked after a secret on the page; use observe().', false);
   if (found.status === 'invalid_selector') throw __locatorProblem('Invalid CSS selector in locator');
-  if (found.status === 'ambiguous') throw __ambiguous(steps, found.count, Array.isArray(found.candidates) ? found.candidates : []);
+  if (found.status === 'ambiguous')
+    throw __ambiguous(steps, found.count, (Array.isArray(found.candidates) ? found.candidates : []).map((item) => ({ ...item, name: __textOfForms(item.name) })));
   if (found.status === 'unreachable')
     throw new ScreenError('target_missing', __describeSteps(steps) + ' matches an element inside a frame or shadow root; use its number from observe(). Nothing was sent.', true);
-  return found.status === 'missing' ? undefined : found[mode];
+  if (found.status === 'missing') return undefined;
+  return mode === 'text' ? __textOfForms(found.text) : found[mode];
 };
 const __askObservation = async (page, steps, mode, plan, again) => {
   const read = () => page.observe({ diff: false, ...(plan.scope !== undefined ? { scope: plan.scope } : {}) });
@@ -194,6 +238,27 @@ const __findLocator = async (page, steps, mode, waitMs) => {
     await __sleep(Math.min(left, __LOCATOR_DELAYS_MS[Math.min(turn, __LOCATOR_DELAYS_MS.length - 1)]));
   }
 };
+const __cssPoint = (target) => target !== null && typeof target === 'object' && !Array.isArray(target) &&
+  !__handles.has(target) && Reflect.ownKeys(target).length === 2 && 'x' in target && 'y' in target;
+const __checkText = (tab, what, text, target, options) => {
+  if (typeof text !== 'string' || Object.entries(options).some(([key, value]) => key !== 'waitForSettle' && value !== undefined && typeof value !== 'boolean'))
+    throw __locatorProblem(what + ' needs text and boolean options');
+  if (Array.isArray(target) || __winPt(target) || (tab && __cssPoint(target)))
+    throw new ScreenError('invalid_argument', 'Click the point first, then ' + what + ' without a target.', true);
+  if (tab && options.replace === true && target === undefined)
+    throw __locatorProblem('replace needs the field it replaces: type(text, target, { replace: true })');
+};
+// Hands the page a paste with this text. The clipboard of the person is neither read nor changed.
+const __pasteText = (tab, aim, act, text, target, given) => {
+  if (!tab) throw new ScreenError('unsupported', 'paste is only available on tabs; use app.type for an app.', true);
+  const options = __only('paste options', given, ['html', 'throwOnRefusal']);
+  __checkText(tab, 'paste', text, target, options);
+  return act('paste', 'tab_paste', { text, ...(target === undefined ? {} : aim(target)), ...(options.html === true ? { html: true } : {}) }, false, options.throwOnRefusal === true);
+};
+// What a field holds after it was written: the text it was given, or one it cut or formatted.
+const __fieldText = (value) =>
+  value === null || typeof value !== 'object' || typeof value.matches !== 'boolean' ? {}
+    : value.matches ? { matches: true } : { matches: false, fieldNote: 'the field holds other text than given; read it before you go on' };
 const __networkEntries = (answer) =>
   (answer && Array.isArray(answer.entries) ? answer.entries : []).filter((entry) => entry && Number.isSafeInteger(entry.seq));
 const __newestSeq = (answer) => __networkEntries(answer).reduce((newest, entry) => Math.max(newest, entry.seq), 0);
@@ -338,9 +403,14 @@ const __makeLocator = (page, steps) => {
     return act(parsed.waitMs, (target, left) => page.common.hover(target, timed(parsed, given, left)));
   });
   loc.type = __locatorMethod(async (text, given = {}) => {
-    const { options, waitMs } = __locatorOptions('type options', given, ['send', 'verify', 'throwOnRefusal']);
+    const { options, waitMs } = __locatorOptions('type options', given, ['send', 'replace', 'verify', 'throwOnRefusal']);
     __requireText('type(text, opts?)', text);
     return act(waitMs, (target) => page.common.type(text, target, options));
+  });
+  loc.paste = __locatorMethod(async (text, given = {}) => {
+    const { options, waitMs } = __locatorOptions('paste options', given, ['html', 'throwOnRefusal']);
+    __requireText('paste(text, opts?)', text);
+    return act(waitMs, (target) => page.own.paste(text, target, options));
   });
   loc.fill = __locatorMethod(async (text, given = {}) => {
     const { options, waitMs } = __locatorOptions('setValue options', given, ['throwOnRefusal']);
@@ -354,7 +424,7 @@ const __makeLocator = (page, steps) => {
   });
   loc.select = __locatorMethod(async (value, given = {}) => {
     const { waitMs } = __locatorOptions('select options', given, []);
-    return act(waitMs, (target) => page.select(target, value));
+    return act(waitMs, (target) => page.own.select(target, value));
   });
   loc.text = __locatorMethod(async (given = {}) => __findLocator(page, steps, 'text', __locatorOptions('text options', given, []).waitMs));
   loc.count = __locatorMethod((...extra) => { __noArguments('count', extra); return __findLocator(page, steps, 'count', 0); });
@@ -366,6 +436,7 @@ const __CHAIN_TARGETS = Object.assign(Object.create(null), {
   click: (loc, [, options]) => loc.click(options),
   hover: (loc, [, options]) => loc.hover(options),
   type: (loc, [text, , options]) => loc.type(text, options),
+  paste: (loc, [text, , options]) => loc.paste(text, options),
   press: (loc, [key, , options]) => loc.press(key, options),
   setValue: (loc, [, value, options]) => loc.fill(value, options),
   select: (loc, [, value]) => loc.select(value),

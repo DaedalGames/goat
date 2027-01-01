@@ -157,6 +157,10 @@ impl GoatCallPort for ServiceGoatCallPort {
         if matches!(raw, "goat.describe" | "surface.describe" | "goat_describe") {
             return Some("goat.describe".to_owned());
         }
+        // Every app tool has the same entry: its own name says which one the cell means.
+        if goat2_contracts::goat_app::split_app_tool(raw).is_some() {
+            return Some(raw.to_owned());
+        }
         entry(raw)
             .and_then(|e| e["path"].as_str())
             .map(str::to_owned)
@@ -213,11 +217,15 @@ impl GoatCallPort for ServiceGoatCallPort {
         meta: CodeCellCallMeta,
     ) -> GoatCallOutcome {
         self.inner_calls.fetch_add(1, Ordering::AcqRel);
+        // The progress and the journal show the arguments before the call runs.
+        self.service.replace_turns(&mut args);
 
         let is_describe = matches!(path, "goat.describe" | "surface.describe" | "goat_describe");
         let resolved = (!is_describe).then(|| entry(path)).flatten();
         let canonical_path = if is_describe {
             "goat.describe"
+        } else if goat2_contracts::goat_app::split_app_tool(path).is_some() {
+            path
         } else {
             resolved.and_then(|e| e["path"].as_str()).unwrap_or(path)
         };
