@@ -46,7 +46,7 @@ async function setup() {
   const ipcMain = Object.assign(new EventEmitter(), { handlers: new Map<string, (...args: unknown[]) => unknown>(), handle(channel: string, handler: (...args: unknown[]) => unknown) { this.handlers.set(channel, handler); } });
   const owner = new Contents(1), page = new Contents(7);
   owner.focused = true;
-  const view = { webContents: page, visible: false, setVisible(on: boolean) { this.visible = on; }, setBounds: mock.fn() };
+  const view = { webContents: page, visible: false, setVisible(on: boolean) { this.visible = on; if (!on) page.focused = false; }, setBounds: mock.fn() };
   const win = { contentView: { addChildView: () => {}, removeChildView: () => {}, getBounds: () => ({ x: 0, y: 0, width: 800, height: 600 }) } };
   const manage = { setMainWindow: () => {}, createTab: async () => {}, registerWebview: mock.fn(async (_tab: string, _contents: number) => {}), closeTab: mock.fn(async () => {}), setZoomFactor: async () => {} };
   createAppPageViews({
@@ -166,6 +166,7 @@ describe("the pages of apps", () => {
     now.place(true);
     now.page.focused = true;
     now.place(false);
+    assert.deepEqual([now.view.visible, now.page.focused], [false, true], "Electron takes the focus from a view that it hides");
     assert.equal(now.owner.focus.mock.callCount(), 0);
     now.place(false, now.owner, true);
     assert.equal(now.owner.focus.mock.callCount(), 1);

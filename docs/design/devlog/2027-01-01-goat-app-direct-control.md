@@ -27,7 +27,7 @@ the app's open page and use the mouse and the keyboard in it. It is the page the
 
 - Electron shows `before-input-event` some CDP keys of a page that is no `<webview>`: raw key presses, which Ctrl+A and Ctrl+Z are, and every
   release. The keyboard shield took them for keys of the person and dropped them. Electron calls the listener before `sendCommand`
-  returns (100 of 100), so `cdpKeys.ts` marks exactly that call. Popups of the browser use the same code.
+  returns (100 of 100), so `cdpInput.ts` marks exactly that call. Popups of the browser use the same code.
 - Under Playwright `document.hasFocus()` is always true. Focus was measured with `webContents.isFocused()`.
 
 ## Verification
@@ -41,8 +41,22 @@ In the real GOAT window (Electron on Linux, Xvfb) with a real host and goat-canv
 - The person's click into the app ended the agent's batch with `user_in_control`. The app's switch for agents ended a running batch.
 - Tab and Shift+Tab went in, through and out. Ctrl+B worked from inside the app. Two attempts at a download left no file.
 
+`apps/web/e2e/goat-apps-view.real.spec.ts` repeats all of this but the downloads, which the unit tests of the session cover.
+
 NOT RUN: macOS. NOT RUN: Windows. NOT RUN: composition with a Korean or Japanese input method, a screen reader, zoom, full screen,
-two displays, sleep. NOT RUN: two agents on one page. NOT RUN: independent review.
+two displays, sleep. NOT RUN: two agents on one page.
+
+## Independent review
+
+The first round at `119815d7c1a` found no P0 and one P1. All eleven findings are fixed.
+
+- P1. A person whose keyboard was already in the app when an agent took hold lost their keys, and the agent went on. The shield of
+  browser tabs expects its window to move the focus away, which nothing did here. Main now reports each key and press of the person
+  before the shared code sees it. This also covers a press between the clicks of an agent, which was ignored.
+- Electron takes the focus from a view that it hides, and gives it to nobody. Main gives it back to the hidden page, and to GOAT
+  once something there waits for the keyboard.
+- Pages now end when GOAT's window loads again, crashes or closes. Apps with the network permission stay in iframes, as intended.
+- An agent's Tab counted as the person's when the person had the focus in the app. Main asks for the person's own Tab.
 
 ## Still to do
 

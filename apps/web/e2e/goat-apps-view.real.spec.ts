@@ -62,15 +62,16 @@ test("agents work in the page of an app while the person types, and the person g
     const cell = async (thread: string, code: string) => (await rig.tell(thread, [{ path: "screen.run", args: { code: 'const t = await screen.openTab({ app: "' + CANVAS.id + '" });\n' + code } }]))[0]!.text;
     const retype = async (thread: string, frame: Frame, from: RegExp, to: string) => cell(thread, "await t.observe(); await t.click(" + await middle(frame, from) + ', { count: 2 }); await t.press("Ctrl+a"); await t.type("' + to + '"); await t.press("Enter"); return "done";');
 
-    /** A batch of an agent, once its first keys are in the page. A cell makes at most 64 calls. */
-    const atWork = async (thread: string, frame: Frame) => {
-      await frame.evaluate(() => {
-        const heard = window as unknown as { shifts: number };
-        heard.shifts = 0;
-        window.addEventListener("keydown", (event) => { if (event.key === "Shift") heard.shifts += 1; }, true);
-      });
-      const answer = cell(thread, 'await t.observe(); for (let n = 0; n < 55; n += 1) await t.press("Shift"); return "went on";');
-      await expect.poll(() => frame.evaluate(() => (window as unknown as { shifts: number }).shifts), { intervals: [50] }).toBeGreaterThan(2);
+    /** A batch of an agent, once its first steps are in the page. A cell makes at most 64 calls. */
+    const atWork = async (thread: string, frame: Frame, event: "keydown" | "mousedown" = "keydown") => {
+      await frame.evaluate((name) => {
+        const heard = window as unknown as { steps: number };
+        heard.steps = 0;
+        window.addEventListener(name, () => { heard.steps += 1; }, true);
+      }, event);
+      const step = event === "keydown" ? 't.press("Shift")' : "t.click({ x: 8, y: 320 })";
+      const answer = cell(thread, "await t.observe(); for (let n = 0; n < 55; n += 1) await " + step + '; return "went on";');
+      await expect.poll(() => frame.evaluate(() => (window as unknown as { steps: number }).steps), { intervals: [50] }).toBeGreaterThan(2);
       return { answer };
     };
 
@@ -115,12 +116,50 @@ test("agents work in the page of an app while the person types, and the person g
     await page.keyboard.press("Escape");
     await expect.poll(async () => (await drawn(app)).length).toBe(1);
 
-    // A press of the person in the app ends what its agent does there.
-    const interrupted = await atWork(a, ofA!);
+    // What the person does in the app ends what its agent does there, whatever that is.
+    await ofA!.evaluate(() => {
+      const field = document.createElement("input");
+      field.id = "of-the-person";
+      field.style.cssText = "position:fixed;left:40px;top:120px;width:300px;height:40px;z-index:99999";
+      document.body.append(field);
+    });
+    const field = ofA!.locator("#of-the-person");
     const [view] = await drawn(app);
-    await pressAt(app, view!.x + view!.width / 2, view!.y + view!.height - 130);
-    expect(await interrupted.answer).toContain("user_in_control");
-    await expect.poll(() => keyboardAt(app)).toContain("/app-page?");
+    const intoField = () => pressAt(app, view!.x + 120, view!.y + 140);
+    for (const step of ["keydown", "mousedown"] as const) {
+      const interrupted = await atWork(a, ofA!, step);
+      await intoField();
+      expect(await interrupted.answer, step).toContain("user_in_control");
+      await expect.poll(() => keyboardAt(app)).toContain("/app-page?");
+      // The person pauses, and the agent may come back.
+      await expect.poll(() => cell(a, 'return "let in";'), { intervals: [500] }).toContain("let in");
+    }
+    // The keyboard is still in the app. The next words of the person arrive there, and end the agent's work as well.
+    await intoField();
+    await expect.poll(() => cell(a, 'return "let in";'), { intervals: [500] }).toContain("let in");
+    const overtaken = await atWork(a, ofA!);
+    await xdotool("type", "--delay", "28", "the person goes on");
+    expect(await overtaken.answer).toContain("user_in_control");
+    await expect(field).toHaveValue("the person goes on");
+
+    // A notice over the app hides it, and the person goes on typing there.
+    await page.evaluate(() => {
+      const notice = document.createElement("div");
+      notice.id = "notice-of-goat";
+      notice.style.cssText = "position:fixed;inset:0;z-index:99999;background:#888";
+      document.body.append(notice);
+    });
+    await expect.poll(async () => (await drawn(app)).length).toBe(0);
+    await xdotool("type", "--delay", "28", " behind a notice");
+    await expect(field).toHaveValue("the person goes on behind a notice");
+    await page.evaluate(() => document.getElementById("notice-of-goat")!.remove());
+    await expect.poll(async () => (await drawn(app)).length).toBe(1);
+
+    // A dialog of GOAT that waits for the keyboard gets it out of the app.
+    await page.keyboard.press("ControlOrMeta+k");
+    await expect.poll(() => keyboardAt(app)).toBe(page.url());
+    await page.keyboard.press("Escape");
+    await expect.poll(async () => (await drawn(app)).length).toBe(1);
 
     // The switch of the app for agents ends a batch in the middle, and lets nobody in again.
     const switched = await atWork(b, ofB!);

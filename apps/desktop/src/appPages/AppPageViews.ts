@@ -159,7 +159,11 @@ export function createAppPageViews(deps: AppPageViewsDeps) {
     page.lease = undefined;
     if (!page.shown) return;
     page.shown = false;
+    const { webContents: contents } = page.view;
+    const hasKeyboard = contents.isFocused();
     page.view.setVisible(false);
+    // Nobody has the keyboard after that. Who types in the app goes on through a notice that covers it for a moment.
+    if (hasKeyboard) contents.focus();
   };
   /** What the page looked like, for the window to show in its place. It never touches the disk. */
   const sendPicture = async (page: Page) => {
