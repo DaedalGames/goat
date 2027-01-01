@@ -50,6 +50,10 @@ Baseline `c51068e496c` (2026-12-31).
    would leave a browser an MCP server started from there.
 8. Each signal is logged as a warning, because the host logs warnings only by default. The reaper outlives the host and
    had no log: its stderr is now `reaper.log` beside the launch records.
+9. On Linux the memory scope of an agent ends with it, for every engine. Before an idle stop the host therefore moves what
+   left the agent's tree into a scope of its own (`agent_memory_limit::keep_detached`). It keeps the same limits and still
+   ends with the host. If it cannot move, the agent stays too and the host looks again. A stop that is not for idleness
+   ends the whole scope as before. What an idle stop has spared is not ended later with its thread, as on a Mac.
 
 ## Active Branches/SHAs
 
@@ -73,8 +77,10 @@ NOT RUN: OrbStack itself (not installed on the test machine); a signed-in Claude
 
 ## Open Gaps
 
-- Linux memory scopes and Windows Job Objects still end detached descendants when an engine is reclaimed, for every
-  engine. Next step: decide whether a reclaimed engine's scope should outlive it.
+- A Windows Job Object still ends detached descendants when an engine is reclaimed, for every engine. A process cannot
+  leave its job, so this needs another way.
+- On Linux a command that an agent runs through the host's own terminal (ACP client terminals) has a scope that ends when
+  the agent releases the terminal. What such a command detached ends then, idle or not.
 - A process Claude starts only once its input has closed (a `SessionEnd` hook) and leaves behind is not in the tree and
   stays. GOAT 1 had the same edge: it read the tree before it told the CLI to exit.
 - Why one of the five kills in the issue came after 60 minutes is unexplained.

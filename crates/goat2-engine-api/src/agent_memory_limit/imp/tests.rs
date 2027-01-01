@@ -337,6 +337,52 @@ async fn an_owned_scope_stops_while_placing_is_suspended() {
     );
 }
 
+/// A manager that refuses leaves everything where it is and says why, so that the agent is not stopped.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_an_agent_left_running_stays_put_when_it_cannot_move() {
+    let _global = GLOBAL.lock().await;
+    let real = Probe::run(&Machine::this());
+    if real.state != LimitState::Available {
+        assert!(real.reason.is_some(), "{real:?}");
+        return;
+    }
+    let mut agent = sleeper();
+    let (scope, _) = real
+        .adopt(agent.id(), start_time(agent.id()))
+        .unwrap_or_else(|failure| panic!("{}", failure.reason));
+    // Its shell ends at once, so no live parent leads to it any more.
+    let mut shell = Command::new("/bin/sh");
+    shell
+        .args(["-c", "setsid sleep 60 >/dev/null 2>&1 & echo $!"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped());
+    let shell = crate::spawn_guard::spawn_locked(|| shell.spawn()).unwrap();
+    let left = String::from_utf8(shell.wait_with_output().unwrap().stdout).unwrap();
+    let left: u32 = left.trim().parse().unwrap();
+    let attached = real.call(&policy::attach_args(scope.unit(), &[left]));
+
+    let dir = tempfile::tempdir().unwrap();
+    let refusing = available_with(fake_busctl(
+        dir.path(),
+        "echo 'Call failed: Access denied' >&2\nexit 1",
+    ));
+    let refused = refusing.keep_detached(agent.id());
+    let stayed = cgroup_of(left).unwrap_or_default();
+    let moved = real.keep_detached(agent.id());
+    let now = cgroup_of(left).unwrap_or_default();
+    // SAFETY: a plain signal to the process started above, which sleeps for a minute.
+    unsafe { libc::kill(left as i32, libc::SIGKILL) };
+    let _ = (agent.kill(), agent.wait());
+
+    assert!(attached.is_ok());
+    let why = "systemd refused: Call failed: Access denied";
+    assert_eq!(refused, Err(why.to_owned()));
+    assert!(stayed.ends_with(scope.unit()), "{stayed}");
+    let moved = moved.unwrap().expect("a scope of its own");
+    assert_ne!(moved, scope);
+    assert!(now.ends_with(moved.unit()), "{now}");
+}
+
 /// A systemd too old for a property gets the scope without that property and with the memory
 /// limits, and is not asked for it again. Another refusal is not tried again.
 #[test]

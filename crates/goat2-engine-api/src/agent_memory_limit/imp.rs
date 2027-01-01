@@ -17,6 +17,8 @@ pub(super) const CALL_DEADLINE: Duration = Duration::from_secs(3);
 /// How long an adopted child may take to show up in its scope (the scope starts after the call).
 const JOIN_DEADLINE: Duration = Duration::from_secs(1);
 const POLL: Duration = Duration::from_millis(2);
+/// How often [keep_detached] looks again for processes that were started while it moved their parents.
+const KEEP_ROUNDS: usize = 10;
 /// The `oom_score_adj` of a command in its own scope: when the whole machine runs out of memory, the
 /// kernel picks it before the agent (0).
 const TOOL_OOM_SCORE_ADJ: i32 = 500;
@@ -492,9 +494,8 @@ impl Probe {
         Ok(self.capture(pid, scope))
     }
 
-    /// Attach `root`'s descendants and process group that are not in `scope` yet (all at once,
-    /// then one by one when that fails, e.g. one of them exited). Returns how many live ones stayed
-    /// outside.
+    /// Attach `root`'s descendants and process group that are not in `scope` yet. Returns how many live
+    /// ones stayed outside.
     fn capture(&self, root: u32, scope: &AgentScope) -> usize {
         let suffix = format!("/{}", scope.unit());
         let outside = || -> Vec<u32> {
@@ -507,15 +508,64 @@ impl Probe {
         if stray.is_empty() {
             return 0;
         }
-        if self
-            .call(&policy::attach_args(scope.unit(), &stray))
-            .is_err()
-        {
-            for pid in stray {
-                let _ = self.call(&policy::attach_args(scope.unit(), &[pid]));
+        let _ = self.attach(scope, &stray);
+        outside().len()
+    }
+
+    /// Attach `pids` to `scope`, all at once, then one by one when that is refused, e.g. because one
+    /// of them exited. An error when none could be attached or the manager does not answer.
+    fn attach(&self, scope: &AgentScope, pids: &[u32]) -> Result<(), Failure> {
+        let mut answer = self.call(&policy::attach_args(scope.unit(), pids));
+        if answer.as_ref().is_err_and(|failure| !failure.timed_out) && pids.len() > 1 {
+            for pid in pids {
+                match self.call(&policy::attach_args(scope.unit(), &[*pid])) {
+                    Ok(()) => answer = Ok(()),
+                    Err(failure) if failure.timed_out => return Err(failure),
+                    Err(_) => {}
+                }
             }
         }
-        outside().len()
+        answer
+    }
+
+    /// Move what left the process tree of `agent` out of its scope into a new one.
+    pub(super) fn keep_detached(&self, agent: u32) -> Result<Option<AgentScope>, String> {
+        let host = std::process::id();
+        let path = cgroup_of(agent).unwrap_or_default();
+        let Some(unit) = policy::scope_of(&path, host, agent) else {
+            return Ok(None);
+        };
+        let waiting = || {
+            let rows = processes();
+            let in_scope = |path: String| path.split('/').any(|part| part == unit);
+            let members: Vec<u32> = (rows.iter().map(|(pid, ..)| *pid))
+                .filter(|pid| cgroup_of(*pid).is_some_and(in_scope))
+                .filter(|pid| !ended(*pid) && is_ours(*pid))
+                .collect();
+            policy::detached(agent, host, &members, &rows)
+        };
+        let mut scope = None;
+        let mut why = "its commands keep starting processes".to_owned();
+        for _ in 0..KEEP_ROUNDS {
+            let left = waiting();
+            let Some(&first) = left.first() else {
+                return Ok(scope);
+            };
+            let moved = match &scope {
+                Some(scope) => self.attach(scope, &left),
+                None => (self.adopt(first, start_time(first))).map(|(made, _)| scope = Some(made)),
+            };
+            match moved {
+                Ok(()) => {}
+                Err(failure) if failure.timed_out => return Err(failure.reason),
+                Err(failure) => {
+                    // The process exited, or the new scope emptied and is gone. Look again.
+                    why = failure.reason;
+                    scope = None;
+                }
+            }
+        }
+        Err(why)
     }
 
     /// Stop scopes of hosts that are gone (their processes end with them).
@@ -815,6 +865,21 @@ pub(super) fn stop_in_background(scope: AgentScope) {
             .unwrap_or_else(PoisonError::into_inner)
             .push(unit);
     }
+}
+
+/// [super::keep_detached]. Without a kept answer this host has made no scope.
+pub(super) fn keep_detached(agent: u32) -> Result<Option<AgentScope>, String> {
+    // The answer keeps the bus details even while placing is suspended.
+    let probe = kept().as_ref().map(|k| Arc::clone(&k.probe));
+    probe.map_or(Ok(None), |probe| probe.keep_detached(agent))
+}
+
+/// Whether `pid` runs as this host's user. The user manager can neither move nor end another one's (`sudo`).
+fn is_ours(pid: u32) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    // SAFETY: getuid has no preconditions and cannot fail.
+    let uid = unsafe { libc::getuid() };
+    std::fs::metadata(format!("/proc/{pid}")).is_ok_and(|entry| entry.uid() == uid)
 }
 
 /// The start time of `pid` (clock ticks after boot), which tells it apart from a later process

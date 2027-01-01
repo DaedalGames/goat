@@ -8,9 +8,10 @@
 //! an engine with process-bound background work (background commands, async subagents, a held
 //! wake turn, which die with the process however long they run) are kept.
 //!
-//! The host's actor applies the verdict; this module only decides, so the rules are tested here
-//! without a host.
+//! The host's actor applies the verdict; this module decides, so the rules are tested here
+//! without a host. What must outlive a stop is moved out of its way first ([spare_detached]).
 
+use goat2_engine_api::agent_memory_limit::AgentScope;
 use std::time::Duration;
 
 /// How long an idle, resumable engine is kept after its last run.
@@ -234,6 +235,46 @@ pub fn idle_verdict_for_driver(
     }
 }
 
+/// A reclaim ends the engine with what descends from it. What its commands left running on their own (`nohup`, `setsid`,
+/// a daemon) stays (goat-si/goat#8154). On Linux the engine's memory scope would end that too, so it moves out first. If
+/// some of it cannot, the engine stays as well. `group` is the engine's process group.
+pub async fn spare_detached(verdict: IdleVerdict, group: Option<i32>, ttl: IdleTtl) -> IdleVerdict {
+    let keep = goat2_engine_api::agent_memory_limit::keep_detached;
+    spare_detached_with(verdict, group, ttl, keep).await
+}
+
+async fn spare_detached_with(
+    verdict: IdleVerdict,
+    group: Option<i32>,
+    ttl: IdleTtl,
+    keep: impl FnOnce(u32) -> Result<Option<AgentScope>, String> + Send + 'static,
+) -> IdleVerdict {
+    let agent = group.and_then(|group| u32::try_from(group).ok());
+    let (IdleVerdict::Reclaim, Some(agent)) = (verdict, agent) else {
+        return verdict;
+    };
+    let why = match tokio::task::spawn_blocking(move || keep(agent)).await {
+        Ok(Ok(None)) => return verdict,
+        Ok(Ok(Some(scope))) => {
+            let scope = scope.unit();
+            tracing::info!(
+                agent,
+                scope,
+                "an idle agent is stopped, what its commands left running stays"
+            );
+            return verdict;
+        }
+        Ok(Err(why)) => why,
+        Err(error) => error.to_string(),
+    };
+    tracing::warn!(
+        agent,
+        why,
+        "an idle agent stays, or its stop would end what its commands left running"
+    );
+    IdleVerdict::CheckAgainIn(ttl.focused)
+}
+
 fn ttl_from_env(key: &str, default_secs: u64) -> Duration {
     idle_ttl_override(
         std::env::var(key).ok().as_deref(),
@@ -302,6 +343,28 @@ mod tests {
             idle_verdict(busy, Duration::from_secs(5 * 60 * 60), TTL),
             IdleVerdict::CheckAgainIn(TTL.unfocused)
         );
+    }
+
+    #[tokio::test]
+    async fn an_engine_stays_while_its_stop_would_end_what_its_commands_left_running() {
+        let (reclaim, again) = (IdleVerdict::Reclaim, IdleVerdict::CheckAgainIn(TTL.focused));
+        let refused = |agent: u32| Err(format!("{agent} keeps a daemon"));
+        let (none, some) = (None, Some(7));
+        assert_eq!(
+            spare_detached_with(reclaim, some, TTL, refused).await,
+            again
+        );
+        assert_eq!(
+            spare_detached_with(reclaim, some, TTL, |_| Ok(None)).await,
+            reclaim
+        );
+        // Nothing is asked without a stop, or without a process to ask about.
+        assert_eq!(
+            spare_detached_with(reclaim, none, TTL, refused).await,
+            reclaim
+        );
+        let keep = IdleVerdict::Keep;
+        assert_eq!(spare_detached_with(keep, some, TTL, refused).await, keep);
     }
 
     #[test]
