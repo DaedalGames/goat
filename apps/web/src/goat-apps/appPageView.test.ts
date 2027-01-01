@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+// discipline-allow: test-bloat-ratio The slot decides when the page of an app may cover GOAT's window, and who gets the keyboard.
 // The slot of an app's page: when it says that its place is free, and how Tab goes through it.
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { attachAppPageView, type AppPageViews } from "./appPageView.ts";

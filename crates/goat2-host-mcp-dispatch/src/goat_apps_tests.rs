@@ -1,5 +1,5 @@
 // discipline-allow: test-no-duplicate-sibling-file goat_apps.rs had no tests of its own, and the live host tests cannot write a run's log
-// discipline-allow: test-bloat-ratio each kind of sender and lineage is its own way around an authorization check
+// discipline-allow: test-bloat-ratio each kind of sender and lineage, and each late or archived run, is its own way around an authorization check
 use goat2_contracts::{LogEvent, RunId, ThreadKind};
 use serde_json::json;
 
@@ -284,7 +284,10 @@ async fn the_page_of_an_app_is_open_to_the_run_of_the_batch_and_closed_with_its_
     };
     assert_eq!(asks(&now).await, Some(now.clone()));
     assert_eq!(asks(&older).await, None);
-    assert!(caller(&rig.host, &thread).is_none(), "a batch without a run");
+    assert!(
+        caller(&rig.host, &thread).is_none(),
+        "a batch without a run"
+    );
     let archived = json!([{"type": "thread.changed", "archivedAt": "2027-01-01T00:00:00.000Z"}]);
     rig.host
         .append(&thread, serde_json::from_value(archived).unwrap())
