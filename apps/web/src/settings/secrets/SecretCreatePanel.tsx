@@ -4,15 +4,10 @@ import { useProtectedSecret } from "../../lib/useProtectedSecret.ts";
 import { useLatestRef } from "../../lib/useLatest.ts";
 import { useContext, useEffect, useId, useRef, useState, type CSSProperties, type FormEvent } from "react";
 import { FAINT, INK, MUTED, text } from "../../providers/ui.tsx";
-import { consumeEscape, ESCAPE_OWNER_SELECTOR, isNonBlockingOverlay, MODAL_SELECTOR } from "../../ui-state/escapeStack.ts";
+import { consumeEscape } from "../../ui-state/escapeStack.ts";
 import { isImeComposingEvent } from "../../ui-state/ime.ts";
 import {
-  CARD_STYLE,
-  CardHeader,
-  disabledStyle,
   INPUT_STYLE,
-  PRIMARY_BUTTON,
-  SECONDARY_BUTTON,
   SELECT_STYLE,
 } from "../projects/styles.tsx";
 import type { SecretsCopy } from "./copy.ts";
@@ -27,6 +22,9 @@ import {
   type SecretEntry,
 } from "./types.ts";
 import { useImeSafeFormProps } from "../../ui-state/imeForm.ts";
+import { SecretValueGenerator, SecretValueInput } from "./SecretValueInput.tsx";
+import { VaultDialogFrame } from "./VaultDialogFrame.tsx";
+import { holdDialogFocus, isEscapeForAnother } from "./vaultDialogFocus.ts";
 import { keptPlace, unlessChanged, useKeptText } from "../../ui-state/keptText.ts";
 
 const FORM_GRID: CSSProperties = {
@@ -87,6 +85,7 @@ export function SecretCreatePanel({ copy, onSubmit, onCancel, machineId }: Secre
     protectedSecret.mask();
     if (valueInputRef.current) {
       valueInputRef.current.value = "";
+      valueInputRef.current.dispatchEvent(new Event("input", { bubbles: true }));
     }
   };
 
@@ -94,28 +93,16 @@ export function SecretCreatePanel({ copy, onSubmit, onCancel, machineId }: Secre
   useEffect(() => {
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented || isImeComposingEvent(event)) return;
-      const root = panelRef.current;
-      if (root) {
-        const target = event.target instanceof Node ? event.target : null;
-        if (target && !root.contains(target)) {
-          for (const el of document.querySelectorAll(ESCAPE_OWNER_SELECTOR)) {
-            if (!isNonBlockingOverlay(el) && el !== root && !root.contains(el) && el.contains(target)) return;
-          }
-          for (const el of document.querySelectorAll(MODAL_SELECTOR)) {
-            if (!isNonBlockingOverlay(el) && el !== root && !root.contains(el) && el.getAttribute("aria-modal") === "true") return;
-          }
-        }
-        for (const el of root.querySelectorAll(ESCAPE_OWNER_SELECTOR)) {
-          if (!isNonBlockingOverlay(el)) return;
-        }
-      }
+      if (isEscapeForAnother(event, panelRef.current)) return;
       consumeEscape(event);
       if (submittingRef.current) return;
       clearSecretInput();
       onCancelRef.current();
     };
     document.addEventListener("keydown", onKeyDown);
+    const release = holdDialogFocus(panelRef.current);
     return () => {
+      release();
       document.removeEventListener("keydown", onKeyDown);
       clearSecretInput();
     };
@@ -173,9 +160,20 @@ export function SecretCreatePanel({ copy, onSubmit, onCancel, machineId }: Secre
   };
 
   return (
-    <section ref={panelRef} role="dialog" aria-label={copy.createTitle} style={CARD_STYLE}>
-      <CardHeader title={copy.createTitle} description={copy.createSubtitle} />
-      <form {...imeForm} onSubmit={(event) => void handleSubmit(event)} noValidate style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+    <VaultDialogFrame
+      frameRef={panelRef}
+      title={copy.createTitle}
+      description={copy.createSubtitle}
+      closeLabel={copy.closeFormButton}
+      busy={submitting}
+      onClose={() => {
+        // What names the secret comes back with the form. Cancel is the button that forgets it.
+        clearSecretInput();
+        onCancel();
+      }}
+    >
+      <form {...imeForm} onSubmit={(event) => void handleSubmit(event)} noValidate className="goat2-vault-form">
+        <div className="goat2-modal-body goat2-vault-fields">
         <div style={FORM_GRID}>
           <div style={FIELD_STYLE}>
             <label htmlFor={nameId} style={text(12, INK, 500)}>
@@ -291,39 +289,19 @@ export function SecretCreatePanel({ copy, onSubmit, onCancel, machineId }: Secre
             }}
             style={{ display: "flex", alignItems: "center", gap: 8 }}
           >
-            <input
-              ref={valueInputRef}
+            <SecretValueInput
+              inputRef={valueInputRef}
+              guard={protectedSecret}
+              disabled={submitting}
               id={valueId}
               name="secretValue"
-              type={protectedSecret.revealed ? "text" : "password"}
-              autoComplete="new-password"
-              spellCheck={false}
-              data-secret-input=""
-              data-protected-secret={protectedSecret.phase}
-              disabled={submitting}
               placeholder={copy.valuePlaceholder}
-              aria-invalid={valueError !== null}
-              aria-describedby={valueError ? `${valueId}-err` : `${valueId}-hint`}
-              onCopy={(event) => event.preventDefault()}
-              onCut={(event) => event.preventDefault()}
-              onInput={() => {
-                if (valueError) setValueError(null);
-              }}
-              style={{ ...INPUT_STYLE, flex: "1 1 200px", minWidth: 0 }}
+              isInvalid={valueError !== null}
+              describedBy={valueError ? `${valueId}-err` : `${valueId}-hint`}
+              onInput={() => setValueError(null)}
             />
-            <button
-              type="button"
-              data-secret-btn="secondary"
-              data-protected-arming={!protectedSecret.revealed && !protectedSecret.armed ? "true" : undefined}
-              aria-label={protectedSecret.revealed ? webT("secret.action.hideSecretAria") : webT("secret.action.showSecretAria")}
-              aria-pressed={protectedSecret.revealed}
-              disabled={submitting || (!protectedSecret.revealed && !protectedSecret.armed)}
-              onClick={protectedSecret.toggleReveal}
-              style={{ ...SECONDARY_BUTTON, ...disabledStyle(submitting || (!protectedSecret.revealed && !protectedSecret.armed)) }}
-            >
-              {protectedSecret.revealed ? webT("secret.action.hide") : webT("secret.action.show")}
-            </button>
           </div>
+          <SecretValueGenerator inputRef={valueInputRef} guard={protectedSecret} disabled={submitting} onGenerate={() => setValueError(null)} />
           {protectedSecret.revealed ? (
             <div data-protected-auto-hide="" style={{ ...text(12, MUTED), fontVariantNumeric: "tabular-nums" }}>
               {webT("secret.status.autoHide", { seconds: protectedSecret.remainingAutoHideSeconds })}
@@ -355,29 +333,30 @@ export function SecretCreatePanel({ copy, onSubmit, onCancel, machineId }: Secre
           </div>
         ) : null}
 
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 8 }}>
+        </div>
+        <div className="goat2-modal-footer">
           <button
             type="button"
-            data-secret-btn="secondary"
+            className="goat2-modal-btn"
             disabled={submitting}
             onClick={() => {
               clearSecretInput();
               setLabels(undefined);
               onCancel();
             }}
-            style={{ ...SECONDARY_BUTTON, ...disabledStyle(submitting) }}
           >
             {copy.cancelButton}
           </button>
           <button
             type="submit"
+            className="goat2-modal-btn"
+            data-variant="primary"
             disabled={submitting}
-            style={{ ...PRIMARY_BUTTON, ...disabledStyle(submitting) }}
           >
             {submitting ? copy.savingSecretButton : copy.saveSecretButton}
           </button>
         </div>
       </form>
-    </section>
+    </VaultDialogFrame>
   );
 }

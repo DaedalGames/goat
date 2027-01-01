@@ -20,6 +20,7 @@
     reg.idToEl.set(id, typeof WeakRef === "function" ? new WeakRef(el) : el);
     return id;
   }
+  idOf = getOrAssignId;
   function lookupId(id) {
     var ref = reg.idToEl.get(id);
     if (!ref) return null;
@@ -32,17 +33,104 @@
     return el;
   }
 
+  // The time before and after when nothing else in a short text changed.
+  function tickOf(was, is) {
+    var TIME = /^(.*?)(?<![\d:])(\d{1,2}):([0-5]\d):([0-5]\d)(?![\d:])(.*)$/s;
+    var from = was.length <= 200 && TIME.exec(was);
+    var to = is.length <= 200 && TIME.exec(is);
+    if (!from || !to || from[1] !== to[1] || from[5] !== to[5]) return null;
+    return [from, to].map(function (time) { return time[2] * 3600 + time[3] * 60 + Number(time[4]); });
+  }
+  // Whether the document shows one time only. A log shows one in each entry, and there another time is another entry.
+  var isOnlyTime = null;
+  function showsOneTime() {
+    function timesIn(node) { return (node.textContent.match(/\d:[0-5]\d:[0-5]\d/g) || []).length; }
+    if (isOnlyTime === null) {
+      var unseen = Array.from(document.querySelectorAll("script,style"));
+      isOnlyTime = unseen.reduce(function (left, node) { return left - timesIn(node); }, timesIn(document.documentElement)) === 1;
+    }
+    return isOnlyTime;
+  }
+  // Whether a text belongs to something to click or to one of many rows.
+  var ITEMS = "a,button,label,summary,select,textarea,li,tr,article,[tabindex]:not([tabindex^='-']),[onclick],[contenteditable]," +
+    ["article", "button", "checkbox", "combobox", "gridcell", "link", "listitem", "menuitem", "menuitemcheckbox",
+      "menuitemradio", "option", "radio", "row", "switch", "tab", "treeitem"]
+      .map(function (role) { return '[role="' + role + '"]'; }).join();
+  function isInItem(el) {
+    if (getComputedStyle(el).cursor === "pointer") return true;
+    for (; el; el = assignedSlotOf(el) || parentElementOf(el) || rootNodeOf(el).host) if (matches(el, ITEMS)) return true;
+    return false;
+  }
+  // Whether a change is a tick of the one clock of the document, which goes with the time that passes.
+  function isClock(change) {
+    var gone = change.removedNodes;
+    var come = change.addedNodes;
+    var isText = change.type === "characterData";
+    if (!isText && !(gone.length === 1 && come.length === 1 && gone[0].nodeType === 3 && come[0].nodeType === 3)) return false;
+    var tick = isText ? tickOf(change.oldValue, change.target.data) : tickOf(gone[0].data, come[0].data);
+    var el = isText ? change.target.parentElement : change.target;
+    if (!tick || !el) return false;
+    var way = Math.sign(tick[1] - tick[0]);
+    var now = performance.now() / 1000;
+    var clock = reg.clock;
+    var isKnown = Boolean(clock.el) && clock.el.deref() === el;
+    // A clock never pauses, unlike the time of the latest event, and stays in its element.
+    var isRunning = now - clock.last <= 2.5 && (isKnown || !clock.el);
+    // The times in a shadow root or a frame are not in the text of the document.
+    if (!(isKnown && way === 0) && (!document.contains(el) || isInItem(el) || !showsOneTime())) return false;
+    // The same second drawn again.
+    if (way === 0) return isRunning && clock.unsure <= 0;
+    if (!clock.way) Object.assign(clock, { way: way, start: tick[0], at: now, el: new WeakRef(el) });
+    // It goes one way, unlike a timer that starts again, and keeps up with the time that passes.
+    var goesOn = isRunning && way === clock.way && Math.abs((tick[1] - clock.start) * way - (now - clock.at)) <= 2;
+    if (!goesOn) reg.clock = { last: now, unsure: 2 };
+    if (!goesOn) return false;
+    clock.last = now;
+    // After a break two events in a row are no clock yet.
+    clock.unsure -= 1;
+    return clock.unsure < 0;
+  }
   // The isolated registry lives for one document. Count even a change that
   // is undone between reads, without keeping detached documents alive.
   if (!reg.mutations) {
     reg.generation = 0;
-    reg.mutations = new MutationObserver(function () { reg.generation += 1; });
+    reg.clock = { last: performance.now() / 1000, unsure: 0 };
+    reg.fields = new WeakMap();
+    reg.unseen = 0;
+    reg.mutations = new MutationObserver(function (changes) {
+      isOnlyTime = null;
+      // Counted first, so that a change still counts when the check fails.
+      reg.generation += 1;
+      if (!changes.every(isClock)) return;
+      reg.generation -= 1;
+      reg.hasTicked = true;
+    });
     reg.watched = new WeakSet();
   }
+  var roots = new Set();
   function watch(root) {
+    roots.add(root);
     if (reg.watched.has(root)) return;
-    reg.mutations.observe(root, { subtree: true, childList: true, attributes: true, characterData: true });
+    reg.mutations.observe(root, { subtree: true, childList: true, attributes: true, characterDataOldValue: true });
     reg.watched.add(root);
+  }
+  // What a script sets in a field, and a frame that loads again, change no node that is watched. The ticks of a clock
+  // used to cover for that, so the host counts them on a tab where one was left out.
+  function countUnseenChanges() {
+    var hasNew = false;
+    roots.forEach(function (root) {
+      var state = 7;
+      root.querySelectorAll("input,textarea,option").forEach(function (field) {
+        var said = field.value + (field.checked || field.selected ? "\n+" : "\n");
+        for (var i = 0; i < said.length; i += 1) state = Math.imul(state ^ said.charCodeAt(i), 16777619);
+      });
+      if (reg.fields.has(root) ? reg.fields.get(root) !== state : reg.isRead) hasNew = true;
+      reg.fields.set(root, state);
+    });
+    // The observer lives on with this scope and would keep them alive.
+    roots.clear();
+    reg.isRead = true;
+    if (hasNew) reg.unseen += 1;
   }
   function trackDocument(doc) {
     watch(doc);
@@ -55,9 +143,6 @@
 
   // Hit tests one walk may spend on finding covered elements. Past it, elements are left unmarked.
   var hitTestsLeft = 2048;
-  function flatParent(node) {
-    return (nodeTypeOf(node) === 1 && assignedSlotOf(node)) || parentNodeOf(node) || node.host || null;
-  }
   function hasBackground(style) {
     if (style.backgroundImage && style.backgroundImage !== "none") return true;
     var color = style.backgroundColor || "";
@@ -185,6 +270,7 @@
   var skipInlineIframes = Boolean(opts && opts.skipInlineIframes);
   var elements = [];
   var omittedCap = 0;
+  var addedLeft = 1000;
   var parentIds = new WeakMap();
   // The name each delivered element has, by its id.
   var namesById = new Map();
@@ -251,7 +337,7 @@
     }
 
     function addSlottedText(node, parentId) {
-      var slottedText = (node.nodeValue || "").replace(/\s+/g, " ").trim();
+      var slottedText = shownWords(node).replace(/\s+/g, " ").trim();
       if (!slottedText) return;
       var textBounds = null;
       try {
@@ -272,6 +358,58 @@
       push(textEntry);
     }
 
+    // Lists the frame of an <iframe>. inner is its document where this walk can go on.
+    function openFrame(el, style) {
+      var inner = null;
+      var fid = framePrefix + "frame-" + frameIndex;
+      frameIndex += 1;
+      var innerDoc = null;
+      var innerWin = null;
+      var innerUrl = "";
+      try {
+        innerDoc = el.contentDocument;
+        innerWin = innerDoc && innerDoc.defaultView;
+        innerUrl = innerWin ? innerWin.location.href : "";
+      } catch (e) {
+        innerDoc = null;
+      }
+      var frameEntry = { frameId: fid, parentFrameId: frame.id };
+      if (!innerDoc) {
+        frameEntry.omitted = "cross_origin";
+        // Lets the host find this entry again when it may read the frame through its own session.
+        frameEntry.ownerBackendNodeId = getOrAssignId(el);
+      } else if (frame.depth >= MAX_FRAME_DEPTH || charsLeft < 0) {
+        frameEntry.omitted = "unresolved";
+      } else {
+        frameEntry.url = (innerUrl || attributeOf(el, "src") || "about:blank").slice(0, MAX_ADDRESS);
+        charsLeft -= sentSize(frameEntry);
+        if (innerWin) inner = innerFrame(el, style, fid, innerDoc, innerWin);
+      }
+      frames.push(frameEntry);
+      return { entry: frameEntry, inner: inner };
+    }
+
+    // What the row of an element says.
+    function describe(entry, current, fInfo, ownText) {
+      var tag = tagOf(current);
+      if (!fInfo) {
+        var name = nameOf(current, tag, entry.role);
+        if (name) entry.name = name;
+        if (ownText && ownText !== unmarked(name)) entry.text = ownText;
+        if (tag === "A" && current.href) entry.href = String(current.href).slice(0, MAX_ADDRESS);
+        return;
+      }
+      entry.field = fInfo.field;
+      if (fInfo.sensitive) {
+        entry.sensitive = true;
+        return;
+      }
+      var fieldLabel = labelForInput(current);
+      if (!fieldLabel && fInfo.field.kind === "file") fieldLabel = "Choose File";
+      if (fieldLabel) entry.name = fieldLabel;
+      listOptions(current, entry.field);
+    }
+
     // inField: false, "editable" inside an editable element, or "closed" inside any other field. Nothing in a field is
     // an element of its own.
     function walkComposed(node, parentId, inField, depth, fromSlot) {
@@ -281,7 +419,7 @@
 
       if (nodeTypeOf(node) === 3) {
         if (inField) return;
-        if (reading) addText(node, parentId, node.nodeValue);
+        if (reading) addText(node, parentId, shownWords(node));
         else if (fromSlot) addSlottedText(node, parentId);
         return;
       }
@@ -307,34 +445,8 @@
         return;
       }
       if (tag === "IFRAME" && hiddenSelf) return;
-      var inner = null;
-      if (tag === "IFRAME" && !skipInlineIframes) {
-        var fid = framePrefix + "frame-" + frameIndex;
-        frameIndex += 1;
-        var innerDoc = null;
-        var innerWin = null;
-        var innerUrl = "";
-        try {
-          innerDoc = current.contentDocument;
-          innerWin = innerDoc && innerDoc.defaultView;
-          innerUrl = innerWin ? innerWin.location.href : "";
-        } catch (e) {
-          innerDoc = null;
-        }
-        var frameEntry = { frameId: fid, parentFrameId: frame.id };
-        if (!innerDoc) {
-          frameEntry.omitted = "cross_origin";
-          // Lets the host find this entry again when it may read the frame through its own session.
-          frameEntry.ownerBackendNodeId = getOrAssignId(current);
-        } else if (frame.depth >= MAX_FRAME_DEPTH || charsLeft < 0) {
-          frameEntry.omitted = "unresolved";
-        } else {
-          frameEntry.url = (innerUrl || attributeOf(current, "src") || "about:blank").slice(0, MAX_ADDRESS);
-          charsLeft -= sentSize(frameEntry);
-          if (innerWin) inner = innerFrame(current, style, fid, innerDoc, innerWin);
-        }
-        frames.push(frameEntry);
-      }
+      var opened = tag === "IFRAME" && !skipInlineIframes ? openFrame(current, style) : null;
+      var inner = opened && opened.inner;
 
       var role = computeRole(current);
       var fInfo = inField ? null : fieldInfo(current, style);
@@ -351,7 +463,13 @@
       var repeatsParent =
         !isInteractive && role === "generic" && ownText !== "" && namesById.get(composedParentId(current, parentId)) === ownText;
 
-      if (!reading && !inField && !hiddenSelf && !repeatsParent && (isInteractive || ownText) || reading && fInfo && !hiddenSelf) {
+      var isListed = !hiddenSelf && (reading ? fInfo !== null : !inField && !repeatsParent && (isInteractive || ownText !== ""));
+      var hand = !reading && !inField && showsHand(current, style, role);
+      var better = reading || inField || hiddenSelf ? null : betterRow(current, tag, role, fInfo !== null, isListed ? nameOf(current, tag, role) : "");
+
+      // So that rows that are new do not push out what a page says.
+      if (!isListed && better) addedLeft -= 1;
+      if (isListed || (better && addedLeft >= 0)) {
         if (elements.length >= maxElements) {
           omittedCap += 1;
         } else {
@@ -361,7 +479,8 @@
           var rect = boxOf(current);
           var bounds = tabBounds(rect);
           var states = computeStates(current, rect, style);
-          if (isInteractive && states.indexOf("offscreen") === -1 && isOccluded(current, rect, style)) states.push("occluded");
+          if (hand) states.push("pointer");
+          if ((isInteractive || better) && states.indexOf("offscreen") === -1 && isOccluded(current, rect, style)) states.push("occluded");
 
           var entry = {
             frameId: frame.id,
@@ -373,26 +492,17 @@
           if (states.length > 0) entry.states = states;
           if (/^H[1-6]$/.test(tag)) entry.level = Number(tag.slice(1));
 
-          if (fInfo) {
-            entry.field = fInfo.field;
-            if (fInfo.sensitive) {
-              entry.sensitive = true;
-            } else {
-              var fieldLabel = labelForInput(current);
-              if (!fieldLabel && fInfo.field.kind === "file") fieldLabel = "Choose File";
-              if (fieldLabel) entry.name = fieldLabel;
-            }
-          } else {
-            var name = nameOf(current, tag, role);
-            if (name) entry.name = name;
-            if (ownText && ownText !== name) entry.text = ownText;
-            if (tag === "A" && current.href) entry.href = String(current.href).slice(0, MAX_ADDRESS);
+          if (isListed) describe(entry, current, fInfo, ownText);
+          else entry.added = true;
+          if (better) {
+            better.id = backendNodeId;
+            entry.better = better;
           }
-
           if (reading) readField(entry);
           if (push(entry)) {
             nextParentId = backendNodeId;
-            if (entry.name) namesById.set(backendNodeId, entry.name);
+            // A row of its own changes nothing for the rows in it.
+            namesById.set(backendNodeId, isListed ? unmarked(entry.name || "") : namesById.get(parentBackendNodeId));
           }
         }
       }
@@ -405,7 +515,7 @@
           walk(inner.doc.body || inner.doc.documentElement, nextParentId, false, 0, false);
         } catch (e) {
           // The frame's document went away under the walk: report it as unread, never half read.
-          frameEntry.omitted = "unresolved";
+          opened.entry.omitted = "unresolved";
         } finally {
           frame = outer;
         }
@@ -422,8 +532,12 @@
     walk(root, null, false, 0, false);
   }
 
+  countUnseenChanges();
   return {
     domGeneration: reg.generation,
+    scrolled: rootFrameId === "main" ? scrolledTo(document.scrollingElement) : undefined,
+    unseenChanges: reg.unseen,
+    hasTicked: Boolean(reg.hasTicked),
     url: location.href.slice(0, MAX_ADDRESS),
     title: (document.title || "").slice(0, MAX_ADDRESS),
     contentType: isPdf ? "application/pdf" : undefined,

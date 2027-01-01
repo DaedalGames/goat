@@ -179,7 +179,7 @@ export interface V1ThreadRightPanelProps {
    * a remote thread keeps its raw (local) key. onOpenThread when absent. */
   readonly onOpenThreadKey?: ((threadKey: string) => void) | undefined;
   readonly agentsCount?: number | undefined;
-  readonly agentsSurface?: ((selectedAgentKey: string | undefined, selectionRevision: number | undefined, sourceThreadId: string | undefined) => ReactNode) | undefined;
+  readonly agentsSurface?: ((selectedAgentKey: string | undefined, selectionRevision: number | undefined, sourceThreadId: string | undefined, history?: boolean) => ReactNode) | undefined;
   /** The thread's Board tab page (the lazy board, Cycle 06); visible is false while the panel is closed or closing. Absent
    * when the host cannot serve boards for this thread: the launcher then offers no Board. */
   readonly boardSurface?: ((visible: boolean) => ReactNode) | undefined;
@@ -519,7 +519,7 @@ function PresentRightPanel(
   const unreadSurfaceIds = useSideChatUnread(sideChatTabs, open ? activeSideChat : null, props.sideChatParent?.cards ?? NO_CARDS);
   // The terminal tab runs the drawer's atom commands (write, resize) in the app registry.
   const content = activeSurface === null ? null : activeSurface.kind === "agents" ? (
-    open ? props.agentsSurface?.(activeSurface.selectedAgentKey, activeSurface.selectionRevision, activeSurface.threadId) ?? null : null
+    open ? props.agentsSurface?.(activeSurface.selectedAgentKey, activeSurface.selectionRevision, activeSurface.threadId, activeSurface.history) ?? null : null
   ) : activeSurface.kind === "side-chat" ? (
     props.sideChat && activeSideChat !== null
       ? (
@@ -533,7 +533,7 @@ function PresentRightPanel(
     props.boardSurface
       ? <div data-right-panel="board" className="flex min-h-0 min-w-0 flex-1 flex-col">{props.boardSurface(open)}</div>
       : <UnavailableSurface surface={activeSurface} />
-  ) : isContentSurface(activeSurface) ? <ContentPanelSurface key={activeSurface.id} surface={activeSurface} panelId={scopedThreadKey(ref)} threadId={props.threadId} closesPane={props.fullPane === true && state.surfaces.length === 1} />
+  ) : isContentSurface(activeSurface) ? <ContentPanelSurface key={activeSurface.id} surface={activeSurface} panelId={scopedThreadKey(ref)} threadId={props.threadId} visible={open} closesPane={props.fullPane === true && state.surfaces.length === 1} />
   : activeSurface.kind === "file" && activeSurface.attachment ? <AttachmentPanelSurface key={activeSurface.id} attachment={activeSurface.attachment} threadId={activeSurface.threadId ?? ref.threadId} />
   : worktreeNotice !== null &&
     (activeSurface.kind === "files" ||

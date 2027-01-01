@@ -2,6 +2,7 @@
 //! Chrome engine pinning, multi-profile diagnosis, `listTabs`, `claimTab`, `notify_turn_ended`,
 //! and mid-session disconnect semantics.
 
+use crate::direct_cdp::test_support::browser_policy;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -30,6 +31,9 @@ use crate::screen::engines::port::{ExternalTabEngine, RoutingTabPort};
 use crate::screen::engines::routing::EngineSelection;
 use crate::screen::relay::{TabPort, TabSend};
 
+#[path = "chrome_reconnect_tests.rs"]
+mod reconnect;
+
 const INSTANCE_WORK: &str = "11111111111111111111111111111111";
 const INSTANCE_PERSONAL: &str = "22222222222222222222222222222222";
 
@@ -42,7 +46,8 @@ fn extension_tab(id: i64, url: &str, agent_owned: bool) -> Value {
     })
 }
 
-/// Plays the extension: answers every lifecycle request with a result or an error code, until it is aborted.
+/// Plays the extension: answers every lifecycle request (op and payload) and CDP call (method and frame) with a
+/// result or an error code, until it is aborted.
 fn serve_extension(
     mut stream: IpcStream,
     mut answer: impl FnMut(&str, &Value) -> Result<Value, &'static str> + Send + 'static,
@@ -50,12 +55,19 @@ fn serve_extension(
     tokio::spawn(async move {
         while let Ok(bytes) = read_frame_async(&mut stream, MAX_HOST_FRAME_BYTES).await {
             let msg: Value = serde_json::from_slice(&bytes).expect("json");
-            if msg["t"] != "lifecycle.req" {
-                continue;
-            }
-            let answered = answer(msg["op"].as_str().expect("op"), &msg["payload"]);
+            let (kind, answered) = match msg["t"].as_str() {
+                Some("lifecycle.req") => (
+                    "lifecycle.res",
+                    answer(msg["op"].as_str().expect("op"), &msg["payload"]),
+                ),
+                Some("cdp.call") => (
+                    "cdp.res",
+                    answer(msg["method"].as_str().expect("method"), &msg),
+                ),
+                _ => continue,
+            };
             let mut frame = json!({
-                "v": PROTOCOL_VERSION, "t": "lifecycle.res", "reqId": msg["reqId"], "ok": answered.is_ok()
+                "v": PROTOCOL_VERSION, "t": kind, "reqId": msg["reqId"], "ok": answered.is_ok()
             });
             match answered {
                 Ok(result) => frame["result"] = result,
@@ -632,12 +644,7 @@ async fn review_r1_p1_1_policy_syncs_blocks_claim_without_url_and_detaches_user_
 
     // 1) Set initial policy blocking bank.example BEFORE runtime connects -> synced on first connect.
     chrome
-        .apply_browser_policy(goat2_contracts::screen_relay::ScreenBrowserPolicy {
-            generation: 1,
-            agent_access: true,
-            blocked_browser_hosts: vec!["bank.example".to_owned()],
-            capture_redaction: None,
-        })
+        .apply_browser_policy(browser_policy(1, &["bank.example"]))
         .await;
 
     // 2) Claim user tab 404 WITHOUT expectedUrl/expectedOrigin -> live URL is bank.example ->
@@ -682,12 +689,7 @@ async fn review_r1_p1_1_policy_syncs_blocks_claim_without_url_and_detaches_user_
     ));
 
     chrome
-        .apply_browser_policy(goat2_contracts::screen_relay::ScreenBrowserPolicy {
-            generation: 2,
-            agent_access: true,
-            blocked_browser_hosts: vec!["bank.example".to_owned(), "portal.test".to_owned()],
-            capture_redaction: None,
-        })
+        .apply_browser_policy(browser_policy(2, &["bank.example", "portal.test"]))
         .await;
     assert!(closed_tabs.lock().expect("lock").contains(&301));
     assert!(detached_tabs.lock().expect("lock").contains(&302));
@@ -739,12 +741,7 @@ async fn review_r1_p1_2_external_only_direct_cdp_port_never_launches_headless_on
     let port = DirectCdpTabPort::from_browser(
         browser,
         DirectCdpConfig::for_host(None, None),
-        goat2_contracts::screen_relay::ScreenBrowserPolicy {
-            generation: 1,
-            agent_access: true,
-            blocked_browser_hosts: Vec::new(),
-            capture_redaction: None,
-        },
+        browser_policy(1, &[]),
     )
     .await;
 

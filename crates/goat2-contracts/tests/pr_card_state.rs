@@ -289,6 +289,7 @@ fn watch_thread_pr_and_pr_refreshes_frames_are_closed_and_schema_valid() {
     let status = HostFrame::HostStatus {
         contracts_version: 0,
         vault_fence: None,
+        vault_lock: None,
         bot_tools: false,
         bot_skills_denylist: false,
         bot_turn_economy: false,
@@ -380,6 +381,7 @@ fn watch_thread_pr_and_pr_refreshes_frames_are_closed_and_schema_valid() {
         remote_bots: false,
         remote_routines: false,
         remote_secrets: false,
+        vault_items: false,
         remote_fleet_routing: false,
         remote_usage_ledger: false,
         checkpoint_revert_markers: false,

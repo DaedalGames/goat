@@ -86,8 +86,9 @@ fn only_repeats(element: &Value, name: &str) -> bool {
 
 /// The page's scroll position in one line (`scroll: y=1200/5400`), or None when the backend gives none or the page does
 /// not scroll. `scroll` is the offset the element bounds include, so 0, 0 without a maximum says nothing about the page.
+/// A backend whose bounds count from the viewport gives the position as `scrolled`.
 fn scroll_summary(value: &Value) -> Option<String> {
-    let scroll = value.get("scroll")?;
+    let scroll = value.get("scrolled").or_else(|| value.get("scroll"))?;
     let number = |key: &str| {
         let number = scroll.get(key)?.as_f64().filter(|n| n.is_finite())?;
         Some(number.round() as i64)
@@ -183,6 +184,29 @@ fn append_selected(out: &mut String, field: Option<&Value>) {
     }
 }
 
+/// Appends ` options=[0 "Red", 2 "Blue" (disabled), +4 more]`, numbered as selecting by index counts them.
+fn append_options(out: &mut String, field: Option<&Value>) {
+    let options = field.and_then(|field| field.get("options")?.as_array());
+    let listed = options.into_iter().flatten().map(|option| {
+        let disabled = if option["disabled"] == true {
+            " (disabled)"
+        } else {
+            ""
+        };
+        format!(
+            "{} {:?}{disabled}",
+            option["index"],
+            option["label"].as_str().unwrap_or("")
+        )
+    });
+    let more = field.and_then(|field| field["moreOptions"].as_u64());
+    let more = more.map(|more| format!("+{more} more"));
+    let listed: Vec<String> = listed.chain(more).collect();
+    if !listed.is_empty() {
+        append(out, format_args!(" options=[{}]", listed.join(", ")));
+    }
+}
+
 /// Whether the row says `filled`: the field holds something that no state, label or value on the row shows.
 fn shows_filled(field: Option<&Value>) -> bool {
     let Some(field) = field.filter(|field| field["filled"] == true) else {
@@ -244,6 +268,7 @@ pub(super) fn render_element_body(out: &mut String, element: &Value) {
         append(out, format_args!(" placeholder={placeholder:?}"));
     }
     append_selected(out, field);
+    append_options(out, field);
     if let Some(exact_value) = field_text("value") {
         append(out, format_args!(" value={exact_value:?}"));
     }

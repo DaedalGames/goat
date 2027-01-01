@@ -5,7 +5,7 @@ use goat2_host_kit::shell_environment;
 
 use std::io::Read;
 
-use goat2_host::config::{Command, UpdateCommand};
+use goat2_host::config::{Command, UpdateCommand, home_dir};
 use goat2_host::diagnostics::otlp;
 use goat2_host::server::{ALREADY_RUNNING_EXIT, StartError};
 
@@ -66,7 +66,13 @@ fn main() {
 
     // `goat2-host --claude-orphan-reaper <root> <owner> <group>`: the host's Claude reaper (#5694), which waits for
     // its host to exit and then ends the processes of that host's Claude launches.
-    if let Some(code) = goat2_engine_claude::process::orphans::maybe_run_reaper_from_args() {
+    if let Some(code) = goat2_engine_claude::process::orphans::maybe_run_reaper_from_args(|| {
+        tracing_subscriber::fmt()
+            .with_writer(std::io::stderr)
+            .with_ansi(false)
+            .with_max_level(tracing::Level::WARN)
+            .init()
+    }) {
         std::process::exit(code);
     }
 
@@ -190,7 +196,7 @@ fn main() {
             }
         }
         Ok(Command::Update(UpdateCommand::Signed(options))) => {
-            match goat2_host::service::updater::run_signed_cli_update(&options) {
+            match goat2_host::service::updater::run_signed_cli_update(&options, home_dir()) {
                 Ok(receipt) => {
                     println!(
                         "{}",

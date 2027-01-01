@@ -9,8 +9,8 @@ use super::port::{DirectCdpConfig, DirectCdpTabPort};
 use super::presence_lease::{LeaseOwnerKind, PRESENCE_LEASE_CONFLICT_CODE};
 use super::tab::{PendingFileChooser, TabHandle, TabLifecycleState};
 use super::transport::{CdpError, CdpTarget, CdpTransport, TransportEvent};
+use crate::direct_cdp::test_support::browser_policy;
 use async_trait::async_trait;
-use goat2_contracts::screen_relay::ScreenBrowserPolicy;
 use serde_json::{Map, Value, json};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -63,7 +63,14 @@ impl CdpTransport for ScriptedTransport {
                     {"name": "session", "value": "s3ss10n-widget-77"}
                 ]})
             }
-            "Runtime.callFunctionOn" if fields.is_some() => json!({"result": {"value": fields}}),
+            "Runtime.callFunctionOn" => match params["functionDeclaration"].as_str() {
+                Some(super::scripts::CHALLENGE_PROBE_FN) => json!({"result":{"value":false}}),
+                _ if fields.is_some() => json!({"result":{"value":fields}}),
+                Some(f) if f.contains("getEntriesByType('paint')") => {
+                    json!({"result":{"value":self.probe.lock().expect("probe").clone()}})
+                }
+                _ => json!({}),
+            },
             "Page.getFrameTree" => {
                 json!({"frameTree": {"frame": {"id": "REAL-MAIN", "url": "https://shop.test/"}}})
             }
@@ -75,13 +82,6 @@ impl CdpTransport for ScriptedTransport {
                     code: -32602,
                     message: "No frame for given id found".to_owned(),
                 });
-            }
-            "Runtime.callFunctionOn"
-                if params["functionDeclaration"]
-                    .as_str()
-                    .is_some_and(|f| f.contains("getEntriesByType('paint')")) =>
-            {
-                json!({"result": {"value": self.probe.lock().expect("probe").clone()}})
             }
             "Page.getLayoutMetrics" => {
                 json!({"cssLayoutViewport": {"clientWidth": 1280, "clientHeight": 720}})
@@ -110,7 +110,7 @@ fn summary() -> ExternalTabSummary {
         pinned: false,
         incognito: false,
         discarded: false,
-        window_minimized: false,
+        window_minimized: Some(false),
         group_id: None,
         agent_owned: false,
     }
@@ -151,12 +151,7 @@ async fn external_tab() -> (Arc<ScriptedTransport>, Arc<Browser>, DirectCdpTabPo
     let port = DirectCdpTabPort::from_browser(
         browser.clone(),
         DirectCdpConfig::for_host(None, None),
-        ScreenBrowserPolicy {
-            generation: 1,
-            agent_access: true,
-            blocked_browser_hosts: Vec::new(),
-            capture_redaction: None,
-        },
+        browser_policy(1, &[]),
     )
     .await;
     (transport, browser, port)
@@ -169,7 +164,7 @@ fn updated(url: Option<&str>, title: &str, status: &str) -> TransportEvent {
         title: Some(title.to_owned()),
         status: Some(status.to_owned()),
         discarded: false,
-        minimized: false,
+        minimized: Some(false),
     }
 }
 
@@ -300,7 +295,7 @@ async fn a_loaded_background_tab_takes_input_but_blank_unloaded_and_minimized_on
                 title: None,
                 status: Some("complete".into()),
                 discarded,
-                minimized,
+                minimized: Some(minimized),
             },
         );
         assert_eq!(

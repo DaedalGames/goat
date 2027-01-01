@@ -1959,8 +1959,11 @@ const [readRes, searchRes] = await goat.parallel([
 ]);
 const taskRes = await goat.task({ task: "Check Authorization: Bearer abcdefgh12345678" });
 try { await goat.call("secret.set", { name: "K", value: "abcdefgh12345678" }); } catch {}
+const id = "goat-turn-0123456789abcdef0123456789abcdef", built = ["goat", "turn", "a".repeat(32)].join("-");
+console.log(id, built);
+await goat.call("thread.list", { cursor: built });
 return {
-  described: Boolean(desc), listed: list.threads.length,
+  id, built, described: Boolean(desc), listed: list.threads.length,
   readTitle: readRes.title,
   hits: searchRes.hits.length,
   taskId: taskRes.taskId
@@ -1983,7 +1986,10 @@ return {
     };
     assert_eq!(value["status"], "completed", "{value}");
     assert_eq!(value["title"], "Inspect workspace", "{value}");
-    assert_eq!(value["innerCallsTotal"], 6, "{value}");
+    assert_eq!(value["innerCallsTotal"], 7, "{value}");
+    assert!(value["value"]["id"].to_string().contains("turnref-"));
+    assert_eq!(value["value"]["built"], "[goatTurn]", "{value}");
+    assert!(!value.to_string().contains("goat-turn-"), "{value}");
     // Model-facing MCP result intentionally omits the full `innerCalls` array to protect the
     // Antigravity 8 KiB outbound cap; the UI receives full `innerCalls` via Host progress/CellRecovery.
     assert!(
@@ -2018,36 +2024,29 @@ return {
     let finished = host.finished_progress.lock().unwrap();
     assert_eq!(finished.len(), 1);
     assert_eq!(finished[0].0.as_deref(), Some("Inspect workspace"));
-    assert_eq!((finished[0].1.len(), finished[0].2), (6, 6));
+    assert_eq!((finished[0].1.len(), finished[0].2), (7, 7));
+    assert!(!format!("{finished:?}").contains("goat-turn-"));
 
     let calls = &finished[0].1;
     let paths: Vec<&str> = calls.iter().map(|c| c.path.as_str()).collect();
-    for path in [
-        "goat.describe",
-        "thread.list",
-        "thread.read",
-        "memory.search",
-        "task.create",
-        "secret.set",
-    ] {
-        assert!(paths.contains(&path), "{path} not in {paths:?}");
-    }
+    let wanted = "goat.describe thread.list thread.read memory.search task.create secret.set";
+    assert!(
+        wanted.split(' ').all(|path| paths.contains(&path)),
+        "{paths:?}"
+    );
 
     for call in calls {
+        let told = format!("{call:?}");
+        assert!(!told.contains("abcdefgh12345678"), "leaked: {told}");
         if call.path == "secret.set" {
-            assert!(
-                call.status != "completed" && call.args_summary.is_none(),
-                "{call:?}"
-            );
+            let refused = call.status != "completed" && call.args_summary.is_none();
+            assert!(refused, "{call:?}");
             continue;
         }
         assert_eq!(call.status, "completed", "{call:?}");
         assert!(call.duration_ms.is_some(), "{call:?}");
         if matches!(call.path.as_str(), "thread.read" | "memory.search") {
             assert_eq!(call.parallel, Some(true), "parallel flag missing: {call:?}");
-        }
-        for shown in [&call.args_summary, &call.summary].into_iter().flatten() {
-            assert!(!shown.contains("abcdefgh12345678"), "{shown}");
         }
     }
 }

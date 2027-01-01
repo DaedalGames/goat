@@ -3,7 +3,6 @@ package si.goat.mobile.features.bots.chat
 import androidx.compose.ui.res.stringResource
 import si.goat.mobile.R
 import si.goat.mobile.core.ffi.QuotedMessage
-
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -43,7 +42,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
@@ -51,6 +49,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import si.goat.mobile.designsystem.l10n.describedAs
 import si.goat.mobile.features.richcontent.markdown.RichMarkdownDocument
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
@@ -64,10 +63,11 @@ import java.time.format.FormatStyle
 import java.util.Locale
 
 @Composable
-internal fun GoatBotDayStampRow(label: String) {
+internal fun GoatBotDayStampRow(stamp: GoatBotChatRow.DayStamp) {
     val colors = GoatTheme.colors
+    val day = stamp.relativeDay?.let { stringResource(it) }
     Text(
-        text = label,
+        text = if (day == null) stamp.label else "$day ${stamp.label}",
         style = MaterialTheme.typography.bodySmall,
         color = colors.foregroundMuted,
         textAlign = TextAlign.Center,
@@ -100,7 +100,7 @@ internal fun GoatBotTimeCaption(
         text = formatted,
         style = MaterialTheme.typography.bodySmall,
         color = colors.foregroundMuted,
-        modifier = modifier.semantics { contentDescription = "Sent at $formatted" },
+        modifier = modifier.describedAs(stringResource(R.string.label_sent_at, formatted)),
     )
 }
 

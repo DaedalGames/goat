@@ -7,7 +7,7 @@ approval card. No tool returns a saved value.
 
 ## Baseline & Audit Evidence
 
-Base `c848569e7c`, read on 2026-12-31. `goat2` at `3e27e091ce` (#8054 and #8076 included) was merged in later that day, and `29d3ebe39d` on 2027-01-01.
+Base `c848569e7c`, read on 2026-12-31. `goat2` at `3e27e091ce` (#8054 and #8076 included) was merged in later that day, then `29d3ebe39d` and `02529d3407`.
 
 - Only a person's client could write to the Vault, through `create_secret`, `rotate_secret` and `revoke_secret`
   (`crates/goat2-host-core/src/core/commands/secrets.rs`).

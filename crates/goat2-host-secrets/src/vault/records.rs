@@ -17,7 +17,7 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
-use goat2_contracts::{HostSecret, KeychainTier, VaultBackendKind};
+use goat2_contracts::{HostSecret, KeychainTier, VaultBackendKind, VaultLockStatus};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
@@ -255,12 +255,18 @@ impl VaultCore {
         self.person_locks && self.keys.person_lock.is_locked()
     }
 
-    /// Only a vault with a passphrase, because nothing could open another one again.
+    /// Only a vault with a passphrase can be locked, because nothing could open another one again.
+    pub(crate) fn lock_status(&self) -> Option<VaultLockStatus> {
+        let has_passphrase = self.kind() == VaultBackendKind::PassphraseKdf;
+        let locked = self.is_locked();
+        // Also locked when its state cannot be read.
+        let locks = has_passphrase && (locked || self.read_state().ok()?.is_some());
+        locks.then_some(VaultLockStatus { locked })
+    }
+
     pub(crate) fn lock(&self) -> Result<(), VaultError> {
         let _held = self.hold()?;
-        if self.kind() != VaultBackendKind::PassphraseKdf || self.read_state()?.is_none() {
-            return Err(VaultError::Unavailable);
-        }
+        self.lock_status().ok_or(VaultError::Unavailable)?;
         self.keys.person_lock.lock();
         Ok(())
     }
@@ -408,6 +414,10 @@ impl VaultCore {
         })?)
     }
 
+    pub(crate) fn login_checks(&self) -> &super::LoginChecks {
+        &self.keys.login_checks
+    }
+
     /// The record's raw value; `None` when there is none. A typed item is refused.
     pub(crate) fn open_record(
         &self,
@@ -436,6 +446,14 @@ impl VaultCore {
         };
         self.refuse_plaintext_beside(record)?;
         unlocked.open_sealed_record(format, record)
+    }
+
+    /// None when there is no Vault yet.
+    pub(crate) fn unlock_to_read(
+        &self,
+        _held: &Held<'_>,
+    ) -> Result<Option<Unlocked<'_>>, VaultError> {
+        self.unlock(false)
     }
 
     pub(crate) fn open_item_held(
@@ -775,14 +793,14 @@ impl<'a> Unlocked<'a> {
             })
             .and_then(|()| self.commit_change(rule));
         if result.is_err() {
-            // The new generation already says that the raw value is an item now, so the raw one would never open again.
-            // Everything is on disk and only the counter is behind, as after a crash.
+            // The new generation already says that the raw value is an item now, so the raw one would never open again and
+            // the item stays. The caller still gets the error: until a next try moves the counter, both older files together
+            // would pass.
             let was_raw = previous
                 .as_deref()
                 .is_some_and(|sealed| Format::of(sealed) == Ok(Format::Value));
             if format == Format::Item && was_raw && self.is_marked(&record.name) {
-                tracing::warn!("a secret changed, but the vault's counter could not follow yet");
-                return Ok(());
+                return result;
             }
             if described {
                 undo();

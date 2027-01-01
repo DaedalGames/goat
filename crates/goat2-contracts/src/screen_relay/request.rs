@@ -91,6 +91,15 @@ pub enum ScreenTabRequest {
         #[ts(optional)]
         #[schemars(with = "bool")]
         compact: Option<bool>,
+        /// Host validation reads do not satisfy the agent's obligation to observe after hand-back.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        internal: Option<bool>,
     },
     /// Read console and network logs after a sequence number or timestamp (logs).
     Logs {
@@ -208,6 +217,15 @@ pub enum ScreenTabRequest {
         #[ts(optional)]
         #[schemars(with = "Vec<ScreenTabModifier>")]
         modifiers: Option<Vec<ScreenTabModifier>>,
+        /// Clicked first. For an element the key goes out only when the focus landed there.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ScreenTabTarget")]
+        target: Option<ScreenTabTarget>,
     },
     /// Scroll the viewport or an optional target.
     Scroll {

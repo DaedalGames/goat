@@ -149,8 +149,8 @@ export class BridgeController {
     });
 
     this.debuggerManager = new DebuggerManager(
-      buildDebuggerApi(resolvedApi, isAllowedFileScheme, (tabId) =>
-        this.tabLifecycle.getTrackedTabIds().has(tabId),
+      buildDebuggerApi(resolvedApi, isAllowedFileScheme,
+        (tabId) => this.tabLifecycle.getTrackedTabIds().has(tabId), (tabId) => this.humanYield.isPaused(tabId),
       ),
       this.urlGuard,
       this.humanYield,
@@ -210,6 +210,7 @@ export class BridgeController {
       storage: resolvedApi.storage.local,
       getExtensionId: () => resolvedApi.runtime.id,
       reconnect: () => this.nativePort.reconnectNow(),
+      isIdle: () => this.isIdle(),
     });
     this.nativePort = new NativePortManager(
       {
@@ -370,6 +371,12 @@ export class BridgeController {
     api.windows.onRemoved?.addListener((windowId) => {
       this.panelFallback.handleWindowRemoved(windowId);
     });
+    const onWindowsChanged = (): void => {
+      void this.readyPromise.then(() => this.tabLifecycle.handleWindowsChanged());
+    };
+    api.windows.onBoundsChanged?.addListener(onWindowsChanged);
+    // Firefox has no bounds event, and minimizing or restoring a window moves the focus.
+    api.windows.onFocusChanged?.addListener(onWindowsChanged);
 
     api.alarms.onAlarm.addListener((alarm) => {
       void this.readyPromise.then(() => {
@@ -408,19 +415,23 @@ export class BridgeController {
     });
   }
 
+  /** No tab is in use, no command runs and nothing is allowed that ends with the connection. */
+  private isIdle(): boolean {
+    return (
+      this.knowsAttachedTabs &&
+      !this.debuggerManager.isReattaching() &&
+      this.nativePort.getInFlightRpcCount() === 0 &&
+      this.debuggerManager.getAttachedTabIds().length === 0 &&
+      this.debuggerManager.getUserCanceledTabIds().length === 0 &&
+      !this.humanYield.hasAnyPausedTab() &&
+      !this.tabLifecycle.isMakingTab() &&
+      !this.vaultGate.hasGrants() &&
+      this.downloadGuard.activeWindowCount() === 0
+    );
+  }
+
   private maybeApplyDeferredUpdateReload(): boolean {
-    if (!this.updatePending) return false;
-    if (
-      !this.knowsAttachedTabs ||
-      this.debuggerManager.isReattaching() ||
-      this.nativePort.getInFlightRpcCount() > 0 ||
-      this.debuggerManager.getAttachedTabIds().length > 0 ||
-      this.debuggerManager.getUserCanceledTabIds().length > 0 ||
-      this.humanYield.hasAnyPausedTab() ||
-      this.tabLifecycle.isMakingTab()
-    ) {
-      return false;
-    }
+    if (!this.updatePending || !this.isIdle()) return false;
     this.updatePending = false;
     void this.api.alarms.clear(DEFERRED_RELOAD_ALARM_NAME).catch(() => {});
     this.api.runtime.reload();

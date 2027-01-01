@@ -59,11 +59,19 @@ byPerson?: boolean, } | { "op": "navigate", tabRef: ScreenTabRef, url: ScreenRel
 /**
  * Answer with a shorter form of the page.
  */
-compact?: boolean, } | { "op": "logs", tabRef: ScreenTabRef, since?: number, sinceTimestampMs?: number, } | { "op": "receipt", requestId: ScreenRelayRequestId, } | { "op": "click", tabRef: ScreenTabRef, target: ScreenTabTarget, button?: ScreenTabMouseButton, count?: number, modifiers?: Array<ScreenTabModifier>, checked?: boolean, timeoutMs?: number, } | { "op": "hover", tabRef: ScreenTabRef, target: ScreenTabTarget, timeoutMs?: number, } | { "op": "type_text", tabRef: ScreenTabRef, text: ScreenRelayText, target?: ScreenTabTarget,
+compact?: boolean,
+/**
+ * Host validation reads do not satisfy the agent's obligation to observe after hand-back.
+ */
+internal?: boolean, } | { "op": "logs", tabRef: ScreenTabRef, since?: number, sinceTimestampMs?: number, } | { "op": "receipt", requestId: ScreenRelayRequestId, } | { "op": "click", tabRef: ScreenTabRef, target: ScreenTabTarget, button?: ScreenTabMouseButton, count?: number, modifiers?: Array<ScreenTabModifier>, checked?: boolean, timeoutMs?: number, } | { "op": "hover", tabRef: ScreenTabRef, target: ScreenTabTarget, timeoutMs?: number, } | { "op": "type_text", tabRef: ScreenTabRef, text: ScreenRelayText, target?: ScreenTabTarget,
 /**
  * Replace what the field holds.
  */
-replace?: boolean, } | { "op": "press_key", tabRef: ScreenTabRef, key: ScreenRelayKey, modifiers?: Array<ScreenTabModifier>, } | { "op": "scroll", tabRef: ScreenTabRef, target?: ScreenTabTarget, deltaX?: number, deltaY?: number, } | { "op": "set_value", tabRef: ScreenTabRef, target: ScreenTabTarget, text: ScreenRelayText, } | { "op": "drag", tabRef: ScreenTabRef, from: ScreenTabTarget, to: ScreenTabTarget, steps?: ScreenTabDragSteps, path?: ScreenTabDragPath, } | { "op": "select_text", tabRef: ScreenTabRef, target: ScreenTabTarget, text: ScreenRelayText, occurrence?: number, prefix?: ScreenRelayText, suffix?: ScreenRelayText, selection?: ScreenTabTextSelection, } | { "op": "verify_state", tabRef: ScreenTabRef, condition: ScreenTabCondition, } | { "op": "screenshot", tabRef: ScreenTabRef, fullPage?: boolean, nativePixels?: boolean, region?: ScreenTabScreenshotRegion, format?: ScreenTabImageFormat, quality?: number,
+replace?: boolean, } | { "op": "press_key", tabRef: ScreenTabRef, key: ScreenRelayKey, modifiers?: Array<ScreenTabModifier>,
+/**
+ * Clicked first. For an element the key goes out only when the focus landed there.
+ */
+target?: ScreenTabTarget, } | { "op": "scroll", tabRef: ScreenTabRef, target?: ScreenTabTarget, deltaX?: number, deltaY?: number, } | { "op": "set_value", tabRef: ScreenTabRef, target: ScreenTabTarget, text: ScreenRelayText, } | { "op": "drag", tabRef: ScreenTabRef, from: ScreenTabTarget, to: ScreenTabTarget, steps?: ScreenTabDragSteps, path?: ScreenTabDragPath, } | { "op": "select_text", tabRef: ScreenTabRef, target: ScreenTabTarget, text: ScreenRelayText, occurrence?: number, prefix?: ScreenRelayText, suffix?: ScreenRelayText, selection?: ScreenTabTextSelection, } | { "op": "verify_state", tabRef: ScreenTabRef, condition: ScreenTabCondition, } | { "op": "screenshot", tabRef: ScreenTabRef, fullPage?: boolean, nativePixels?: boolean, region?: ScreenTabScreenshotRegion, format?: ScreenTabImageFormat, quality?: number,
 /**
  * Capture only this element.
  */

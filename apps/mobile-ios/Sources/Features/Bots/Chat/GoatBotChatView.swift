@@ -54,6 +54,7 @@ public struct GoatBotChatView: View {
             guard !staticLayout else { return }
             await viewModel.start()
         }
+        .task { if !staticLayout { await viewModel.takeDockMessage() } }
         .task(id: viewModel.parityTaskID) {
             guard !staticLayout else { return }
             await viewModel.followParity()
@@ -96,6 +97,8 @@ public struct GoatBotChatView: View {
         .onChange(of: ObjectIdentifier(viewModel)) { _, _ in
             if isViewAppeared { connectRows() }
         }
+        // A quote or an edit goes on in the composer.
+        .onChange(of: viewModel.composerFocusRequestRevision) { _, _ in if isFindOpen { toggleFind() } }
         .onChange(of: viewModel.rowsRevision) { _, _ in
             guard isFindOpen else { return }
             syncFindEntries(viewModel.rows)
@@ -164,13 +167,7 @@ public struct GoatBotChatView: View {
                 GoatBotToolbarTitleCluster(viewModel: viewModel)
             }
             ToolbarItem(placement: Self.trailingToolbarPlacement) {
-                Button(action: toggleFind) {
-                    Image(systemName: isFindOpen ? "xmark" : "magnifyingglass")
-                        .font(.system(size: 16, weight: .medium))
-                        .foregroundStyle(palette.icon.color)
-                }
-                .tint(palette.icon.color)
-                .accessibilityLabel(isFindOpen ? BotL10n.closeFind(GoatL10n.activeLocale) : BotL10n.findInConversation(GoatL10n.activeLocale))
+                GoatBotChatMenu(viewModel: viewModel, onFind: isFindOpen ? nil : { toggleFind() })
             }
         }
     }
@@ -232,7 +229,8 @@ public struct GoatBotChatView: View {
                 GoatBotQueuedTray(viewModel: viewModel)
                 GoatBotPausedQueueStrip(viewModel: viewModel)
                 GoatBotLinkedPromptNotice(viewModel: viewModel)
-                GoatBotComposerBar(viewModel: viewModel, staticLayout: false, chatApproval: chatApproval)
+                GoatBotComposerBar(viewModel: viewModel, staticLayout: false, chatApproval: chatApproval, isHidden: isFindOpen)
+                    .threadComposerSlotHidden(isFindOpen)
                     .layoutPriority(2)
                     .task(id: "\(viewModel.chatID ?? "")|\(viewModel.approvals.map(\.requestID).joined(separator: ","))") {
                         await chatApproval.prepare(viewModel)
@@ -274,7 +272,7 @@ public struct GoatBotChatView: View {
     @ViewBuilder
     private var chromeTop: some View {
         if staticLayout, viewModel.showsChatChrome {
-            GoatBotChatHeader(viewModel: viewModel, isFindOpen: isFindOpen, onToggleFind: toggleFind)
+            GoatBotChatHeader(viewModel: viewModel, onFind: isFindOpen ? nil : { toggleFind() })
         }
         if viewModel.showsChatChrome, viewModel.showsChatSwitcher {
             GoatBotChatTabs(viewModel: viewModel, staticLayout: staticLayout)
