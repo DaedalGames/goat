@@ -217,16 +217,16 @@ test("agents work in the page of an app while the person types, and the person g
     });
     await expect.poll(() => readdirSync(files)).toEqual(["plain.txt"]);
     await expect.poll(tries, "the sandbox stops the first two, the session the third").toEqual({ app: 1, plain: 1 });
-    await page.waitForTimeout(1_000);
-    expect(readdirSync(files)).toEqual(["plain.txt"]);
 
     // The switch of the app for agents ends a batch in the middle, and lets nobody in again.
     const switched = await atWork(b, ofB!);
     await rig.rpc("set_permissions", { appId: CANVAS.id, permissions: { localAgent: false, bots: false } });
     expect(await switched.answer).toContain("app_not_available");
     expect(await cell(b, "return 1;")).toContain("app_not_available");
+    expect(readdirSync(files), "still no file of the app").toEqual(["plain.txt"]);
   } finally {
     // A window that is asked to close waits for the person while an agent is still at work, as after a failure.
+    // discipline-allow: test-fixed-sleep the test's own ceiling for a window that does not close, nothing waits for it
     await app.evaluate(({ app }) => { setTimeout(() => app.exit(0), 10_000); }).catch(() => undefined);
     await rig.stop();
   }

@@ -1,3 +1,4 @@
+// discipline-allow: test-bloat-ratio The real input of a person for the suites of GOAT Apps in the desktop window, which drive apps/desktop, apps/web and crates/goat2-host together.
 // Keys and presses that come from the system, as those of a person do, to the window in front. On Linux xdotool sends them
 // (an X server and a window manager have to run), on macOS realInput.swift, which needs the Accessibility permission.
 import { execFile, execFileSync } from "node:child_process";

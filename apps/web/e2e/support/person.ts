@@ -1,3 +1,4 @@
+// discipline-allow: test-bloat-ratio The real input of a person for the suites of GOAT Apps in the desktop window, which drive apps/desktop, apps/web and crates/goat2-host together.
 // What a person does at the window, for the cases about who has the keyboard. Playwright sends its input over CDP, which
 // moves no focus between the window and the view of an app, just like an agent's. With views it therefore comes from the
 // system, and a composition goes to the contents that have the keyboard by then.

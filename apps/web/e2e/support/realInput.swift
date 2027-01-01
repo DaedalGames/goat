@@ -1,3 +1,4 @@
+// discipline-allow: test-bloat-ratio The macOS side of realInput.ts, for the suites that drive apps/desktop, apps/web and crates/goat2-host together.
 // The keys and the mouse of a person on macOS, for realInput.ts:
 //   click <x> <y> | key [ControlOrMeta] [Shift] <a|Tab|Escape> | type <delay in ms> <text>
 import ApplicationServices

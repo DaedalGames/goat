@@ -1,5 +1,5 @@
 // discipline-allow: test-no-duplicate-sibling-file The cases of two threads. The other suite of apps is at its size limit.
-// discipline-allow: test-bloat-ratio It proves host, window, agents and the page of an app together, also in the desktop app, where a press into that page and its focus cross processes. No unit suite can.
+// discipline-allow: test-bloat-ratio It proves host, window, agents and the page of an app together, also in the desktop app, where a press into that page and its focus cross processes. No unit suite can. The person's input is real there.
 // An app belongs to the thread it was opened in, on a real host with two threads and GOAT Canvas at its pinned commit.
 // The small headless browser of Playwright proves nothing about focus, visibility or frames: an app has no process of its own
 // there. Those cases count in the window of the desktop app (GOAT2_E2E_WINDOW=electron) and in a full Google Chrome
@@ -360,7 +360,7 @@ test.describe("threads", () => {
         await expect.poll(async () => {
           const values = await Promise.all((await storedKeys(frame)).map(async (key) => (await stored(frame, key))?.value ?? ""));
           return ["From the drawing thread", "From the other thread"].filter((text) => values.some((value) => value.includes(text)));
-        }, { timeout: 15_000 }).toHaveLength(2);
+        }).toHaveLength(2);
         await expect(layer(frame, "From the drawing thread")).toBeVisible();
         await expect(layer(frame, "From the other thread")).toBeVisible();
         await shot(page, "thread-" + title.split(" ")[0]!.toLowerCase() + "-" + colorScheme);

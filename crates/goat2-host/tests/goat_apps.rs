@@ -1,5 +1,5 @@
 // discipline-allow: test-no-duplicate-sibling-file apps have no other test on the whole host to extend
-// discipline-allow: test-bloat-ratio only this crate sees the MCP router, the HTTP routes, the frames and a whole bridge
+// discipline-allow: test-bloat-ratio only this crate sees the MCP router, the HTTP routes, the frames, a whole bridge and who may work in a page
 //! GOAT apps on the live host: the person's HTTP routes and their token, and a tool call from the MCP
 //! router through an open frame and back, for each kind of caller. `goat_apps/bridge.rs` has the bridge.
 

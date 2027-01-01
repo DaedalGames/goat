@@ -1,4 +1,4 @@
-// discipline-allow: test-bloat-ratio What the suites of GOAT Apps on a real host share, in a browser and in the window of the desktop app. It drives crates/goat2-host and apps/web together.
+// discipline-allow: test-bloat-ratio What the suites of GOAT Apps on a real host share, in a browser and in the window of the desktop app. It drives crates/goat2-host and apps/web together, and apps/desktop with the views of apps.
 // The public apps at their pinned commits, a window with GOAT in it, and the pages of apps in that window.
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
