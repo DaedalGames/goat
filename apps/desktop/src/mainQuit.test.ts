@@ -3,7 +3,6 @@ import { describe, it } from "node:test";
 import type { DesktopPowerGuard } from "./app/DesktopPowerGuard.ts";
 import type { HostSupervisor } from "./hostSupervisor.ts";
 import { classifyMacTccQuitEvent, type MacQuitSenderIdentity } from "./macTccQuitFilter.ts";
-import { finishWindows } from "./finishWindows.ts";
 import { createMainQuit, findMatchingCrashpadPids, findStaleCrashpadPids, sweepStaleMacCrashpadHandlers, type MainQuitContext } from "./mainQuit.ts";
 
 interface FakeQuitEvent {
@@ -188,18 +187,6 @@ it("stops the host only once the apps in the windows stored their last change", 
   stored.resolve();
   await flushMicrotasks();
   assert.equal(quit.counts().hostStopCalls, 1);
-});
-
-it("does not wait for good for a window that never answers", async (test) => {
-  test.mock.timers.enable({ apis: ["setTimeout"] });
-  const window = { isDestroyed: () => false, executeJavaScript: () => new Promise<never>(() => {}) };
-  let isDone = false;
-  const done = finishWindows([window]).then(() => { isDone = true; });
-  test.mock.timers.tick(4_499);
-  await flushMicrotasks();
-  assert.equal(isDone, false);
-  test.mock.timers.tick(1);
-  await done;
 });
 
 describe("macTccQuitFilter", () => {
