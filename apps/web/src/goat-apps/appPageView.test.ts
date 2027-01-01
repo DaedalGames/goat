@@ -121,3 +121,35 @@ it("takes the person into the page by Tab, and by nothing else", () => {
   expect(views.tabOn).toHaveBeenCalledExactlyOnceWith("p", false);
   expect(views.tabIn).toHaveBeenCalledTimes(1);
 });
+
+it("gives the keyboard away as soon as a command of GOAT wants it, and not before", () => {
+  let command = () => {};
+  const stop = vi.fn();
+  vi.stubGlobal("goat2Desktop", { onMenuAction: (listener: () => void) => { command = listener; return stop; } });
+  detach();
+  detach = attachAppPageView(views as unknown as AppPageViews, slot, PAGE, () => undefined);
+  const box = document.createElement("input");
+  document.body.append(box);
+  hears({ page: PAGE.page, type: "focus" } as Event);
+  const asked = () => views.place.mock.calls.filter(([said]) => said.keyboard).length;
+  box.focus();
+  vi.advanceTimersByTime(100);
+  expect(asked(), "what moves the focus by itself does not").toBe(0);
+  hears({ page: PAGE.page, type: "focus" } as Event);
+  command();
+  vi.advanceTimersByTime(50);
+  expect(asked(), "a command that wants nothing leaves the person in the app").toBe(0);
+  slot.focus();
+  box.blur();
+  const other = document.createElement("input");
+  document.body.append(other);
+  other.focus();
+  vi.advanceTimersByTime(20);
+  expect(asked()).toBe(1);
+  vi.advanceTimersByTime(200);
+  expect(asked(), "once").toBe(1);
+  box.remove();
+  other.remove();
+  detach();
+  expect(stop).toHaveBeenCalledTimes(1);
+});

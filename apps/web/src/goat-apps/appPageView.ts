@@ -8,6 +8,8 @@ export type AppPageViews = NonNullable<NonNullable<Window["goat2Desktop"]>["appP
 
 /** Main takes the page away when it has not heard for a second that its place is free. */
 const SAY_AGAIN_MS = 300;
+/** How long a command that the person gave from inside the page can take until it moves the focus in GOAT. */
+const COMMAND_TAKES_MS = 1_000;
 const PORT = "goat2:app-page-port";
 
 interface Request {
@@ -44,6 +46,22 @@ export function attachAppPageView(views: AppPageViews, slot: HTMLElement, reques
     asked = !free && wantsKeyboard();
     views.place({ page, rect: { x, y, width, height }, free, keyboard: asked });
   };
+  // A command of GOAT leaves the page for the window, and what is typed next belongs to what it opened. Waiting until the page
+  // counts as covered would give the first letters to the app.
+  let looking = 0;
+  const onCommand = () => {
+    const until = performance.now() + COMMAND_TAKES_MS;
+    const look = () => {
+      if (wantsKeyboard()) {
+        asked = true;
+        const { x, y, width, height } = slot.getBoundingClientRect();
+        views.place({ page, rect: { x, y, width, height }, free, keyboard: true });
+      } else if (performance.now() < until) looking = requestAnimationFrame(look);
+    };
+    cancelAnimationFrame(looking);
+    look();
+  };
+  const stopCommands = window.goat2Desktop?.onMenuAction?.(onCommand);
   const onPort = (event: MessageEvent) => {
     const data = event.data as { readonly type?: unknown; readonly page?: unknown; readonly bridges?: unknown } | null;
     if (event.source !== window || data?.type !== PORT || data.page !== page) return;
@@ -99,6 +117,8 @@ export function attachAppPageView(views: AppPageViews, slot: HTMLElement, reques
   });
   return () => {
     ended = true;
+    cancelAnimationFrame(looking);
+    stopCommands?.();
     stopSaying();
     seen.disconnect();
     stopMoves();

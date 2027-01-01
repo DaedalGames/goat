@@ -181,6 +181,12 @@ describe("the pages of apps", () => {
     assert.equal(now.owner.focus.mock.callCount(), 0);
     now.place(false, now.owner, true);
     assert.equal(now.owner.focus.mock.callCount(), 1);
+    now.place(true);
+    now.page.focused = true;
+    now.place(true);
+    assert.equal(now.owner.focus.mock.callCount(), 1, "the person goes on in the page that is free");
+    now.place(true, now.owner, true);
+    assert.equal(now.owner.focus.mock.callCount(), 2, "until a command of GOAT wants the keyboard");
   });
 
   it("let the person out by Tab also while a notice covers them", async () => {

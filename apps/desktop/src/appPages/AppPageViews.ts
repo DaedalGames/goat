@@ -261,6 +261,8 @@ export function createAppPageViews(deps: AppPageViewsDeps) {
       if (was) void sendPicture(page);
       return;
     }
+    // A command of GOAT that the person gave here opened something that waits for what they type.
+    if (keyboard && hasKeyboard(deps, page)) page.owner.focus();
     page.view.setBounds(bounds);
     const zoom = owner.getZoomFactor();
     if (Math.abs(page.view.webContents.getZoomFactor() - zoom) > 0.001) {
