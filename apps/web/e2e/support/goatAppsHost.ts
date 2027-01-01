@@ -47,6 +47,10 @@ function programOf(pid: number): string {
   }
 }
 
+/** A run that is stopped ends its rig, and the case that was under way can still start a host after that. */
+const atExit: (() => void)[] = [];
+process.once("exit", () => { for (const end of atExit) end(); });
+
 export class AppsRig {
   readonly dir: string;
   readonly dataDir: string;
@@ -76,6 +80,7 @@ export class AppsRig {
     this.dir = join(scratch, "goat-apps-e2e", name);
     this.dataDir = assertIsolatedDataDir(join(this.dir, ".goat2-dev"), { home: homedir(), scratchRoots: [scratch] });
     this.log = join(this.dir, "host.log");
+    atExit.push(this.endStarted);
   }
 
   private noteStarted() {
@@ -89,8 +94,8 @@ export class AppsRig {
 
   /** An empty data folder with the agent of this suite. */
   async prepare() {
-    // Also for a run that is stopped, where no test gets to its end.
-    process.once("exit", this.endStarted);
+    // A run that was killed with its worker could end nothing.
+    this.endStarted();
     rmSync(this.dir, { recursive: true, force: true });
     mkdirSync(this.dataDir, { recursive: true, mode: 0o700 });
     const agent = replayProviderInstance(process.execPath, join(import.meta.dirname, "toolCallAgent.ts"), "none");
@@ -184,7 +189,6 @@ export class AppsRig {
       await this.stopHost();
     } finally {
       this.endStarted();
-      process.off("exit", this.endStarted);
       this.web?.closeAllConnections();
       await new Promise<void>(done => this.web ? this.web.close(() => done()) : done());
     }
