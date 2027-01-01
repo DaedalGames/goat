@@ -188,6 +188,11 @@ for (const colorScheme of ["light", "dark"] as const) {
     expect(closed?.text).toContain("app_change_not_stored");
     await expect(page.getByText("Its last change was not stored.")).toBeVisible();
     await shot(page, "apps-not-stored-" + colorScheme);
+    // The app does not start again by itself, so that it can be closed.
+    const tab = page.locator("[data-right-panel-tab]", { hasText: "too-large" });
+    await tab.locator('button[aria-label^="Close"]').click();
+    await page.waitForTimeout(4_500);
+    await expect(tab).toHaveCount(0);
   });
 }
 

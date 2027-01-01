@@ -130,7 +130,9 @@ export class AppsRig {
   /** Quits the desktop app. It asks first while a thread is busy, and one is for a moment after its last answer. */
   async quitDesktop() {
     const busy = () => fetch(this.base + "/lifecycle", { headers: { authorization: "Bearer " + this.token } })
-      .then(async (answer) => (await answer.json() as { busyThreads?: number }).busyThreads ?? 0, () => 0);
+      .then(async (answer) => (await answer.json() as { busyThreads?: number }).busyThreads ?? 0)
+      // A host that was started again has another token.
+      .catch(() => 0);
     await expect.poll(busy, { intervals: [15] }).toBe(0);
     this.ws.close();
     await this.desktop?.close();

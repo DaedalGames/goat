@@ -15,7 +15,7 @@ import { parseScopedThreadKey } from "../scopedThreadKey.ts";
 import { appPageLimits, appPagesToEnd, MAX_APP_PAGES_OF_OLDER_HOST, type AppPageLimits, type AppPageUse } from "./appPageLimits.ts";
 import { goatAppsStore } from "./GoatAppsStore.ts";
 import { hasLostReach, reachOf, type InstalledGoatApp } from "./types.ts";
-import type { Unsaved } from "./unsavedInput.ts";
+import type { LastChange, Unsaved } from "./unsavedInput.ts";
 
 /** Where the full tabs of the Apps page are. Every other place is the key of a right panel. */
 export const APPS_PAGE = "apps-page";
@@ -91,7 +91,7 @@ interface Use {
   isGone: boolean;
   /** Until when it may still have to store something, and since when nothing else keeps it. */
   settlesAt: number;
-  isRefused: boolean;
+  lastChange: LastChange;
   endingAt: number | null;
   /** Tells the host whether the page only finishes, which then gives it no more calls. */
   tellHost: ((finishing: boolean) => Promise<boolean>) | null;
@@ -102,7 +102,7 @@ interface Use {
   wasShown: boolean;
 }
 const uses = new Map<string, Use>();
-const newUse = (): Use => ({ pressedAt: 0, askedAt: Date.now(), usedAt: Date.now(), run: null, unsaved: "no", hadCard: false, archivedAt: null, isDead: false, isGone: false, settlesAt: 0, isRefused: false, endingAt: null, tellHost: null, tellLost: null, isTelling: false, wasShown: false });
+const newUse = (): Use => ({ pressedAt: 0, askedAt: Date.now(), usedAt: Date.now(), run: null, unsaved: "no", hadCard: false, archivedAt: null, isDead: false, isGone: false, settlesAt: 0, lastChange: "stored", endingAt: null, tellHost: null, tellLost: null, isTelling: false, wasShown: false });
 let loads = 0;
 
 type Cards = Readonly<Record<string, { readonly activeRunId?: unknown; readonly status?: string; readonly archivedAt?: string | null; readonly machine?: unknown } | undefined>>;
@@ -131,7 +131,7 @@ export function askForAppPage(place: string, appId: string): void {
 
 function loadsAgain(id: string): void {
   const use = uses.get(id);
-  if (use) Object.assign(use, { unsaved: "no", isDead: false, isGone: false, settlesAt: 0, isRefused: false });
+  if (use) Object.assign(use, { unsaved: "no", isDead: false, isGone: false, settlesAt: 0, lastChange: "stored" });
 }
 
 /** Loads a page again with the app as it is now. */
@@ -178,10 +178,10 @@ export function noteUnsavedInput(id: string, load: number, unsaved: Unsaved): vo
   if (unsaved === "no") settle();
 }
 
-export function noteAppPageSettles(id: string, load: number, at: number, isRefused: boolean): void {
+export function noteAppPageSettles(id: string, load: number, at: number, lastChange: LastChange): void {
   const use = uses.get(id);
   if (!use || !isLoaded(id, load)) return;
-  Object.assign(use, { settlesAt: at, isRefused });
+  Object.assign(use, { settlesAt: at, lastChange });
   if (use.endingAt !== null) settle();
 }
 
@@ -210,8 +210,8 @@ function finishOf(id: string, now: number): "runs" | "stored" | "lost" {
     use.endingAt ??= now;
     return "runs";
   }
-  // An app that stores all the time is never quiet, and all of it is stored.
-  if (use.isDead || (use.settlesAt !== Infinity && !use.isRefused)) return "stored";
+  // Quiet means stored, or that there was nothing to store. An app that stores all the time is never quiet.
+  if (use.isDead || use.lastChange === "stored" || (use.lastChange === "open" && use.settlesAt <= now)) return "stored";
   use.endingAt ??= now;
   const { tellLost } = use;
   if (tellLost) {
@@ -336,7 +336,7 @@ function useOf(page: AppPage): AppPageUse {
   const card = thread === null ? undefined : cards()[thread];
   const isThreadRunning = Boolean(card?.activeRunId) || card?.status === "running";
   return {
-    id: page.id, askedAt: use.askedAt, usedAt: use.usedAt, unsaved: use.isRefused ? "yes" : use.unsaved, isThreadRunning,
+    id: page.id, askedAt: use.askedAt, usedAt: use.usedAt, unsaved: use.lastChange === "refused" ? "yes" : use.unsaved, isThreadRunning,
     isBusy: isOnScreen || (activityByTabId[page.id] ?? 0) > 0,
     isUsedInTurn: use.run !== null && use.run === card?.activeRunId,
   };
@@ -436,7 +436,7 @@ export function startAppPages(host: HostClient | null): () => void {
       if (now.byThreadKey === before.byThreadKey) return;
       for (const page of Object.values(useAppPages.getState().pages)) {
         const panel = before.byThreadKey[page.place], use = uses.get(page.id);
-        if (use && panel?.isOpen && panel.activeSurfaceId === goatAppSurfaceId(page.app.manifest.id) && !hasTab(page)) use.wasShown = true;
+        if (use && panel?.isOpen && panel.activeSurfaceId === goatAppSurfaceId(page.app.manifest.id) && !now.byThreadKey[page.place]?.isOpen && !hasTab(page)) use.wasShown = true;
       }
       settle();
     }),

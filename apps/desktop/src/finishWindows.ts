@@ -4,9 +4,10 @@ import type { WebContents } from "electron";
 /** Longer than a window waits for its apps. */
 const ANSWER_MS = 4_500;
 
-/** An update asks several times. A window that used up its time once is not waited for again right after it. */
+/** An update asks several times. A window that did not answer once is not waited for again right after it. */
 const AGAIN_MS = 15_000;
-let ranOutAt = -Infinity;
+type AppWindow = Pick<WebContents, "isDestroyed" | "executeJavaScript">;
+const silentSince = new WeakMap<AppWindow, number>();
 
 const SCRIPT = `(async () => {
   const waits = [];
@@ -14,12 +15,15 @@ const SCRIPT = `(async () => {
   await Promise.all(waits);
 })()`;
 
-/** A window that does not answer, or has nothing to wait for, never holds the quit for longer. */
-export async function finishWindows(contents: readonly Pick<WebContents, "isDestroyed" | "executeJavaScript">[]): Promise<void> {
-  if (Date.now() - ranOutAt < AGAIN_MS) return;
+async function finish(contents: AppWindow): Promise<void> {
+  if (contents.isDestroyed() || Date.now() - (silentSince.get(contents) ?? -Infinity) < AGAIN_MS) return;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<void>((resolve) => { timer = setTimeout(() => { ranOutAt = Date.now(); resolve(); }, ANSWER_MS); });
-  const asked = contents.filter((one) => !one.isDestroyed()).map((one) => one.executeJavaScript(SCRIPT).catch(() => undefined));
-  await Promise.race([Promise.all(asked), late]);
+  const late = new Promise<void>((resolve) => { timer = setTimeout(() => { silentSince.set(contents, Date.now()); resolve(); }, ANSWER_MS); });
+  await Promise.race([contents.executeJavaScript(SCRIPT).catch(() => undefined), late]);
   clearTimeout(timer);
+}
+
+/** A window that does not answer, or has nothing to wait for, never holds the quit for longer. */
+export async function finishWindows(contents: readonly AppWindow[]): Promise<void> {
+  await Promise.all(contents.map(finish));
 }

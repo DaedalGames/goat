@@ -98,7 +98,7 @@ function attachBridge(iframe: HTMLIFrameElement, page: AppPage, render: AppOpenR
     documentLoads,
     onComposerChip: (chip) => attachChip(page, chip),
     onUnsavedInput: (unsaved) => noteUnsavedInput(id, load, unsaved),
-    onSettles: (at, isRefused) => noteAppPageSettles(id, load, at, isRefused),
+    onSettles: (at, last) => noteAppPageSettles(id, load, at, last),
     onEnd: () => noteAppPageDead(id, load),
     onCall: () => {
       noteAppPageCall(id);

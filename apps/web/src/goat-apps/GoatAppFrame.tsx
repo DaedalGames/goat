@@ -36,7 +36,8 @@ export function GoatAppFrame(props: GoatAppFrameProps) {
   const [asked, setAsked] = useState(false);
   const ask = useStableCallback((node: HTMLDivElement | null) => {
     if (!node) return;
-    askForAppPage(place, appId);
+    // It would fail to store again, and closing the app would never end.
+    if (ended?.unsaved !== "change") askForAppPage(place, appId);
     setAsked(true);
   });
   // The app as the host had it when it opened the page.

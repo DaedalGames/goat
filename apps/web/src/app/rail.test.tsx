@@ -8,6 +8,7 @@ import { noteAppPageDead, noteAppPageFailed, noteAppPageHost, noteAppPageSettles
 import { finishGoatAppRender, setAppsHttpTransportForTest } from "../goat-apps/appsApi.ts";
 import { followInstalledApps, preloadStartApps, useRailApps } from "../goat-apps/deferredApps.ts";
 import { goatAppsStore } from "../goat-apps/GoatAppsStore.ts";
+import type { LastChange } from "../goat-apps/unsavedInput.ts";
 import { keepTypingFocus, tellKeyboard } from "../goat-apps/keepTypingFocus.ts";
 import { rightPanelThreadRef } from "../rightPanel/rightPanelControls.ts";
 import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore.ts";
@@ -160,13 +161,13 @@ describe("pinned apps on the rail", () => {
 
     // A page that is closed finishes what it stores, out of sight and without calls, and somebody can want it again meanwhile.
     const running = () => Object.values(useAppPages.getState().pages).map((page) => page.load);
-    const settles = (at: number, isRefused = false) => noteAppPageSettles(id, running()[0]!, at, isRefused);
+    const settles = (at: number, last: LastChange = "open") => noteAppPageSettles(id, running()[0]!, at, last);
     const stopClosing = startAppPages(null);
     const told: boolean[] = [];
-    const close = async (at = Infinity, isRefused = false) => {
+    const close = async (at = Infinity, last: LastChange = "open") => {
       await ask({ threadId: "thr-2" }, () => expect(running()).toHaveLength(1));
       noteAppPageHost(id, running()[0]!, async (finishing) => { told.push(finishing); return true; });
-      settles(at, isRefused);
+      settles(at, last);
       await ask({ threadId: "thr-2", open: false }, () => expect(tabs("thr-2")).toEqual([]));
     };
     const passes = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
@@ -183,12 +184,12 @@ describe("pinned apps on the rail", () => {
     expect(ended()).toEqual([[], [], undefined]);
     // An app that stores all the time is never quiet, and nothing of it is lost.
     await close(Date.now() + 600);
-    for (let n = 0; n < 9 && running().length; n++) { settles(Date.now() + 600); await passes(500); }
+    for (let n = 0; n < 9 && running().length; n++) { settles(Date.now() + 600, "stored"); await passes(500); }
     expect(ended()).toEqual([[], [], undefined]);
     // What is not stored in time, or was refused, is told to the agent and in the thread.
-    for (const [at, isRefused, ms] of [[Infinity, false, 4_100], [0, true, 100]] as const) {
-      await close(at, isRefused);
-      if (!isRefused) expect(running()).toHaveLength(1);
+    for (const [at, last, ms] of [[Infinity, "open", 4_100], [Date.now() + 60_000, "open", 4_100], [0, "refused", 100]] as const) {
+      await close(at, last);
+      if (last === "open") expect(running()).toHaveLength(1);
       await passes(ms);
       expect(ended()).toEqual([[], ["goat-app:notes"], "change"]);
       expect(answers.at(-1)).toContain("not_stored");
