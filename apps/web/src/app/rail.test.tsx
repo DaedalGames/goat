@@ -194,6 +194,12 @@ describe("pinned apps on the rail", () => {
       expect(ended()).toEqual([[], ["goat-app:notes"], "change"]);
       expect(answers.at(-1)).toContain("not_stored");
     }
+    // A page that left its own document can store nothing any more.
+    await ask({ threadId: "thr-2" }, () => expect(running()).toHaveLength(1));
+    settles(Date.now() + 2_500);
+    noteAppPageDead(id, running()[0]!);
+    await ask({ threadId: "thr-2", open: false }, () => expect(running()).toEqual([]));
+    expect(useAppPages.getState().ended[id]?.unsaved).toBe("change");
     // A quit waits for the same time, and says so once it lasts.
     await ask({ threadId: "thr-2" }, () => expect(running()).toHaveLength(1));
     const quits = async (at: number, ms: number) => {

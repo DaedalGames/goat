@@ -211,7 +211,7 @@ function finishOf(id: string, now: number): "runs" | "stored" | "lost" {
     return "runs";
   }
   // Quiet means stored, or that there was nothing to store. An app that stores all the time is never quiet.
-  if (use.isDead || use.lastChange === "stored" || (use.lastChange === "open" && use.settlesAt <= now)) return "stored";
+  if (use.lastChange === "stored" || (use.lastChange === "open" && use.settlesAt <= now)) return "stored";
   use.endingAt ??= now;
   const { tellLost } = use;
   if (tellLost) {

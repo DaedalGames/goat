@@ -29,6 +29,8 @@ export class UnsavedInput {
   private storedBy = 0;
   private changes = 0;
   private stored = 0;
+  /** Writes that take long. One change can need several, so an earlier one proves nothing then. */
+  private slow = 0;
   private readonly report: (unsaved: Unsaved) => void;
   private readonly settles: (at: number, last: LastChange) => void;
 
@@ -46,7 +48,7 @@ export class UnsavedInput {
     if (changed) this.changes += 1;
     this.storedBy = Math.max(this.storedBy, Date.now() + ms);
     this.settles(this.calls > 0 || this.writes > 0 ? Infinity : this.storedBy,
-      this.failed.size > 0 ? "refused" : this.stored === this.changes ? "stored" : "open");
+      this.failed.size > 0 ? "refused" : this.calls === 0 && this.slow === 0 && this.stored === this.changes ? "stored" : "open");
   }
 
   /** `changed`: typed, pasted, dropped or dragged, and not only pressed. */
@@ -76,14 +78,24 @@ export class UnsavedInput {
     const { changes } = this;
     this.writes += 1;
     this.waits(0);
+    let isSlow = false;
+    const slow = setTimeout(() => {
+      isSlow = true;
+      this.slow += 1;
+      this.waits(0);
+    }, NEXT_WRITE_MS);
     void answer.then(({ ok, code, conflictKey }) => {
+      clearTimeout(slow);
       this.writes -= 1;
+      if (isSlow) this.slow -= 1;
       // A value that lost against a newer one is stored too, as a copy.
       if (ok || conflictKey) {
         this.saved = Math.max(this.saved, upTo);
         this.stored = Math.max(this.stored, changes);
         this.failed.delete(key);
       } else if (code !== "conflict") this.failed.set(key, isOfAgent && this.failed.get(key) !== false);
+      // The write before may have arrived without its answer.
+      else if (this.failed.get(key)) this.failed.delete(key);
       // The app got what is stored now, and writes again if its own change is missing there.
       const isLost = code === "conflict" && !conflictKey;
       this.waits(isLost ? STORES_WITHIN_MS : NEXT_WRITE_MS, isLost);
