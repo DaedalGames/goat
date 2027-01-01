@@ -53,20 +53,49 @@ async fn an_agent_manages_apps_without_a_window() {
         assert_eq!(described.unwrap_or_default(), says, "{action}");
     }
 
-    let mut events = r.hub.window_events();
-    let tab = json!({"appId": "goat-canvas", "slot": "tab"});
-    let open = r.hub.manage(call("open", tab), None).await.unwrap();
-    let answer = json!({"appId": "goat-canvas", "askedWindows": 1, "isOpenNow": false});
-    assert_eq!(open, answer);
-    assert_eq!(
-        json!(events.try_recv().unwrap()),
-        json!({"type": "goat_apps.window", "appId": "goat-canvas", "open": true, "slot": "tab"})
-    );
+    let ask = |action| {
+        let tab = json!({"appId": "goat-canvas", "slot": "tab"});
+        r.hub.manage(call(action, tab), None, Some("thr_1"))
+    };
+    // Without a window there is nowhere to open it.
+    assert_eq!(ask("open").await.unwrap_err().reason, "app_not_open");
+    let (mut window, _other) = (r.hub.window_events(), r.hub.window_events());
+    let (open, asked) = tokio::join!(ask("open"), r.opens(&mut window));
+    let answer =
+        json!({"appId": "goat-canvas", "threadId": "thr_1", "askedWindows": 2, "isOpenNow": true});
+    assert_eq!(open.unwrap(), answer);
+    let asked = json!([asked["threadId"], asked["open"], asked["show"]]);
+    assert_eq!(asked, json!(["thr_1", true, true]));
+    // It is the page of this thread, and no other has one.
+    for (thread, is_open) in [(Some("thr_1"), true), (Some("thr_2"), false), (None, false)] {
+        let apps = r.hub.dispatch(
+            goat2_contracts::goat_app::GoatAppCaller::LocalAgent,
+            thread,
+            "goat_apps.discover",
+            json!({"query": "canvas"}),
+        );
+        assert_eq!(
+            apps.await.unwrap()["apps"][0]["open"],
+            is_open,
+            "{thread:?}"
+        );
+    }
+    let shell = json!({"kind": "desktop", "origin": "goat2://app"});
+    let archived = json!({"appId": "goat-canvas", "shell": shell, "threadId": "archived"});
+    assert_eq!(r.rpc("open", archived).await, Err("thread_gone".into()));
+    // A page with words of the person that are not stored stays, and the agent hears why.
+    let keep = async {
+        let asked = json!(window.recv().await.unwrap());
+        let keep = json!({"request": asked["request"], "refused": "unsaved_input"});
+        r.rpc("answer_page", keep).await.unwrap();
+    };
+    let (closed, ()) = tokio::join!(ask("close"), keep);
+    assert_eq!(closed.unwrap_err().reason, "app_has_unsaved_input");
 
     let out = r.dir.path().join("out");
     let publish = || {
         let publish = json!({"appId": "goat-canvas", "folder": out});
-        r.hub.manage(call("publish_prepare", publish), None)
+        r.hub.manage(call("publish_prepare", publish), None, None)
     };
     publish().await.unwrap();
     let page = std::fs::read_to_string(out.join("dist/index.html"));
@@ -81,7 +110,7 @@ async fn an_agent_manages_apps_without_a_window() {
     let listed = listed.to_string();
     assert!(!listed.contains(BEARER) && !listed.contains(KEY));
     for window_only in ["tool_result", "call_tool", "list"] {
-        let refused = r.hub.manage(call(window_only, json!({})), None).await;
+        let refused = r.hub.manage(call(window_only, json!({})), None, None).await;
         assert_eq!(refused.unwrap_err().reason, "unknown_action");
     }
 }
@@ -106,7 +135,7 @@ async fn only_what_was_agreed_to_happens() {
         (call, change)
     };
     let done = async |(call, change): (ManageArgs, String)| {
-        let done = r.hub.manage(call, Some(change)).await;
+        let done = r.hub.manage(call, Some(change), None).await;
         done.map(|done| done["app"].clone()).map_err(|e| e.reason)
     };
     let refused = |reason: &str| Err(reason.to_owned());
@@ -145,14 +174,14 @@ async fn only_what_was_agreed_to_happens() {
     let mut same = call("install_local", json!({"path": path}));
     assert_eq!(r.hub.describe(&mut same).await.unwrap(), None);
     r.programs();
-    let again = r.hub.manage(same.clone(), None).await.unwrap();
+    let again = r.hub.manage(same.clone(), None, None).await.unwrap();
     assert_eq!((&again["app"], r.programs()), (&app, vec![]));
     folder(&project, &program, "v3");
     let newer = r.rpc("install_local", json!({"path": path})).await;
     let app = newer.unwrap()["app"].clone();
     folder(&project, &program, "v2");
     // Nobody was asked, because the app was this version then.
-    let unasked = r.hub.manage(same, None).await;
+    let unasked = r.hub.manage(same, None, None).await;
     assert_eq!(unasked.unwrap_err().reason, "app_changed");
     folder(&project, &program, "v4");
     let next = install().await;

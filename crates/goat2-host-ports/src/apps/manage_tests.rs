@@ -183,14 +183,43 @@ impl Rig {
         who: GoatAppCaller,
         path: &str,
     ) -> Result<Value, String> {
-        let done = self.hub.dispatch(who, path, json!({})).await;
+        let done = (self.hub.dispatch(who, Some("thr_1"), path, json!({}))).await;
         done.map(|v| v["result"].clone()).map_err(|e| e.reason)
     }
 
     pub(in crate::apps) async fn seen(&self, who: GoatAppCaller, query: &str) -> Value {
         let args = json!({ "query": query });
-        let found = self.hub.dispatch(who, "goat_apps.discover", args);
+        let found = (self.hub).dispatch(who, Some("thr_1"), "goat_apps.discover", args);
         found.await.unwrap()["apps"].clone()
+    }
+
+    /// What a window does with the request for a page that it hears next: it takes it and opens the page.
+    pub(in crate::apps) async fn opens(
+        &self,
+        window: &mut broadcast::Receiver<GoatAppWindowEvent>,
+    ) -> Value {
+        let asked = loop {
+            let event = json!(window.recv().await.unwrap());
+            if event["type"] == "goat_apps.page" {
+                break event;
+            }
+        };
+        let take = json!({"request": asked["request"]});
+        // However many windows hear it, one opens the page.
+        assert_eq!(
+            self.rpc("answer_page", take.clone()).await.unwrap()["taken"],
+            true
+        );
+        assert_eq!(self.rpc("answer_page", take).await.unwrap()["taken"], false);
+        let shell = json!({"kind": "desktop", "origin": "goat2://app"});
+        let open = json!({"appId": asked["appId"], "shell": shell, "threadId": asked["threadId"]});
+        let page = self.rpc("open", open).await.unwrap();
+        let waits = json!({"pages": [{
+            "bridgeHandle": page["bridgeHandle"], "frameGeneration": page["frameGeneration"], "since": 0
+        }]});
+        let waits = self.rpc("events", waits);
+        let _ = tokio::time::timeout(std::time::Duration::from_millis(100), waits).await;
+        asked
     }
 
     pub(in crate::apps) fn programs(&self) -> Vec<String> {

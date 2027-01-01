@@ -1,0 +1,259 @@
+// The pages of apps that run in this window, each for one thread or for the Apps page. A page lives as long as its tab
+// (rightPanelStore.ts, GoatAppsStore.openTabIds), its app and its thread, whether it is on screen or not, and within the
+// limits of appPageLimits.ts. GoatAppPages.tsx draws them in one fixed place, because an iframe that moves loads again.
+import { create } from "zustand";
+import { browserMemoryToneStore } from "../browser/browserMemoryPressure.ts";
+import { BROWSER_REQUEST_GRACE_MS } from "../browser/browserWarmSet.ts";
+import { useBrowserSurfaceStore } from "../browser/browserSurfaceStore.ts";
+import type { HostClient } from "../host/client.ts";
+import { cardsSettled } from "../host/store.ts";
+import { threadKeyParts } from "../host/threadIdentity.ts";
+import { cardsSubscribeOf } from "../lib/cardsSubscribe.ts";
+import { goatAppSurfaceId } from "../rightPanelContentTabs.ts";
+import { useRightPanelStore } from "../rightPanelStore.ts";
+import { parseScopedThreadKey } from "../scopedThreadKey.ts";
+import { appPageLimits, appPagesToEnd, MAX_APP_PAGES_OF_OLDER_HOST, type AppPageUse } from "./appPageLimits.ts";
+import { goatAppsStore } from "./GoatAppsStore.ts";
+import { hasLostReach, reachOf, type InstalledGoatApp } from "./types.ts";
+import type { Unsaved } from "./unsavedInput.ts";
+
+/** Where the full tabs of the Apps page are. Every other place is the key of a right panel. */
+export const APPS_PAGE = "apps-page";
+/** An archive can be undone. The terminals of the thread wait as long (thread_change.rs). */
+export const ARCHIVE_GRACE_MS = 60_000;
+
+export interface AppPage {
+  readonly id: string;
+  readonly place: string;
+  /** The thread of this host whose agents use the page. */
+  readonly threadId: string | null;
+  /** The app as the host had it when it opened the page on screen, and the number of that page here. */
+  readonly app: InstalledGoatApp;
+  readonly load: number;
+}
+
+interface AppPagesState {
+  readonly pages: Readonly<Record<string, AppPage>>;
+  /** Pages that GOAT ended by itself, until their thread said so. */
+  readonly ended: Readonly<Record<string, AppPage & { readonly unsaved: Unsaved }>>;
+}
+
+export const useAppPages = create<AppPagesState>()(() => ({ pages: {}, ended: {} }));
+
+export const appPageId = (place: string, appId: string) => "goat-app:" + place + ":" + appId;
+
+/**
+ * The version and the rights that a page was loaded with. The host ends the page when one of them changes.
+ * With an older host, which gives no revisions, another order of the addresses counts too.
+ */
+export const pageKey = (app: InstalledGoatApp) => JSON.stringify([app.manifest.id, app.bundleId, app.source.commitSha,
+  app.permissions.storage, app.permissions.composerChip, app.revision === undefined ? reachOf(app) : reachOf(app).toSorted(),
+  app.sidecarConsentAccepted, Boolean(app.manifest.runtime.remoteMcp)]);
+
+/** What is known of a page beside what is drawn of it. */
+interface Use {
+  askedAt: number;
+  usedAt: number;
+  run: unknown;
+  unsaved: Unsaved;
+  hadCard: boolean;
+  archivedAt: number | null;
+  /** The host ended it, and only another load brings it back. */
+  isDead: boolean;
+}
+const uses = new Map<string, Use>();
+let loads = 0;
+
+type Cards = Readonly<Record<string, { readonly activeRunId?: unknown; readonly status?: string; readonly archivedAt?: string | null; readonly machine?: unknown } | undefined>>;
+let client: HostClient | null = null;
+const cards = (): Cards => (client?.getSnapshot().state.cards ?? {}) as Cards;
+const threadOf = (place: string) => parseScopedThreadKey(place)?.threadId ?? null;
+
+/** Gives an app its page in a place, unless it runs there. `threadId`: the thread whose agent asks for it. */
+export function askForAppPage(place: string, appId: string, threadId?: string): void {
+  const id = appPageId(place, appId);
+  const use = uses.get(id);
+  if (use) use.askedAt = Date.now();
+  if (useAppPages.getState().pages[id]) return;
+  const app = goatAppsStore.getSnapshot().installed.find((each) => each.manifest.id === appId);
+  if (!app?.manifest.ui) return;
+  const shown = threadOf(place);
+  const own = shown !== null && !threadKeyParts(shown) && cards()[shown] ? shown : null;
+  uses.set(id, { askedAt: Date.now(), usedAt: Date.now(), run: null, unsaved: "no", hadCard: false, archivedAt: null, isDead: false });
+  const page = { id, place, threadId: threadId ?? own, app, load: ++loads };
+  useAppPages.setState(({ pages }) => ({ pages: { ...pages, [id]: page } }));
+}
+
+function loadsAgain(id: string): void {
+  const use = uses.get(id);
+  if (use) Object.assign(use, { unsaved: "no", isDead: false });
+}
+
+/** Loads a page again with the app as it is now. */
+export function reloadAppPage(id: string): void {
+  const page = useAppPages.getState().pages[id];
+  const app = goatAppsStore.getSnapshot().installed.find((each) => each.manifest.id === page?.app.manifest.id);
+  if (!page || !app) return;
+  loadsAgain(id);
+  useAppPages.setState(({ pages }) => ({ pages: app.manifest.ui ? { ...pages, [id]: { ...page, app, load: ++loads } } : without(pages, id) }));
+}
+
+/** The app as the host opened this page with. */
+export function appPageOpened(id: string, load: number, app: InstalledGoatApp): void {
+  useAppPages.setState(({ pages }) => (pages[id]?.load === load ? { pages: { ...pages, [id]: { ...pages[id], app } } } : {}));
+}
+
+export function forgetEndedAppPage(id: string): void {
+  useAppPages.setState(({ ended }) => ({ ended: without(ended, id) }));
+}
+
+export const unsavedInputOf = (id: string): Unsaved => uses.get(id)?.unsaved ?? "no";
+
+export function noteUnsavedInput(id: string, unsaved: Unsaved): void {
+  const use = uses.get(id);
+  if (!use) return;
+  use.unsaved = unsaved;
+  use.usedAt = Date.now();
+  if (unsaved === "no") settle();
+}
+
+export function noteAppPageDead(id: string): void {
+  const use = uses.get(id);
+  if (use) use.isDead = true;
+}
+
+/** Whether a page is of no use to an agent, because its app changed or the host ended it. Loading it again helps. */
+export function isAppPageOutdated(id: string): boolean {
+  const page = useAppPages.getState().pages[id];
+  const app = goatAppsStore.getSnapshot().installed.find((each) => each.manifest.id === page?.app.manifest.id);
+  return page !== undefined && (uses.get(id)?.isDead === true || (app !== undefined && pageKey(app) !== pageKey(page.app)));
+}
+
+/** An agent's call reached the page. */
+export function noteAppPageCall(id: string): void {
+  const use = uses.get(id);
+  const page = useAppPages.getState().pages[id];
+  if (!use || !page) return;
+  use.usedAt = Date.now();
+  use.run = page.threadId ? cards()[page.threadId]?.activeRunId ?? null : null;
+}
+
+function without<T>(record: Readonly<Record<string, T>>, id: string): Readonly<Record<string, T>> {
+  if (!(id in record)) return record;
+  const { [id]: _gone, ...rest } = record;
+  return rest;
+}
+
+function hasTab({ place, app }: AppPage): boolean {
+  const { id } = app.manifest;
+  if (place === APPS_PAGE) return goatAppsStore.getSnapshot().openTabIds.includes(id);
+  return useRightPanelStore.getState().byThreadKey[place]?.surfaces.some((surface) => surface.id === goatAppSurfaceId(id)) ?? false;
+}
+
+/** Whether the thread of a page is deleted, or archived for so long that nobody undoes it. */
+function isThreadGone(page: AppPage, now: number): boolean {
+  const thread = threadOf(page.place);
+  const card = thread === null ? undefined : cards()[thread];
+  const use = uses.get(page.id);
+  if (!use) return false;
+  if (card) use.hadCard = true;
+  use.archivedAt = card?.archivedAt ? use.archivedAt ?? now : null;
+  if (use.archivedAt !== null) return now - use.archivedAt >= ARCHIVE_GRACE_MS;
+  // While the window reads its threads again, none of them is there for a moment.
+  return !card && use.hadCard && client !== null && cardsSettled(client.getSnapshot().state);
+}
+
+/** The page after its app changed. Null: it goes. */
+function afterChange(page: AppPage, installed: InstalledGoatApp, agreed: number): AppPage | null {
+  const changed = pageKey(page.app) !== pageKey(installed);
+  // An older host gives no revisions and does not say what it opened a page with. There any difference counts.
+  const lostReach = installed.revision === undefined ? String(reachOf(page.app)) !== String(reachOf(installed)) : hasLostReach(page.app, installed);
+  // Someone else's change leaves the page and what was typed there. A page that lost an address goes at once.
+  if (lostReach || (changed && (page.app.revision ?? Infinity) < agreed)) {
+    loadsAgain(page.id);
+    return installed.manifest.ui ? { ...page, app: installed, load: ++loads } : null;
+  }
+  // The page is right for this revision too, so nothing that was agreed to until now can load it again later.
+  return !changed && page.app !== installed ? { ...page, app: installed } : page;
+}
+
+function useOf(page: AppPage): AppPageUse {
+  const { byTabId, activityByTabId } = useBrowserSurfaceStore.getState();
+  const use = uses.get(page.id)!;
+  const isOnScreen = byTabId[page.id]?.visible === true;
+  if (isOnScreen) use.usedAt = Date.now();
+  const thread = threadOf(page.place);
+  const card = thread === null ? undefined : cards()[thread];
+  const isThreadRunning = Boolean(card?.activeRunId) || card?.status === "running";
+  return {
+    id: page.id, askedAt: use.askedAt, usedAt: use.usedAt, unsaved: use.unsaved, isThreadRunning,
+    isBusy: isOnScreen || (activityByTabId[page.id] ?? 0) > 0,
+    isUsedInTurn: use.run !== null && use.run === card?.activeRunId,
+  };
+}
+
+let timer: ReturnType<typeof setTimeout> | undefined;
+
+/** Ends the pages that have no reason to go on. */
+function settle(): void {
+  const { installed, agreed, hostKnowsThreads } = goatAppsStore.getSnapshot();
+  const { pages: before, ended: endedBefore } = useAppPages.getState();
+  let pages = before;
+  let ended = endedBefore;
+  const now = Date.now();
+  for (const page of Object.values(before)) {
+    const { id } = page.app.manifest;
+    const app = installed.find((each) => each.manifest.id === id);
+    const unsaved = unsavedInputOf(page.id);
+    const isGone = isThreadGone(page, now);
+    const next = app && hasTab(page) && !isGone ? afterChange(page, app, agreed.get(id) ?? 0) : null;
+    if (next !== page) pages = next ? { ...pages, [page.id]: next } : without(pages, page.id);
+    // Nobody was asked, so the thread has to say it.
+    const wasAsked = (page.app.revision ?? Infinity) < (agreed.get(id) ?? 0);
+    if (isGone || (next !== null && next.load !== page.load && unsaved === "yes" && !wasAsked)) ended = { ...ended, [page.id]: { ...page, unsaved } };
+  }
+  const limits = appPageLimits(browserMemoryToneStore(client).getSnapshot());
+  const inUse = Object.values(pages).map(useOf);
+  for (const id of appPagesToEnd(inUse, now, limits, hostKnowsThreads ? undefined : MAX_APP_PAGES_OF_OLDER_HOST)) {
+    ended = { ...ended, [id]: { ...pages[id]!, unsaved: unsavedInputOf(id) } };
+    pages = without(pages, id);
+  }
+  for (const page of Object.values(ended)) if (!hasTab(page)) ended = without(ended, page.id);
+  for (const id of uses.keys()) if (!pages[id]) uses.delete(id);
+  if (pages !== before || ended !== endedBefore) useAppPages.setState({ pages, ended });
+  clearTimeout(timer);
+  const undone = [...uses.values()].flatMap(({ archivedAt }) => (archivedAt === null ? [] : [archivedAt + ARCHIVE_GRACE_MS]));
+  const idle = inUse.filter((use) => !use.isBusy).flatMap((use) => [use.usedAt + limits.idleMs, use.askedAt + BROWSER_REQUEST_GRACE_MS]);
+  const due = [...undone, ...idle].filter((at) => at > now);
+  if (due.length) timer = setTimeout(settle, Math.min(...due) - now + 1);
+}
+
+/** Follows what the pages depend on until the returned stop runs, which ends them all. */
+export function startAppPages(host: HostClient | null): () => void {
+  client = host;
+  const memory = browserMemoryToneStore(host);
+  const stops = [
+    goatAppsStore.subscribe(settle),
+    useRightPanelStore.subscribe((now, before) => { if (now.byThreadKey !== before.byThreadKey) settle(); }),
+    useBrowserSurfaceStore.subscribe((now, before) => {
+      let changed = false;
+      for (const [id, use] of uses) {
+        const left = before.byTabId[id]?.visible === true && !now.byTabId[id]?.visible;
+        if (left) use.usedAt = Date.now();
+        changed ||= left || now.byTabId[id]?.visible !== before.byTabId[id]?.visible || now.activityByTabId[id] !== before.activityByTabId[id];
+      }
+      if (changed) settle();
+    }),
+    useAppPages.subscribe((now, before) => { if (now.pages !== before.pages) settle(); }),
+    memory.subscribe(settle),
+    host ? cardsSubscribeOf(host)(settle) : () => undefined,
+  ];
+  settle();
+  return () => {
+    for (const stop of stops) stop();
+    clearTimeout(timer);
+    uses.clear();
+    useAppPages.setState({ pages: {}, ended: {} });
+    if (client === host) client = null;
+  };
+}

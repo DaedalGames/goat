@@ -9,12 +9,13 @@ use goat2_contracts::goat_app::{
     GoatAppCaller, GoatAppSidebarItem, GoatAppTool, check_sidebar_items, split_app_tool,
 };
 use goat2_contracts::{ThreadCard, ThreadId};
-use goat2_host_assets::artifact_render::RelayError;
+use goat2_host_assets::artifact_render::{AppPlace, RelayError};
 use goat2_host_kit::auth::{active_outside_client, active_remote_mcp};
 use goat2_host_kit::primitives::truncate_chars;
 use goat2_host_store::apps::{AppRecord, Runner};
 use serde_json::{Value, json};
 
+use super::page::{Want, place};
 use super::requests::CallTool;
 use super::sidecar::{SidecarError, SidecarSpec};
 use super::{AppsHub, invalid, refusal, store_refusal};
@@ -78,9 +79,11 @@ pub fn caller_of(
 }
 
 impl AppsHub {
+    /// `thread`: the one the call comes from. A tool runs in its page of the app, and in no other.
     pub async fn dispatch(
         self: &Arc<Self>,
         caller: GoatAppCaller,
+        thread: Option<&str>,
         path: &str,
         args: Value,
     ) -> Result<Value, Box<SurfaceError>> {
@@ -88,7 +91,8 @@ impl AppsHub {
         if path == DISCOVER {
             let DiscoverArgs { query } = serde_json::from_value(args).map_err(invalid)?;
             let query = query.unwrap_or_default();
-            let found = self.blocking(move |hub| hub.discover(caller, &query));
+            let of = thread.map(str::to_owned);
+            let found = self.blocking(move |hub| hub.discover(caller, of.as_deref(), &query));
             let (mut found, unknown) = found.await?;
             if let Some(Unknown { app_id, tool }) = unknown {
                 let line = &mut found["apps"][0]["tools"][0];
@@ -109,7 +113,8 @@ impl AppsHub {
             Ok((app.ok_or_else(|| not_available(caller))?, tool.to_owned()))
         };
         let (app, tool) = self.blocking(find).await?;
-        self.call(caller, &app, &tool, args["args"].take()).await
+        self.call(caller, thread, &app, &tool, args["args"].take())
+            .await
     }
 
     /// A tool the person starts in a window, such as the button of an app's rows.
@@ -123,7 +128,8 @@ impl AppsHub {
         if !app.manifest.tools().iter().any(|t| t.name == tool) {
             return Err(not_available(GoatAppCaller::Person));
         }
-        let mut answer = self.call(GoatAppCaller::Person, &app, &tool, args).await?;
+        let answer = self.call(GoatAppCaller::Person, None, &app, &tool, args);
+        let mut answer = answer.await?;
         // A tool that says it failed has failed, although it answered.
         answer["ok"] = json!(answer["result"]["isError"] != true);
         Ok(answer)
@@ -133,6 +139,7 @@ impl AppsHub {
     async fn call(
         self: &Arc<Self>,
         caller: GoatAppCaller,
+        thread: Option<&str>,
         app: &AppRecord,
         tool: &str,
         args: Value,
@@ -143,7 +150,10 @@ impl AppsHub {
             _ => return Err(invalid("the arguments of an app tool are an object")),
         };
         let result = match app.runner() {
-            Runner::Page => return Ok(answer(app, self.call_frame(app, tool, args).await?)),
+            Runner::Page => {
+                let called = self.call_page(caller, thread, app, tool, args);
+                return Ok(answer(app, called.await?));
+            }
             Runner::Program => self.call_sidecar(caller, app.app_id(), tool, args).await?,
             Runner::Server => self.call_server(caller, app.app_id(), tool, args).await?,
         };
@@ -192,6 +202,7 @@ impl AppsHub {
     fn discover(
         &self,
         caller: GoatAppCaller,
+        thread: Option<&str>,
         query: &str,
     ) -> Result<(Value, Option<Unknown>), Box<SurfaceError>> {
         let query = query.trim().to_lowercase();
@@ -212,7 +223,7 @@ impl AppsHub {
             TOOLS_IN_A_LIST
         };
         let apps: Vec<Value> = (found.iter().take(MAX_LISTED_APPS))
-            .map(|app| self.summary(app, named.map(|(_, tool)| tool), most))
+            .map(|app| self.summary(app, thread, named.map(|(_, tool)| tool), most))
             .collect();
         let unknown = named.zip(found.first()).and_then(|((_, name), app)| {
             let tool = app.manifest.tools().iter().find(|tool| tool.name == name)?;
@@ -230,7 +241,13 @@ impl AppsHub {
     }
 
     /// One app in a few lines. Only the one tool a caller names comes with its schema.
-    fn summary(&self, app: &AppRecord, named: Option<&str>, most: usize) -> Value {
+    fn summary(
+        &self,
+        app: &AppRecord,
+        thread: Option<&str>,
+        named: Option<&str>,
+        most: usize,
+    ) -> Value {
         let manifest = &app.manifest;
         let tool = |tool: &GoatAppTool| {
             let mut line = json!({
@@ -259,37 +276,83 @@ impl AppsHub {
             "summary": truncate_chars(&manifest.description, 160),
             "sourceRepo": app.source.name(),
             "slots": manifest.ui.as_ref().map_or(&[][..], |ui| &ui.slots),
-            "open": render.is_some_and(|render| render.app_is_open(app.app_id())),
+            "open": render.is_some_and(|render| render.app_is_open(app.app_id(), place(thread))),
             "needsOpenWindow": app.runner() == Runner::Page,
             "tools": tools.iter().take(most).map(|t| tool(t)).collect::<Vec<_>>(),
             "moreTools": tools.len().saturating_sub(most),
         })
     }
 
-    async fn call_frame(
-        &self,
+    /// Runs a tool in the page of the caller's own thread. Without one, GOAT first opens it there, out of sight.
+    async fn call_page(
+        self: &Arc<Self>,
+        caller: GoatAppCaller,
+        thread: Option<&str>,
         app: &AppRecord,
         tool: &str,
         args: Value,
     ) -> Result<Value, Box<SurfaceError>> {
-        let not_open = || {
-            refusal(
-                ErrorCode::FailedPrecondition,
-                "app_not_open",
-                "The app answers only while its window is open in GOAT. goat_apps.open asks for it, or ask the person.",
-            )
+        let Some(render) = self.parts.render.clone() else {
+            let message = "Artifacts are turned off on this machine, and apps open the same way.";
+            return Err(refusal(
+                ErrorCode::Unavailable,
+                "artifacts_disabled",
+                message,
+            ));
         };
-        let render = self.parts.render.as_ref().ok_or_else(not_open)?;
-        let called = render.call_app_tool(app.app_id(), tool, args, FRAME_PATIENCE);
-        called.await.map_err(|error| match error {
-            RelayError::NotOpen => not_open(),
-            RelayError::Timeout => refusal(
-                ErrorCode::Timeout,
-                "app_tool_timeout",
-                "The app did not answer in 15 seconds. It may still finish what you asked for.",
-            ),
-            RelayError::Failed { code, message } => app_refusal(&code, &message),
-        })
+        let app_id = app.app_id();
+        let place = match caller {
+            GoatAppCaller::Person => AppPlace::Any,
+            _ => place(thread),
+        };
+        let mut is_second = false;
+        loop {
+            if !render.app_is_open(app_id, place) {
+                self.ask_for_page(app_id, thread, Want::Ready).await?;
+            }
+            let called = {
+                let lock = self.lock(app_id);
+                let _unchanged = lock.read().await;
+                // The owner can have closed the app to this caller while the page opened.
+                let (id, name) = (app_id.to_owned(), tool.to_owned());
+                let still = move |hub: &Self| {
+                    let app = hub.store.get(&id).map_err(|_| not_available(caller))?;
+                    let is_open_to =
+                        caller == GoatAppCaller::Person || app.permissions.allows(caller);
+                    let has_tool = app.manifest.tools().iter().any(|tool| tool.name == name);
+                    let may = is_open_to && has_tool && app.runner() == Runner::Page;
+                    may.then_some(()).ok_or_else(|| not_available(caller))
+                };
+                self.blocking(still).await?;
+                render.call_app_tool(app_id, place, tool, args.clone(), FRAME_PATIENCE)
+            };
+            let answer = match called {
+                Ok(answer) => answer.await,
+                Err(error) => Err(error),
+            };
+            let error = match answer {
+                Ok(value) => return Ok(value),
+                // The page went before it saw the call, so nothing has happened yet.
+                Err(RelayError::NotOpen { handed_out: false }) if !is_second => {
+                    is_second = true;
+                    continue;
+                }
+                Err(error) => error,
+            };
+            return Err(match error {
+                RelayError::NotOpen { .. } => refusal(
+                    ErrorCode::FailedPrecondition,
+                    "app_not_open",
+                    "The page of the app closed before it answered. It may have done what you asked for, so look before you call again.",
+                ),
+                RelayError::Timeout => refusal(
+                    ErrorCode::Timeout,
+                    "app_tool_timeout",
+                    "The app did not answer in 15 seconds. It may still finish what you asked for.",
+                ),
+                RelayError::Failed { code, message } => app_refusal(&code, &message),
+            });
+        }
     }
 
     async fn call_sidecar(

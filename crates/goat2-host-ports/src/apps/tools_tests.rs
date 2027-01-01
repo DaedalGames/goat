@@ -104,8 +104,8 @@ async fn an_app_is_there_only_for_the_callers_a_person_let_in() {
     }
     let bots_off = json!({"appId": "goat-canvas", "permissions": {"bots": false}});
     r.rpc("set_permissions", bots_off).await.unwrap();
-    let missing = r.hub.dispatch(Bot, "app.nowhere.read_layers", json!({}));
-    let closed = r.hub.dispatch(Bot, TOOL, json!({}));
+    let missing = (r.hub).dispatch(Bot, None, "app.nowhere.read_layers", json!({}));
+    let closed = r.hub.dispatch(Bot, None, TOOL, json!({}));
     assert_eq!(missing.await.unwrap_err(), closed.await.unwrap_err());
 
     for (grant, who, other) in [
@@ -116,6 +116,14 @@ async fn an_app_is_there_only_for_the_callers_a_person_let_in() {
         r.rpc("set_permissions", set(true)).await.unwrap();
         assert_eq!(r.call(who, TOOL).await, Err("app_not_open".into()));
         assert_eq!(r.seen(other, "canvas").await, json!([]), "{grant}");
+        // The owner takes the app away while GOAT opens the page for this very call.
+        let mut window = r.hub.window_events();
+        let revoke = async {
+            r.opens(&mut window).await;
+            r.rpc("set_permissions", set(false)).await.unwrap();
+        };
+        let (called, ()) = tokio::join!(r.call(who, TOOL), revoke);
+        assert_eq!(called, Err("app_not_available".into()), "{grant}");
         r.rpc("set_permissions", set(false)).await.unwrap();
     }
     let network = json!({"appId": "goat-canvas", "permissions": {"network": true}});

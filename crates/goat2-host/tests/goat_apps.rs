@@ -715,5 +715,5 @@ async fn a_tool_keeps_its_name_in_a_direct_call_and_in_a_cell() {
     assert!(direct.contains("app_not_open"), "{direct}");
     let code = format!("return await goat.call('{TOOL}', {{path: 'app.nowhere.wipe'}});");
     let cell = tool("goat_run", json!({ "code": code })).await;
-    assert!(cell.contains("only while its window is open"), "{cell}");
+    assert!(cell.contains("No GOAT window is open"), "{cell}");
 }

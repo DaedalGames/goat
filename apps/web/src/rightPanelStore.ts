@@ -232,6 +232,8 @@ interface RightPanelStoreState {
   openMedia: (ref: ScopedThreadRef, tab: MediaTab) => void;
   /** GOAT 2 (Track A-Web): mounts an installed GOAT App inside the right dock panel. */
   openGoatApp: (ref: ScopedThreadRef, tab: GoatAppTab) => void;
+  /** An agent of the thread needs the app. `show`: the panel opens with it. Otherwise it only gets a tab. */
+  addGoatApp: (ref: ScopedThreadRef, tab: GoatAppTab, show: boolean) => void;
   /**
    * GOAT 2 (P3-T): one tab per live side chat of the thread. `live` (in "Side N" number order) gains missing tabs, each
    * placed before the first existing side chat tab that comes later in `live` (else at the end), so tabs read in number
@@ -1100,6 +1102,13 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
         set((state) => userAction(state, scopedThreadKey(ref), (current) => upsertSurface(current, mediaSurface(tab)))),
       openGoatApp: (ref, tab) =>
         set((state) => userAction(state, scopedThreadKey(ref), (current) => showContent(current, goatAppSurface(tab)))),
+      addGoatApp: (ref, tab, show) =>
+        set((state) => automaticUpdate(state, scopedThreadKey(ref), (current) => {
+          const surface = goatAppSurface(tab);
+          if (show) return showContent(current, surface);
+          if (current.surfaces.some((entry) => entry.id === surface.id)) return current;
+          return { ...current, surfaces: [...current.surfaces, surface], activeSurfaceId: current.activeSurfaceId ?? surface.id };
+        })),
       reconcileSideChatSurfaces: (ref, live, gone) =>
         set((state) => {
           const current = selectThreadRightPanelState(state.byThreadKey, ref);

@@ -124,18 +124,26 @@ describe("pinned apps on the rail", () => {
     expect(host.querySelector("[data-ids]")?.getAttribute("data-ids")).toBe("notes");
     expect(preloadStartApps({ railApps: [] })).not.toBeNull();
 
-    // An agent asks for the app, in the panel of the open thread, then in its own default place, and closes it.
-    const panel = () => selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, rightPanelThreadRef("thr-1"));
-    const ask = (event: object) => act(() => goatAppsStore.hostEvent({ type: "goat_apps.window", appId: "notes", ...event }));
-    ask({ open: true, slot: "right_dock" });
-    expect(panel()).toMatchObject({ isOpen: true, activeSurfaceId: "goat-app:notes" });
-    expect(ui.set).toHaveBeenLastCalledWith({ mode: "threads" });
-    ask({ open: true });
-    expect(goatAppsStore.getSnapshot().activeTabId).toBe("notes");
-    expect(ui.set).toHaveBeenLastCalledWith({ mode: "apps" });
-    ask({ open: false });
+    // An agent of another thread asks for the app. It opens in that thread, and the person's thread and view stay.
+    const panel = (thread: string) => selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, rightPanelThreadRef(thread));
+    const ask = (event: object) => act(async () => { goatAppsStore.hostEvent({ type: "goat_apps.page", request: "r", appId: "notes", open: true, show: false, ...event }); await new Promise((done) => setTimeout(done, 700)); });
+    let taken = false;
+    setAppsHttpTransportForTest({ base: "http://127.0.0.1:4567", token: "t", fetcher: (async () => Response.json({ taken })) as unknown as typeof fetch });
+    await ask({ threadId: "thr-2" });
+    expect(panel("thr-2").surfaces, "another window was faster").toEqual([]);
+    taken = true;
+    await ask({ threadId: "thr-2" });
+    expect(panel("thr-2")).toMatchObject({ isOpen: false, surfaces: [{ id: "goat-app:notes" }] });
+    await ask({ threadId: "thr-2", show: true });
+    expect(panel("thr-2")).toMatchObject({ isOpen: true, activeSurfaceId: "goat-app:notes" });
+    await ask({});
+    expect(goatAppsStore.getSnapshot()).toMatchObject({ openTabIds: ["notes"], activeTabId: null });
+    expect(panel("thr-1").surfaces).toEqual([]);
+    await ask({ open: false });
     expect(goatAppsStore.getSnapshot().openTabIds).toEqual([]);
-    expect(panel().surfaces).toEqual([]);
+    await ask({ threadId: "thr-2", open: false });
+    expect(panel("thr-2").surfaces).toEqual([]);
+    expect(ui.set).not.toHaveBeenCalled();
 
     act(stop);
     expect(host.querySelector("[data-rail-app]")).toBeNull();

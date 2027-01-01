@@ -121,7 +121,8 @@ pub(crate) async fn dispatch(
         _ => match hub(host) {
             Ok(apps) => {
                 let who = who(host, caller).await;
-                Ok(answer(apps.dispatch(who, path, args).await))
+                let thread = thread_of(host, caller);
+                Ok(answer(apps.dispatch(who, thread, path, args).await))
             }
             Err(gone) => Err((*gone).into()),
         },
@@ -145,9 +146,19 @@ async fn for_owner(
     let change = apps.describe(&mut call).await;
     let change = change.map_err(refused)?;
     let run = ask(host, caller, &call, change.as_deref()).await?;
-    // Everything else of the run would wait for a download.
-    let _run = run.filter(|_| !matches!(call.action.as_str(), "install_github" | "update_sha"));
-    Ok(answer(apps.manage(call, change).await))
+    // Everything else of the run would wait for a download or for a window.
+    let _run = run.filter(|_| {
+        let action = call.action.as_str();
+        !matches!(action, "install_github" | "update_sha" | "open" | "close")
+    });
+    let thread = thread_of(host, caller);
+    Ok(answer(apps.manage(call, change, thread).await))
+}
+
+/// The thread whose page of an app a call means. An outside client without a thread of its own has none.
+fn thread_of<'a>(host: &Host, caller: &'a Caller) -> Option<&'a str> {
+    let card = host.store().card(&caller.thread_id);
+    card.map(|_| caller.thread_id.as_str())
 }
 
 /// Who a call is for. A thread that others than the owner reach counts as from outside, also when it is a bot's: a guest

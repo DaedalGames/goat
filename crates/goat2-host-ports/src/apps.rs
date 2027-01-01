@@ -6,6 +6,7 @@
 mod agents;
 mod configure;
 mod manage;
+mod page;
 pub mod remote;
 mod requests;
 pub mod secrets;
@@ -59,6 +60,7 @@ pub struct AppsHub {
     /// look at the app to the moment a change would end what was opened.
     locks: Mutex<HashMap<String, Arc<RwLock<()>>>>,
     windows: broadcast::Sender<GoatAppWindowEvent>,
+    pages: page::PageRequests,
     webhook_checks: Semaphore,
     webhook_limits: WebhookRateLimits,
 }
@@ -107,6 +109,7 @@ impl AppsHub {
             parts,
             locks: Mutex::default(),
             windows: broadcast::Sender::new(64),
+            pages: page::PageRequests::default(),
             webhook_checks: Semaphore::new(WEBHOOK_CHECKS),
             webhook_limits: WebhookRateLimits::default(),
         });
@@ -222,7 +225,8 @@ impl AppsHub {
                 let list = |hub: &Self| hub.store.list().map_err(store_refusal);
                 let (apps, revision) = self.blocking(list).await?;
                 let apps: Vec<_> = apps.iter().map(AppRecord::info).collect();
-                Ok(json!({ "apps": apps, "revision": revision }))
+                // A window names the thread of a page only to a host that says so. An older one refuses the field.
+                Ok(json!({ "apps": apps, "revision": revision, "threads": true }))
             }
             "get" => {
                 let AppRef { app_id } = read(body)?;
@@ -254,6 +258,8 @@ impl AppsHub {
                 Ok(json!({ "ok": true }))
             }
             "call_tool" => self.call_for_person(read(body)?).await,
+            "answer_page" => Ok(self.answer_page(read(body)?)),
+            "events" => self.page_events(read(body)?).await,
             "tool_result" => {
                 let result: ToolResult = read(body)?;
                 let answer = if result.ok {
@@ -281,17 +287,24 @@ impl AppsHub {
             app_id,
             shell,
             slot,
+            thread_id,
         } = request;
         let sidebar = slot == Some(GoatAppSlot::Sidebar);
         let render = self.parts.render.clone().ok_or_else(|| {
             let message = "Artifacts are turned off on this machine, and apps open the same way.";
             refusal(ErrorCode::Unavailable, "artifacts_disabled", message)
         })?;
+        if thread_id.as_ref().is_some_and(|id| !self.has_thread(id)) {
+            let message = "The thread of this page is archived or deleted.";
+            return Err(refusal(ErrorCode::NotFound, "thread_gone", message));
+        }
         let lock = self.lock(&app_id);
         let _unchanged = lock.read().await;
         let open = move |hub: &Self| {
             let app = hub.store.get(&app_id).map_err(store_refusal)?;
-            let frame = render.open_app(&app_id, &shell, sidebar).map_err(|e| {
+            let thread = thread_id.as_deref();
+            let frame = render.open_app(&app_id, &shell, sidebar, thread);
+            let frame = frame.map_err(|e| {
                 let refused = crate::artifact_host::render_error(e);
                 refusal(refused.code, &refused.reason, &refused.message)
             })?;
