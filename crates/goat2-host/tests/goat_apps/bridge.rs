@@ -9,10 +9,12 @@ use axum::http::HeaderMap;
 use axum::response::IntoResponse as _;
 use goat2_contracts::SecretScope;
 use goat2_host::engine::SteerStatus;
+use goat2_host::scheduled_tasks::SchedulerPort as _;
 use goat2_host_kit::primitives::hex_encode;
 use goat2_host_mcp_dispatch::mcp::extra_dispatch::test_support::start_thread_with_parent_and_mode;
 use goat2_host_ports::apps::webhooks::{WebhookRefusal, WebhookRequest};
 use goat2_host_ports::untrusted::UNTRUSTED_EXTERNAL_APP_MARKER;
+use goat2_host_scheduler::SchedulerDispatch;
 use goat2_host_secrets::{CreateManagedSecretInput, ManagedSecretsVault, system_clock};
 
 use super::*;
@@ -249,10 +251,10 @@ async fn a_bridge_wakes_the_owners_bot_which_answers_through_it() {
             let update = json!({"scheduledTaskId": task, "prompt": key});
             r.mcp(writer, "schedule.update", update).await.unwrap();
         }
-        let run = json!({"taskId": task, "clientRequestId": format!("run {title}")});
-        let run = r.mcp(by, "schedule.run", run).await.unwrap();
+        let id = task.as_str().unwrap();
+        let run = SchedulerDispatch.run_now(host.scheduled_tasks(), host, id, None);
         let agent = r
-            .agent_of(&ThreadId::new(run["threadId"].as_str().unwrap()))
+            .agent_of(&ThreadId::new(run.await.unwrap().thread_id))
             .await;
         // Its thread stays what it is without the task.
         let delete = json!({"scheduledTaskId": task});
