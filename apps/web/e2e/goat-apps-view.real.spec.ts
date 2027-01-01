@@ -4,15 +4,11 @@
 // xdotool, because Playwright gives a page no real focus. Needs an X server, a window manager and GOAT2_E2E_DESKTOP=1.
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { createRequire } from "node:module";
-import { join } from "node:path";
 import { promisify } from "node:util";
-import { _electron, expect, test, type ElectronApplication, type Frame, type Page } from "@playwright/test";
-import { HostSocket } from "../../../scripts/lib/mobile-e2e/host-client.ts";
+import { expect, test, type ElectronApplication, type Frame, type Page } from "@playwright/test";
 import { AppsRig } from "./support/goatAppsHost.ts";
 import { CANVAS, canvasSaved, hub } from "./support/goatApps.ts";
 
-const desktop = join(import.meta.dirname, "../../desktop");
 const xdotool = (...args: string[]) => promisify(execFile)("xdotool", args);
 
 /** The pages of the app, without GOAT's own document around each. */
@@ -41,21 +37,16 @@ const pressAt = async (app: ElectronApplication, x: number, y: number) => {
 
 test("agents work in the page of an app while the person types, and the person goes first @desktop", async ({}) => {
   const rig = new AppsRig("view");
-  await rig.prepare();
-  const app = await _electron.launch({ executablePath: createRequire(join(desktop, "package.json"))("electron") as string, args: [desktop], env: { ...rig.desktopEnv(), GOAT2_APP_PAGE_VIEWS: "1", DISPLAY: process.env.DISPLAY! } });
+  const page = await rig.startDesktop({ GOAT2_APP_PAGE_VIEWS: "1", DISPLAY: process.env.DISPLAY! });
+  const app = rig.desktop!;
   try {
-    const page = await app.firstWindow();
     await page.getByRole("button", { name: /Continue without signing in|로그인 없이/ }).click();
-    await page.locator("[data-goat2-welcome-popup]").getByRole("button", { name: /Close|닫기/ }).click();
     await hub(page);
     await page.locator('[data-catalog-install="' + CANVAS.id + '"]').click();
     await page.locator('[data-sidebar-app="' + CANVAS.id + '"]').click();
     const [mine] = await pagesOf(app, 1);
     await canvasSaved(mine!);
 
-    const endpoint = await page.evaluate(async () => { const host = window.goat2Host as unknown as { getHostEndpoint?: () => Promise<{ wsUrl: string; token: string }>; wsUrl: string; token: string }; return (await host.getHostEndpoint?.()) ?? { wsUrl: host.wsUrl, token: host.token }; });
-    const port = Number(new URL(endpoint.wsUrl).port);
-    rig.ws = await HostSocket.connect(port, endpoint.token);
     const agentWithPage = async (title: string) => (await rig.agent([{ path: "goat_apps.open", args: { appId: CANVAS.id, clientRequestId: randomUUID() } }], { title, runtimeMode: "full-access" })).threadId;
     const a = await agentWithPage("Agent A"), b = await agentWithPage("Agent B");
     const [, ofA, ofB] = await pagesOf(app, 3);
@@ -169,11 +160,11 @@ test("agents work in the page of an app while the person types, and the person g
 
     // The switch of the app for agents ends a batch in the middle, and lets nobody in again.
     const switched = await atWork(b, ofB!);
-    await fetch("http://127.0.0.1:" + port + "/api/apps/rpc/set_permissions", { method: "POST", headers: { authorization: "Bearer " + endpoint.token, "content-type": "application/json" }, body: JSON.stringify({ appId: CANVAS.id, permissions: { localAgent: false, bots: false } }) });
+await rig.rpc("set_permissions", { appId: CANVAS.id, permissions: { localAgent: false, bots: false } });
     expect(await switched.answer).toContain("app_not_available");
     expect(await cell(b, "return 1;")).toContain("app_not_available");
   } finally {
-    rig.ws?.close();
+    rig.ws.close();
     // A window that is asked to close waits for the person while an agent is still at work.
     await app.evaluate(({ app }) => app.exit(0)).catch(() => undefined);
     rig.killDesktopHost();

@@ -10,7 +10,7 @@ window.addEventListener("message", (event) => {
   if (decided || !frame || event.source !== frame.contentWindow || event.origin !== "null" || data?.type !== "goat.bridge.hello") return;
   decided = true;
   const bridges = Array.isArray(data.bridges) ? data.bridges.filter((name) => typeof name === "string") : [];
-  ipcRenderer.postMessage(APP_PAGE_HELLO, { bridges }, event.ports.slice(0, 1));
+  ipcRenderer.postMessage(APP_PAGE_HELLO, { bridges }, event.ports.slice(0, 2));
 });
 
 // The two elements beside the frame are where Tab enters and leaves the app.

@@ -5,7 +5,7 @@ export const appPageViewsEnabled = (env: NodeJS.ProcessEnv): boolean => env["GOA
 export const APP_PAGE_OPEN = "goat2:app-page-open";
 export const APP_PAGE_CLOSE = "goat2:app-page-close";
 export const APP_PAGE_PLACE = "goat2:app-page-place";
-/** From the page around an app to main: the one port that the app made for GOAT. */
+/** From the page around an app to main: the two ports that the page made for GOAT, its bridge and what it says of the keyboard. */
 export const APP_PAGE_HELLO = "goat2:app-page-hello";
 /** Tab reached the slot of a page in GOAT's window, or Tab goes on there from the slot. */
 export const APP_PAGE_TAB_IN = "goat2:app-page-tab-in";

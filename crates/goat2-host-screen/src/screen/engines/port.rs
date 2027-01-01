@@ -195,6 +195,7 @@ impl RoutingTabPort {
     ) -> TabSend {
         self.apply_external_browser_policy().await;
         let request = ScreenTabRequest::Observe {
+            internal: Some(true),
             tab_ref: tab.clone(),
             limits: None,
             interactive_only: Some(false),
