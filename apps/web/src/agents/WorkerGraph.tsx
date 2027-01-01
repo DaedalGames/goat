@@ -13,7 +13,7 @@ import { observeResize } from "../lib/observeResize";
 import { V1AgentProviderIcon, V1AgentTimeLabel } from "../surfaces.ts";
 import { cardLineageStatus, lineageStatusLabel } from "./lineageStatus.ts";
 import { cardNeedsYouCount } from "../requests/needsYouCount.ts";
-import { graphRows, isSubagent, workerTree, type Row, type WorkerNode } from "./workerTree.ts";
+import { graphRows, isLive, isSubagent, workerTree, type Row, type WorkerNode } from "./workerTree.ts";
 import type { AgentEntry } from "./model.ts";
 import { AgentStopIcon } from "./AgentListRow.tsx";
 import { agentName, agentTask } from "./agentTitle.ts";
@@ -104,6 +104,13 @@ interface Props {
   stop: ReactNode;
 }
 
+function WorkerTime({ row: { node: { card, agent }, status } }: { row: Row }) {
+  const started = card?.activeRunStartedAt ? Date.parse(card.activeRunStartedAt) : agent?.createdAt ?? (status === "queued" && card?.createdAt ? Date.parse(card.createdAt) : null);
+  const duration = agent?.durationMs ?? null;
+  return <span className="ms-auto shrink-0 font-mono"><V1AgentTimeLabel startedAt={started ?? (duration === null ? null : 0)}
+    endedAt={started === null ? duration : null} live={isLive(status)} /></span>;
+}
+
 function WorkerCard({ row, root, providers, onSelect, graph }: Pick<Props, "graph" | "providers" | "onSelect"> & {
   row: Row; root: boolean;
 }) {
@@ -118,7 +125,6 @@ function WorkerCard({ row, root, providers, onSelect, graph }: Pick<Props, "grap
   const needs = status === "waiting" && (card ? cardNeedsYouCount(card) > 0 : agent?.needsYou);
   const kind = root ? t("agents.graph.root") : !sub ? t("lineage.launched.title")
     : card ? t("agents.detail.delegatedTask") : t("agents.detail.providerSubagent");
-  const started = context ? null : card?.activeRunStartedAt ? Date.parse(card.activeRunStartedAt) : agent?.createdAt ?? (status === "queued" && card?.createdAt ? Date.parse(card.createdAt) : null);
   const label = title(node, t);
   const content = <>
     <span className="flex flex-wrap items-center justify-between gap-1">
@@ -132,10 +138,9 @@ function WorkerCard({ row, root, providers, onSelect, graph }: Pick<Props, "grap
       </span>}
     </span>
     <span className={"line-clamp-2 text-sm leading-snug font-semibold wrap-anywhere " + (context ? "text-(--fg-muted)" : "text-(--fg-primary)")}>{label}</span>
-    {(host || started !== null || (!context && agent?.durationMs != null)) && <span className="flex items-center gap-2">
+    {(host || !context) && <span className="flex items-center gap-2">
       {host && <span className="min-w-0 truncate rounded bg-foreground/5 px-1.5 py-0.5">{host}</span>}
-      {!context && <span className="ms-auto shrink-0 font-mono"><V1AgentTimeLabel startedAt={started ?? (agent?.durationMs != null ? 0 : null)}
-        endedAt={started === null ? agent?.durationMs ?? null : null} live={status === "running" || status === "waiting" || status === "queued"} /></span>}
+      {!context && <WorkerTime row={row} />}
     </span>}
   </>;
   if (root) return <div className="worker-card" data-worker="root">{content}</div>;

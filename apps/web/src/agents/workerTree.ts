@@ -133,7 +133,7 @@ export interface Row {
   past?: true;
 }
 
-const isLive = (status: string) => status === "running" || status === "waiting" || status === "queued";
+export const isLive = (status: string) => status === "running" || status === "waiting" || status === "queued";
 
 /** Every active worker under its own parent. An inactive parent stays while a worker below it is active. */
 export function graphRows(tree: WorkerNode) {

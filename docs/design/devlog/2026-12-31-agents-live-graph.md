@@ -85,5 +85,5 @@ The approved panel opens with the current thread and active workers. A searchabl
 - “Subagents only” keeps a launched thread as the same quiet card when a subagent works below it. Lifting the subagent out of it drew the same false edge.
 - A native agent whose `parentTaskId` has no record sits under a “Parent agent unavailable” card. An unmatched `parentItemId` does not count as missing: Pi sets it to its own tool call in the root turn.
 - A thread whose parent card this client does not hold stays out of the graph, as before. Nothing it carries says which root it belongs to.
-- The Details list and the history list read direct children or a flat list, and the iOS and Android agent lists match direct parents only. None of them uses this code.
+- The Details list and the history list read direct children or a flat list. The iOS and Android agent lists are flat rosters of one thread. None of them uses this code.
 - With the original row builder, the new case in `project.test.ts` put every worker directly under the root and the mounted panel case found 8 cards instead of 10. Both passed after the change.
