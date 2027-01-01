@@ -3,6 +3,7 @@
 import { act, createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { noteAppPageDead, noteAppPageFailed, noteUnsavedInput, useAppPages } from "../goat-apps/appPages.ts";
 import { setAppsHttpTransportForTest } from "../goat-apps/appsApi.ts";
 import { followInstalledApps, preloadStartApps, useRailApps } from "../goat-apps/deferredApps.ts";
 import { goatAppsStore } from "../goat-apps/GoatAppsStore.ts";
@@ -125,8 +126,9 @@ describe("pinned apps on the rail", () => {
     expect(preloadStartApps({ railApps: [] })).not.toBeNull();
 
     // An agent of another thread asks for the app. It opens in that thread, and the person's thread and view stay.
+    const answers: string[] = [];
     const panel = (thread: string) => selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, rightPanelThreadRef(thread));
-    setAppsHttpTransportForTest({ base: "http://127.0.0.1:4567", token: "t", fetcher: (async (_url: string, init: RequestInit) => Response.json({ taken: !String(init.body).includes("lost") })) as unknown as typeof fetch });
+    setAppsHttpTransportForTest({ base: "http://127.0.0.1:4567", token: "t", fetcher: (async (_url: string, init: RequestInit) => Response.json({ taken: !answers[answers.push(String(init.body)) - 1]!.includes("lost") })) as unknown as typeof fetch });
     const ask = (event: object, then: () => void) => act(async () => {
       goatAppsStore.hostEvent({ type: "goat_apps.page", request: "r", appId: "notes", open: true, show: false, ...event });
       await vi.waitFor(then);
@@ -136,6 +138,17 @@ describe("pinned apps on the rail", () => {
     await ask({ threadId: "thr-2" }, () => expect(tabs("thr-2")).toEqual(["goat-app:notes"]));
     expect(panel("thr-2").isOpen).toBe(false);
     await ask({ threadId: "thr-2", show: true }, () => expect(panel("thr-2")).toMatchObject({ isOpen: true, activeSurfaceId: "goat-app:notes" }));
+    // The host ended that page, which stays on screen. What the person types into it from then on is not loaded away.
+    const [{ id, load }] = Object.values(useAppPages.getState().pages) as [{ id: string; load: number }];
+    noteAppPageDead(id, load);
+    noteUnsavedInput(id, load, "yes");
+    await ask({ threadId: "thr-2" }, () => expect(answers.at(-1)).toContain("outdated_page"));
+    expect(useAppPages.getState().pages[id]?.load).toBe(load);
+    // With its document the words are gone. The thread says so, and the next request loads the page again.
+    noteAppPageFailed(id, load);
+    noteUnsavedInput(id, load, "yes");
+    await ask({ threadId: "thr-2" }, () => expect(useAppPages.getState().pages[id]?.load).toBeGreaterThan(load));
+    expect(useAppPages.getState().ended[id]?.unsaved).toBe("yes");
     await ask({}, () => expect(goatAppsStore.getSnapshot()).toMatchObject({ openTabIds: ["notes"], activeTabId: null }));
     await ask({ open: false }, () => expect(goatAppsStore.getSnapshot().openTabIds).toEqual([]));
     await ask({ threadId: "thr-2", open: false }, () => expect(tabs("thr-2")).toEqual([]));

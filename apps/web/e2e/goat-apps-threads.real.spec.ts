@@ -161,18 +161,42 @@ test.describe("threads", () => {
     const seen = await picture();
     const place = await team.boundingBox();
     expect(place?.width).toBeGreaterThan(0);
+    // Canvas fits its view again when its area changes, also from nothing, and for a frame it is too small. Nobody may see that.
+    await team.evaluate((element) => {
+      const { width } = element.getBoundingClientRect();
+      // Asked before the app moves anything for the next frame, so this is what was painted last.
+      const look = () => {
+        const now = element.getBoundingClientRect().width;
+        if (now > 0 && Math.abs(now - width) > 1) (window as unknown as { wrongAt: number }).wrongAt = Date.now();
+        requestAnimationFrame(look);
+      };
+      look();
+    });
+    const shell = page.locator('[data-goat-app-thread="' + drawing + '"]');
+    await shell.evaluate((element) => {
+      let isSeen = true;
+      new MutationObserver(() => {
+        const { display, opacity } = getComputedStyle(element), sees = display !== "none" && opacity === "1";
+        if (sees && !isSeen) (window as unknown as { seenAt: number }).seenAt = Date.now();
+        isSeen = sees;
+      }).observe(element, { attributeFilter: ["style"] });
+    });
     for (let n = 0; n < 3; n++) {
       await page.locator(frameSelector(CANVAS)).click({ position: { x: 300, y: 400 } });
       const before = await team.boundingBox();
       await show(page, OTHER);
       // After a press the page is not drawn for five seconds, so that it cannot take the focus. All of this is within them.
-      const isNotDrawn = () => expect(page.locator('[data-goat-app-thread="' + drawing + '"]')).toHaveCSS("display", "none", { timeout: 1_000 });
+      const isNotDrawn = () => expect(shell).toHaveCSS("display", "none", { timeout: 1_000 });
       await isNotDrawn();
       expect(await picture() === seen, "the same picture as on screen").toBe(true);
       await isNotDrawn();
       await show(page, DRAWING);
       await expect(team).toBeVisible({ timeout: 1_000 });
+      await expect(shell).toHaveCSS("opacity", "1", { timeout: 1_000 });
+      const seenAt = await page.evaluate(() => (window as unknown as { seenAt?: number }).seenAt);
       expect(await team.boundingBox()).toEqual(before);
+      expect(seenAt, "the time at which the page came back").toBeGreaterThan(0);
+      expect(await team.evaluate(() => (window as unknown as { wrongAt?: number }).wrongAt ?? 0), "the last frame that was too small").toBeLessThan(seenAt!);
     }
   });
 

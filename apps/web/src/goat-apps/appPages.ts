@@ -74,9 +74,11 @@ interface Use {
   archivedAt: number | null;
   /** The host ended it, and only another load brings it back. */
   isDead: boolean;
+  /** Its document is gone too, so nobody can type into it. */
+  isGone: boolean;
 }
 const uses = new Map<string, Use>();
-const newUse = (): Use => ({ pressedAt: 0, askedAt: Date.now(), usedAt: Date.now(), run: null, unsaved: "no", hadCard: false, archivedAt: null, isDead: false });
+const newUse = (): Use => ({ pressedAt: 0, askedAt: Date.now(), usedAt: Date.now(), run: null, unsaved: "no", hadCard: false, archivedAt: null, isDead: false, isGone: false });
 let loads = 0;
 
 type Cards = Readonly<Record<string, { readonly activeRunId?: unknown; readonly status?: string; readonly archivedAt?: string | null; readonly machine?: unknown } | undefined>>;
@@ -103,7 +105,7 @@ export function askForAppPage(place: string, appId: string): void {
 
 function loadsAgain(id: string): void {
   const use = uses.get(id);
-  if (use) Object.assign(use, { unsaved: "no", isDead: false });
+  if (use) Object.assign(use, { unsaved: "no", isDead: false, isGone: false });
 }
 
 /** Loads a page again with the app as it is now. */
@@ -143,7 +145,7 @@ const isLoaded = (id: string, load: number) => useAppPages.getState().pages[id]?
 /** A write of the page before can still end after the page loaded again. It says nothing about the new one. */
 export function noteUnsavedInput(id: string, load: number, unsaved: Unsaved): void {
   const use = uses.get(id);
-  if (!use || use.isDead || !isLoaded(id, load)) return;
+  if (!use || use.isGone || !isLoaded(id, load)) return;
   if (unsaved !== "no") use.pressedAt = Date.now();
   use.unsaved = unsaved;
   use.usedAt = Date.now();
@@ -156,7 +158,7 @@ export function noteAppPageFailed(id: string, load: number): void {
   const use = uses.get(id);
   if (!page || !use || page.load !== load) return;
   if (use.unsaved === "yes") useAppPages.setState(({ ended }) => ({ ended: { ...ended, [id]: { ...page, unsaved: "yes" } } }));
-  Object.assign(use, { unsaved: "no", isDead: true });
+  Object.assign(use, { unsaved: "no", isDead: true, isGone: true });
 }
 
 /** The page cannot answer any more: it left its own document, or the host ended it. */

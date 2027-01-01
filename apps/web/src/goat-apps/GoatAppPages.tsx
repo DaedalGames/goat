@@ -1,12 +1,12 @@
 // Draws the running pages of apps in one fixed place of the window, over the panel or the full tab that shows them, as
 // Goat2BrowserHost.tsx does with browser tabs. They are not inside that panel, because it goes when the person looks elsewhere.
-import { useRef, useState, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { ARTIFACT_IFRAME_PERMISSIONS_POLICY } from "@goat2/client";
 import "../i18n/groups/goatApps.ts";
 import { ARTIFACT_SHELL_PATH, resolveRenderUrl } from "../artifacts/ArtifactFrame.tsx";
 import { acquireBrowserSurfaceActivity, useBrowserSurfaceStore, type BrowserSurfaceRect } from "../browser/browserSurfaceStore.ts";
-import { resolveHostedBrowserWebviewWrapperStyle } from "../browser/hostedBrowserWebviewStyle.ts";
+import { RENDERING_HIDDEN_BROWSER_WEBVIEW_OPACITY, resolveHostedBrowserWebviewWrapperStyle } from "../browser/hostedBrowserWebviewStyle.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { isHostedWeb } from "../hosted/hostedHttp.ts";
 import { useWebT } from "../i18n/index.ts";
@@ -20,6 +20,8 @@ import "./appPages.css";
 
 /** The size of a page that was never on screen, as a browser tab of an agent has it. */
 const UNSEEN = { width: 1280, height: 800 };
+/** A page that was not drawn had no area. Until it has fitted itself into it again, a few frames, the person does not see it. */
+const FITS_MS = 120;
 
 export function GoatAppPages() {
   const client = useOptionalHostClient();
@@ -48,10 +50,20 @@ function HostedAppPage({ page }: { readonly page: AppPage }) {
   const isBusy = useBrowserSurfaceStore((state) => (state.activityByTabId[id] ?? 0) > 0);
   const isLeft = useAppPages((state) => state.left[id] !== undefined);
   const active = visible && rect !== null;
+  const isAway = isLeft && !active && !isBusy;
+  const [hadNoArea, setHadNoArea] = useState(false);
+  if (isAway && !hadNoArea) setHadNoArea(true);
+  useEffect(() => {
+    if (isAway || !hadNoArea) return undefined;
+    const fits = setTimeout(() => setHadNoArea(false), FITS_MS);
+    return () => clearTimeout(fits);
+  }, [isAway, hadNoArea]);
   const hiddenSize: Pick<BrowserSurfaceRect, "width" | "height"> = rect ?? UNSEEN;
   const style: CSSProperties = {
     ...resolveHostedBrowserWebviewWrapperStyle({ active, renderingActive: isBusy, rect, hiddenSize, zIndex }),
-    ...(isLeft && !active && !isBusy && { display: "none" }),
+    // This alone keeps the focus away. Without an area the page cannot have it.
+    ...(isAway && { display: "none" }),
+    ...(active && hadNoArea && { opacity: RENDERING_HIDDEN_BROWSER_WEBVIEW_OPACITY }),
   };
   return (
     <div className="goat-app-page" data-goat-app-page={id} data-goat-app-id={page.app.manifest.id} data-goat-app-place={page.place}

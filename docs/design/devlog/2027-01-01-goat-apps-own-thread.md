@@ -50,6 +50,9 @@ elsewhere. Every tool call reaches the page of the thread it comes from.
 - No page gets the keys of a person who types elsewhere. Chromium 159 refuses a page the focus unless the person pressed
   it in the last five seconds. During that time a page that the person left is not drawn, its script cannot focus it, and
   the window gives back a focus that still moved (`keepTypingFocus.ts`).
+- Not being drawn is `display: none`, which takes the area of the page away. `content-visibility: hidden` keeps the area, but
+  then the page can take the focus and keys get lost. An app such as Canvas fits its view again one frame after it has an
+  area, so a page that comes back within those seconds stays transparent for 120 ms.
 
 ### How long a page lives
 
