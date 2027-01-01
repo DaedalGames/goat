@@ -1,6 +1,8 @@
 //! Probing provider instances: refresh and its deadlines, per-workspace inventories, and how a
 //! probe result replaces (or keeps) the row it stands for.
 
+use goat2_engine_api::macos_asks;
+
 use super::*;
 
 #[path = "auto_refresh.rs"]
@@ -855,12 +857,41 @@ pub fn list_settled(list: &[ServerProviderEntry]) -> bool {
     !list.iter().any(|entry| holds_no_result(&entry.probe))
 }
 
+/// The program that a check of `target` would start although macOS asks a person about it first. Nobody asked for it to start, so
+/// the check has to do without.
+pub(super) async fn held_program(
+    factory: &dyn EngineFactory,
+    target: &ProviderTarget,
+) -> Option<PathBuf> {
+    let program = factory.checked_program(target).await?;
+    let look = move || macos_asks::would_ask(&program).then_some(program);
+    tokio::task::spawn_blocking(look).await.ok().flatten()
+}
+
+/// A warning, because clients start nothing from a row in error, and a person may start this one.
+fn held_row(program: &Path) -> ProviderProbeResult {
+    ProviderProbeResult {
+        cli: Some(goat2_contracts::ServerProviderCli::Present),
+        binary_path: Some(program.display().to_string()),
+        ..status_only(ServerProviderState::Warning, macos_asks::MACOS_ASKS)
+    }
+}
+
 pub(super) async fn probe(
     factory: &dyn EngineFactory,
     target: &ProviderTarget,
     options: &ProbeOptions,
 ) -> (ProviderProbeResult, ProbeUsageUpdate) {
-    match tokio::time::timeout(PROBE_DEADLINE, factory.probe_instance_full(target, options)).await {
+    let check = async {
+        if let Some(program) = held_program(factory, target).await {
+            return Ok(goat2_engine_api::ProbeOutcome {
+                probe: held_row(&program),
+                usage: ProbeUsageUpdate::Unchanged,
+            });
+        }
+        factory.probe_instance_full(target, options).await
+    };
+    match tokio::time::timeout(PROBE_DEADLINE, check).await {
         Ok(Ok(mut outcome)) => {
             // A sign-in action with an unusable URL would stop the whole list: dropped.
             if outcome
