@@ -17,7 +17,7 @@ macOS packages, with the storage file of the host read directly:
 | GOAT quits, page on screen | kept 6 of 6 | kept 6 of 6 |
 | GOAT quits, page out of sight | not possible, the page is gone | lost 2 of 4 |
 
-On the development build before the fix, closing by the person lost 3 of 3, closing by the agent 3 of 3, and a quit 3 of 4.
+On the development build before the fix, closing by the person lost 3 of 3, closing by the agent 3 of 3, and a quit 2 of 3.
 
 ## Decisions
 
