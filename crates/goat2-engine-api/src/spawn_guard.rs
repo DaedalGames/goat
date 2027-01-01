@@ -7,10 +7,11 @@
 //! `Command::spawn` that way, so two spawns at once can leak into each other.
 //!
 //! Every child spawn runs inside [spawn_locked] and every pipe or socketpair is made inside
-//! [create_locked] (or [unix_stream_pair]) until both ends are close-on-exec. Both take the same lock
-//! exclusively. It protects only sites that use it: a spawn outside it can still inherit a descriptor
-//! made inside it, and the other way round, until every site goes through it (the
-//! `unlocked-spawns-and-pipes` ratchet in `scripts/lib/ratchet-source.ts` counts the rest).
+//! [create_locked] (or [unix_stream_pair]) until both ends are close-on-exec. [unix_connect] does
+//! the same for the socket of a connection. All take the same lock exclusively. It protects only
+//! sites that use it: a spawn outside it can still inherit a descriptor made inside it, and the
+//! other way round, until every site goes through it (the `unlocked-spawns-and-pipes` ratchet in
+//! `scripts/lib/ratchet-source.ts` counts the rest).
 //!
 //! The lock is taken on every Unix, Linux included where std creates both atomically, so there is one
 //! code path and the same proof runs on both. On other systems it is still taken (std on Windows
@@ -123,6 +124,16 @@ pub fn unix_stream_pair() -> std::io::Result<(
     std::os::unix::net::UnixStream,
 )> {
     create_locked(std::os::unix::net::UnixStream::pair)
+}
+
+/// A connection to the Unix socket at path, close-on-exec before any guarded spawn can run. tokio's own
+/// UnixStream::connect makes the socket outside the lock, and a child spawned meanwhile keeps the connection open.
+#[cfg(unix)]
+pub async fn unix_connect(
+    path: impl AsRef<std::path::Path>,
+) -> std::io::Result<tokio::net::UnixStream> {
+    let socket = create_locked(tokio::net::UnixSocket::new_stream)?;
+    socket.connect(path).await
 }
 
 /// tokio's `Command::output()` with the spawn under the lock: stdout and stderr piped (overriding what

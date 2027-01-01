@@ -20,7 +20,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use goat2_engine_api::spawn_guard::{create_locked, spawn_locked, unix_stream_pair};
+use goat2_engine_api::spawn_guard::{create_locked, spawn_locked, unix_connect, unix_stream_pair};
 
 const SETTLE: Duration = Duration::from_secs(1);
 const SIGNAL_TIMEOUT: Duration = Duration::from_secs(10);
@@ -244,10 +244,10 @@ fn a_spawn_waits_while_a_descriptor_is_not_yet_close_on_exec() {
     );
 }
 
-/// Three threads race: one makes socketpairs and pipes and checks their far ends; one spawns shells
-/// with piped stdout and stderr that close their stdout, say so on stderr and sleep, and checks that
-/// stdout pipe (spawn against spawn); the test thread starts [HOLDER_SPAWNS] `sleep` holders. Shells
-/// and holders all live until every check is done.
+/// Four threads race: one makes socketpairs and pipes and checks their far ends; one does the same
+/// with connections to a socket; one spawns shells with piped stdout and stderr that close their
+/// stdout, say so on stderr and sleep, and checks that stdout pipe (spawn against spawn); the test
+/// thread starts [HOLDER_SPAWNS] `sleep` holders. Shells and holders all live until every check is done.
 #[test]
 fn guarded_descriptors_never_reach_a_child_spawned_meanwhile() {
     let stop = Arc::new(AtomicBool::new(false));
@@ -266,6 +266,33 @@ fn guarded_descriptors_never_reach_a_child_spawned_meanwhile() {
                     close_and_check(reader.as_fd(), || drop(writer))
                 };
                 tally.add(far_end);
+            }
+            tally
+        })
+    };
+
+    let connector = {
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            let mut tally = Tally::default();
+            let dir = tempfile::tempdir().expect("socket folder");
+            let path = dir.path().join("s");
+            let listener = std::os::unix::net::UnixListener::bind(&path).expect("bind");
+            let io = tokio::runtime::Builder::new_current_thread()
+                .enable_io()
+                .build()
+                .expect("runtime");
+            while !stop.load(Ordering::SeqCst) {
+                // Many in a row: a check waits for the lock, so one connection after each check would rarely meet a spawn.
+                let pairs: Vec<_> = (0..32)
+                    .map(|_| {
+                        let far = io.block_on(unix_connect(&path)).expect("connect");
+                        (listener.accept().expect("accept").0, far)
+                    })
+                    .collect();
+                for (near, far) in pairs {
+                    tally.add(close_and_check(near.as_fd(), || drop(far)));
+                }
             }
             tally
         })
@@ -304,18 +331,18 @@ fn guarded_descriptors_never_reach_a_child_spawned_meanwhile() {
     }
     stop.store(true, Ordering::SeqCst);
     let creator = creator.join().expect("creator thread");
+    let connector = connector.join().expect("connector thread");
     let (piped, shells) = piped.join().expect("piped spawner thread");
     // Holders and shells outlive every check: they are killed only now.
     drop(holders);
     drop(shells);
 
     eprintln!(
-        "spawn_guard stress: {HOLDER_SPAWNS} holders; creator {creator:?}; piped spawns {piped:?}"
+        "spawn_guard stress: {HOLDER_SPAWNS} holders; creator {creator:?}; connector {connector:?}; piped spawns {piped:?}"
     );
     assert!(
-        creator.checks >= 100,
-        "creator ran only {} checks",
-        creator.checks
+        creator.checks.min(connector.checks) >= 100,
+        "too few checks: creator {creator:?}, connector {connector:?}"
     );
     assert!(
         piped.checks >= 20,
@@ -323,8 +350,8 @@ fn guarded_descriptors_never_reach_a_child_spawned_meanwhile() {
         piped.checks
     );
     assert_eq!(
-        (creator.held, piped.held),
-        (0, 0),
+        (creator.held, connector.held, piped.held),
+        (0, 0, 0),
         "children kept descriptors made or piped on another thread"
     );
 }
