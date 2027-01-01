@@ -17,8 +17,6 @@ test.describe("threads", () => {
     await row.click();
   }
   const dock = (page: Page) => page.locator("[data-goat-app-dock]");
-  /** The page of Canvas in a thread that is not on screen. */
-  const hidden = (page: Page) => pageIn(page, 'iframe[data-goat-app-frame="' + CANVAS.id + '"]', "attached");
   const layer = (frame: Frame, text: string) => frame.locator("[data-layer-id]", { hasText: new RegExp("^" + text + "$") });
   const find = (query: string) => ({ path: "app.goat_canvas.find_layers", args: { query } });
   const rename = (nodeId: string, text: string) => ({ path: "app.goat_canvas.patch_layers", args: { ops: [{ op: "update_text", nodeId, text }] } });
@@ -47,6 +45,19 @@ test.describe("threads", () => {
     await rig.rpc("install_local", { path, bundleId: (await rig.rpc("preview_local", { path })).json.bundleId });
   }
 
+  /** Wants the focus every millisecond, in the way of the button that was pressed last. */
+  async function grabber(rig: AppsRig) {
+    const { path, edit } = localApp(rig, "grabber");
+    const ways = ["focus", "window", "label", "validity", "dialog"];
+    edit("dist/index.html", (text) => text.replace("</main>", "</main>" + ways.map((way) => "<button>" + way + "</button>").join("")
+      + "<input id=field><label for=field id=name>Name</label><form id=form><input required></form><dialog id=box><input></dialog>").replace("<script>", "<script>let way = 'focus'; window.got = '';"
+      + "addEventListener('keydown', (e) => { got += e.key; }, true); addEventListener('compositionupdate', (e) => { got += e.data; }, true);"
+      + "const grab = { focus: () => field.focus(), window: () => window.focus(), label: () => document.getElementById('name').click(), validity: () => form.reportValidity(), dialog: () => { box.close(); box.showModal(); } };"
+      + "for (const button of document.querySelectorAll('button')) button.onclick = () => { way = button.textContent; got = ''; };"
+      + "setInterval(() => grab[way](), 1); grab.focus();"));
+    await rig.rpc("install_local", { path, bundleId: (await rig.rpc("preview_local", { path })).json.bundleId });
+  }
+
   test("an agent opens an app in its own thread, and nothing changes where the person is", async ({ page, rig }) => {
     await install(rig, CANVAS);
     const { drawing } = await twoThreads(page, rig);
@@ -63,10 +74,6 @@ test.describe("threads", () => {
     await expect(composer).toContainText("typed while the other thread opens its canvas");
     await expect(composer).toBeFocused();
     await expect(dock(page)).toHaveCount(0);
-    // Chromium lets a page focus itself, also one that is hidden. What the person types still goes to their message.
-    await (await hidden(page)).evaluate(() => document.body.appendChild(document.createElement("textarea")).focus());
-    await page.keyboard.type("and goes on");
-    await expect(composer).toContainText("its canvas and goes on");
     await show(page, DRAWING);
     await ready(await frameOf(page, CANVAS), CANVAS);
     await show(page, OTHER);
@@ -89,6 +96,42 @@ test.describe("threads", () => {
       await show(page, DRAWING);
       expect(await pad.getByLabel("Draft").inputValue()).toBe("typed and never saved");
       await expect(page.locator(frameSelector(PAD))).toBeVisible();
+    }
+  });
+
+  test("an app that grabs the focus all the time gets nothing of what the person types in another thread", async ({ page, rig }) => {
+    await grabber(rig);
+    const { drawing } = await twoThreads(page, rig);
+    const keys = await page.context().newCDPSession(page);
+    // Playwright pretends that every page has the focus, which would hide the fault.
+    await keys.send("Emulation.setFocusEmulationEnabled", { enabled: false });
+    const composer = page.getByRole("textbox", { name: "Message" });
+    const words = "the person types on and on while the app wants the keyboard ";
+    /** Types without a pause, as fast as a person who types very fast, and then a syllable with an input method. */
+    const types = async (when: string) => {
+      await composer.click();
+      await page.keyboard.press("ControlOrMeta+a");
+      for (const letter of words) { await page.keyboard.type(letter); await page.waitForTimeout(8); }
+      for (const text of ["ㅎ", "하", "한", "한ㄱ", "한그", "한글"]) {
+        await keys.send("Input.imeSetComposition", { text, selectionStart: text.length, selectionEnd: text.length });
+        await page.waitForTimeout(12);
+      }
+      await keys.send("Input.insertText", { text: "한글" });
+      expect((await composer.textContent())?.replaceAll("\u00a0", " "), when).toBe(words + "한글");
+    };
+    const opened = rig.tell(drawing, [{ path: "app.grabber.echo", args: { text: "there" } }]);
+    await types("while it loads");
+    expect(said((await opened)[0])).toContain("there");
+    await types("once it is there");
+    for (const way of ["focus", "window", "label", "validity", "dialog"]) {
+      await show(page, DRAWING);
+      if (way === "focus") await page.getByRole("button", { name: "Toggle right panel" }).click();
+      const frame = await frameOf(page, { ...PAD, id: "grabber" });
+      await frame.getByRole("button", { name: way }).click();
+      await show(page, OTHER);
+      await types("right after the person pressed " + way + " in it");
+      const got = await (await pageIn(page, 'iframe[data-goat-app-frame="grabber"]', "attached")).evaluate(() => (window as unknown as { got: string }).got);
+      expect(got, way).toBe("");
     }
   });
 

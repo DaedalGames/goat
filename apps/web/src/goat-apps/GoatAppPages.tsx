@@ -61,9 +61,13 @@ function HostedAppPage({ page }: { readonly page: AppPage }) {
   }));
   // A page that loads or answers a call has to be drawn, or its frames and timers stand still.
   const isBusy = useBrowserSurfaceStore((state) => (state.activityByTabId[id] ?? 0) > 0);
+  const isLeft = useAppPages((state) => state.left[id] === true);
   const active = visible && rect !== null;
   const hiddenSize: Pick<BrowserSurfaceRect, "width" | "height"> = rect ?? UNSEEN;
-  const style: CSSProperties = resolveHostedBrowserWebviewWrapperStyle({ active, renderingActive: isBusy, rect, hiddenSize, zIndex });
+  const style: CSSProperties = {
+    ...resolveHostedBrowserWebviewWrapperStyle({ active, renderingActive: isBusy, rect, hiddenSize, zIndex }),
+    ...(isLeft && !active && !isBusy && { display: "none" }),
+  };
   return (
     <div className="goat-app-page" data-goat-app-page={id} data-goat-app-id={page.app.manifest.id} data-goat-app-place={page.place}
       data-goat-app-thread={page.threadId ?? undefined} data-goat-app-load={page.load} inert={!active} style={style}>

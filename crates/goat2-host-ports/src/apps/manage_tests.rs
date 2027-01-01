@@ -194,7 +194,7 @@ impl Rig {
     }
 
     /// Takes the request for a page as a window does, and opens the page. However many windows hear it, one does this.
-    pub(in crate::apps) async fn opens(&self, asked: &Value) {
+    pub(in crate::apps) async fn opens(&self, asked: &Value) -> Value {
         let take = json!({"request": asked["request"]});
         for taken in [true, false] {
             let answer = self.rpc("answer_page", take.clone()).await.unwrap();
@@ -208,6 +208,7 @@ impl Rig {
         }]});
         let waits = self.rpc("events", waits);
         let _ = tokio::time::timeout(std::time::Duration::from_millis(100), waits).await;
+        page
     }
 
     pub(in crate::apps) fn programs(&self) -> Vec<String> {

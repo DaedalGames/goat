@@ -80,10 +80,10 @@ pub fn bridge_bootstrap(shell_origin: &str, granted: impl Into<FrameBridges>) ->
     if granted.input {
         bridges.push("\"input\"");
         // Ahead of every listener of the app, so that none can keep an event back. And the page focuses itself only while
-        // the person is in it, because Chromium would hand it the keys of somebody who types elsewhere in GOAT. The
-        // window gives the focus back as well (keepTypingFocus.ts), which a page cannot get around.
+        // the person is in it or has just pressed it. For five seconds after a press Chromium would let it take the keys of
+        // somebody who types elsewhere in GOAT by now (keepTypingFocus.ts).
         objects.push_str(
-            "(function(){[\"HTMLElement\",\"SVGElement\"].forEach(function(n){var own=window[n].prototype.focus;window[n].prototype.focus=function(o){if(document.hasFocus()||navigator.userActivation&&navigator.userActivation.isActive)own.call(this,o);};});window.focus=function(){};var dragged=false;function told(changed){return function(e){if(e.isTrusted&&port)port.postMessage({type:\"goat.page.input\",changed:changed});};}[\"keydown\",\"pointerdown\"].forEach(function(t){addEventListener(t,told(false),true);});[\"input\",\"paste\",\"cut\",\"drop\",\"compositionend\"].forEach(function(t){addEventListener(t,told(true),true);});addEventListener(\"pointerdown\",function(){dragged=false;},true);addEventListener(\"pointermove\",function(e){if(e.buttons&&!dragged){dragged=true;told(true)(e);}},true);})();",
+            "(function(){var pressed=-1e4;addEventListener(\"pointerdown\",function(e){if(e.isTrusted)pressed=performance.now();},true);[\"HTMLElement\",\"SVGElement\"].forEach(function(n){var own=window[n].prototype.focus;window[n].prototype.focus=function(o){if(document.hasFocus()||performance.now()-pressed<500)own.call(this,o);};});window.focus=function(){};var dragged=false;function told(changed){return function(e){if(e.isTrusted&&port)port.postMessage({type:\"goat.page.input\",changed:changed});};}[\"keydown\",\"pointerdown\"].forEach(function(t){addEventListener(t,told(false),true);});[\"input\",\"paste\",\"cut\",\"drop\",\"compositionend\"].forEach(function(t){addEventListener(t,told(true),true);});addEventListener(\"pointerdown\",function(){dragged=false;},true);addEventListener(\"pointermove\",function(e){if(e.buttons&&!dragged){dragged=true;told(true)(e);}},true);})();",
         );
     }
     let bridges = bridges.join(",");

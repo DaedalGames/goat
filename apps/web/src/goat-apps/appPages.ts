@@ -37,9 +37,11 @@ interface AppPagesState {
   readonly pages: Readonly<Record<string, AppPage>>;
   /** Pages that GOAT ended by itself, until their thread said so. */
   readonly ended: Readonly<Record<string, AppPage & { readonly unsaved: Unsaved }>>;
+  /** Pages that the person left just now. They are not drawn for a moment, so that they cannot take the focus back. */
+  readonly left: Readonly<Record<string, true>>;
 }
 
-export const useAppPages = create<AppPagesState>()(() => ({ pages: {}, ended: {} }));
+export const useAppPages = create<AppPagesState>()(() => ({ pages: {}, ended: {}, left: {} }));
 
 export const appPageId = (place: string, appId: string) => "goat-app:" + place + ":" + appId;
 
@@ -51,8 +53,19 @@ export const pageKey = (app: InstalledGoatApp) => JSON.stringify([app.manifest.i
   app.permissions.storage, app.permissions.composerChip, app.revision === undefined ? reachOf(app) : reachOf(app).toSorted(),
   app.sidecarConsentAccepted, Boolean(app.manifest.runtime.remoteMcp)]);
 
+/** After a press Chromium lets a page take the focus for five seconds, also when the person is elsewhere by then. */
+const MAY_FOCUS_MS = 5_500;
+
+function leave(id: string, pressedAt: number): void {
+  const rest = pressedAt + MAY_FOCUS_MS - Date.now();
+  if (rest <= 0) return;
+  useAppPages.setState(({ left }) => ({ left: { ...left, [id]: true } }));
+  setTimeout(() => useAppPages.setState(({ left }) => ({ left: without(left, id) })), rest);
+}
+
 /** What is known of a page beside what is drawn of it. */
 interface Use {
+  pressedAt: number;
   askedAt: number;
   usedAt: number;
   run: unknown;
@@ -81,7 +94,7 @@ export function askForAppPage(place: string, appId: string): void {
   // The host knows whether the thread is there. This window may not have heard of it yet.
   const shown = threadOf(place);
   const own = shown !== null && shown !== GOAT2_NEW_THREAD_DRAFT_ID && !threadKeyParts(shown) ? shown : null;
-  uses.set(id, { askedAt: Date.now(), usedAt: Date.now(), run: null, unsaved: "no", hadCard: false, archivedAt: null, isDead: false });
+  uses.set(id, { pressedAt: 0, askedAt: Date.now(), usedAt: Date.now(), run: null, unsaved: "no", hadCard: false, archivedAt: null, isDead: false });
   const page = { id, place, threadId: own, app, load: ++loads };
   useAppPages.setState(({ pages }) => ({ pages: { ...pages, [id]: page } }));
 }
@@ -126,6 +139,7 @@ const isLoaded = (id: string, load: number) => useAppPages.getState().pages[id]?
 export function noteUnsavedInput(id: string, load: number, unsaved: Unsaved): void {
   const use = uses.get(id);
   if (!use || !isLoaded(id, load)) return;
+  if (unsaved !== "no") use.pressedAt = Date.now();
   use.unsaved = unsaved;
   use.usedAt = Date.now();
   if (unsaved === "no") settle();
@@ -255,7 +269,7 @@ export function startAppPages(host: HostClient | null): () => void {
       let changed = false;
       for (const [id, use] of uses) {
         const left = before.byTabId[id]?.visible === true && !now.byTabId[id]?.visible;
-        if (left) use.usedAt = Date.now();
+        if (left) { use.usedAt = Date.now(); leave(id, use.pressedAt); }
         changed ||= left || now.byTabId[id]?.visible !== before.byTabId[id]?.visible || now.activityByTabId[id] !== before.activityByTabId[id];
       }
       if (changed) settle();

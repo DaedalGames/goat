@@ -121,7 +121,10 @@ async fn an_app_is_there_only_for_the_callers_a_person_let_in() {
         let revoke = async {
             let asked = asked(&mut window).await;
             r.rpc("set_permissions", set(false)).await.unwrap();
-            r.opens(&asked).await;
+            let page = r.opens(&asked).await;
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            let close = json!({"appId": "goat-canvas", "frameGeneration": page["frameGeneration"]});
+            r.rpc("close", close).await.unwrap();
         };
         let (called, ()) = tokio::join!(r.call(who, TOOL), revoke);
         assert_eq!(called, Err("app_not_available".into()), "{grant}");
