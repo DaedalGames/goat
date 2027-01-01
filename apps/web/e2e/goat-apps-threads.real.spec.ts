@@ -3,7 +3,7 @@
 // An app belongs to the thread it was opened in, on a real host with two threads and GOAT Canvas at its pinned commit.
 import { expect, type Frame, type Page } from "@playwright/test";
 import type { AgentAnswer, AppsRig } from "./support/goatAppsHost.ts";
-import { type App, CANVAS, canvasSaved, frameOf, frameSelector, goat, hub, install, localApp, ready, said, shot, stored, storedKeys, test } from "./support/goatAppsPages.ts";
+import { type App, CANVAS, canvasSaved, frameOf, frameSelector, goat, hub, install, localApp, ready, said, shot, stored, storedKeys, test } from "./support/goatApps.ts";
 
 test.describe("threads", () => {
   const DRAWING = "Drawing thread", OTHER = "Other thread";

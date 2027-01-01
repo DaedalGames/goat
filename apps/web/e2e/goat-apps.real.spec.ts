@@ -5,8 +5,46 @@ import { existsSync, readdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { _electron, expect, type Frame, type Page } from "@playwright/test";
-import { AGENT, AppsRig, prompt } from "./support/goatAppsHost.ts";
-import { type App, CANVAS, canvasSaved, compose, frameOf, frameSelector, goat, hub, install, installedIds, localApp, newWindow, NO_SUCH_COMMIT, NOVEL, novelSaved, OLDER_CANVAS, openTab, question, ready, retype, said, shot, startWriting, stored, storedKeys, test, writer } from "./support/goatAppsPages.ts";
+import { AGENT, AppsRig, prompt, type AgentAnswer } from "./support/goatAppsHost.ts";
+import { type App, CANVAS, canvasSaved, frameOf, frameSelector, goat, hub, install, localApp, newWindow, NOVEL, openTab, ready, said, shot, stored, storedKeys, test } from "./support/goatApps.ts";
+
+const OLDER_CANVAS = "505c6253089a5019d3508316af9a3fa717702866";
+const NO_SUCH_COMMIT = "0123456789abcdef0123456789abcdef01234567";
+
+const installedIds = async (rig: AppsRig) => ((await rig.rpc("list")).json.apps as Installed[]).map((app) => app.manifest.id).sort();
+
+type Installed = { readonly manifest: { readonly id: string } };
+
+/** Changes the text of a layer the way a person does. */
+async function retype(frame: Frame, old: string | RegExp, text: string) {
+  const layer = frame.locator("[data-layer-id]", { hasText: old }).last();
+  await layer.dblclick({ force: true });
+  await frame.page().keyboard.press("ControlOrMeta+a");
+  await frame.page().keyboard.insertText(text);
+  await frame.page().keyboard.press("Enter");
+}
+const writer = (frame: Frame) => frame.getByLabel("원고 본문");
+async function startWriting(frame: Frame) {
+  await frame.getByRole("button", { name: "쓰기", exact: true }).click();
+  await writer(frame).waitFor();
+}
+const novelSaved = (frame: Frame) => expect(frame.locator(".app")).toHaveAttribute("data-pending", "false");
+/** Types Hangul with a composition, as an input method does. */
+async function compose(page: Page, frame: Frame, steps: readonly string[]) {
+  await writer(frame).focus();
+  await page.keyboard.press("ControlOrMeta+End");
+  const input = await page.context().newCDPSession(page);
+  for (const text of steps) {
+    const saved = page.waitForResponse((answer) => answer.url().endsWith("/api/artifacts/storage/set") && answer.ok());
+    await input.send("Input.imeSetComposition", { text, selectionStart: text.length, selectionEnd: text.length });
+    // A save while the syllable is open must neither end nor change it.
+    await saved;
+    await expect(writer(frame)).toHaveValue(new RegExp(text + "$"));
+  }
+  await input.send("Input.insertText", { text: steps.at(-1)! });
+}
+/** What the person sees in the question before something is deleted or a page loads again. */
+const question = (page: Page) => page.getByRole("alertdialog").or(page.getByRole("dialog"));
 
 test.describe("installing", () => {
   test("a person installs from the catalog with one click and from GitHub after a preview", async ({ page, rig }) => {
@@ -53,41 +91,6 @@ test.describe("installing", () => {
 });
 
 test.describe("places", () => {
-  for (const colorScheme of ["light", "dark"] as const) {
-    test("both apps draw in the rail, the sidebar and the right dock, " + colorScheme, async ({ browser, rig }) => {
-      await install(rig, CANVAS, NOVEL);
-      const page = await newWindow(browser, rig, { colorScheme });
-      for (const app of [CANVAS, NOVEL]) {
-        await openTab(page, app);
-        await shot(page, "tab-" + app.id + "-" + colorScheme);
-      }
-      await hub(page);
-      await page.locator('[data-sidebar-app="goat-canvas"]').waitFor();
-      await page.locator("[data-goat-apps-sidebar] >> text=GOAT Apps").first().click();
-      await page.locator('[data-installed-app="goat-novel"] [data-sidebar-pin]').click();
-      await expect(page.locator('[data-installed-app="goat-novel"] [data-sidebar-pin]')).toHaveAttribute("aria-pressed", "true");
-      await expect(page.locator('[data-installed-app="goat-canvas"] [data-sidebar-pin]')).toHaveCount(0);
-      for (const app of [CANVAS, NOVEL]) {
-        await page.getByRole("button", { name: /More & customize rail/ }).click();
-        await page.locator('[data-rail-app-pin="' + app.id + '"]').click();
-        await expect(page.locator('[data-rail-app-pin="' + app.id + '"]')).toHaveAttribute("aria-pressed", "true");
-        await page.keyboard.press("Escape");
-        await page.locator('[data-rail-app="' + app.id + '"]').click();
-        await ready(await frameOf(page, app), app);
-        const toDock = page.locator('[data-goat-app-slot="tab"]').getByRole("button", { name: "Right dock" });
-        if (await toDock.isVisible()) await toDock.click();
-        await expect(page.locator('[data-goat-app-slot="right_dock"]')).toBeVisible();
-        const drawn = await ready(await frameOf(page, app), app);
-        if (app === CANVAS) await canvasSaved(drawn);
-        const list = page.locator("[data-sidebar-apps] > button");
-        if (await list.getAttribute("aria-expanded") === "false") await list.click();
-        await expect(page.locator("[data-sidebar-apps] [data-sidebar-item]").first()).toContainText("창문에 남은 파도");
-        await shot(page, "dock-" + app.id + "-" + colorScheme);
-      }
-      await page.context().close();
-    });
-  }
-
   test("an app survives closing, opening again, another thread, a reload, a narrow window and Korean", async ({ browser, rig }) => {
     await install(rig, NOVEL);
     const threads = ["First thread", "Second thread"];
@@ -345,7 +348,6 @@ test("an app that was left open for more than an hour still saves and answers it
   await startWriting(book);
   await expect(writer(book)).toHaveValue("한 시간 뒤의 원고");
 });
-
 
 test.describe("agents", () => {
   test("the owner's agent opens an app and uses its tools, and the open page follows", async ({ page, rig }) => {

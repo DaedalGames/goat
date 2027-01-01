@@ -1,5 +1,5 @@
-// discipline-allow: test-bloat-ratio What the real-host suites of GOAT Apps do in a window. It drives apps/web and the two public apps together.
-// The window side of the GOAT Apps suites: the two public apps at their pinned commits, and how a person gets to them.
+// discipline-allow: test-bloat-ratio What the two suites of GOAT Apps on a real host share. It drives crates/goat2-host and apps/web together.
+// The public apps at their pinned commits, a window with GOAT in it, and the pages of apps in that window.
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test as base, type Browser, type BrowserContextOptions, type Frame, type Page } from "@playwright/test";
@@ -7,10 +7,8 @@ import { AppsRig, type AgentAnswer } from "./goatAppsHost.ts";
 
 export type App = { readonly id: string; readonly name: string; readonly repoUrl: string; readonly commitSha: string };
 export const CANVAS: App = { id: "goat-canvas", name: "GOAT Canvas", repoUrl: "https://github.com/goat-si/goat-canvas", commitSha: "9559ecbf28202a21d410ec4f3f15d07d703df015" };
-export const OLDER_CANVAS = "505c6253089a5019d3508316af9a3fa717702866";
-export const NOVEL: App = { id: "goat-novel", name: "GOAT Novel", repoUrl: "https://github.com/goat-si/goat-novel", commitSha: "d2d4cca43c3be7733287c5f9def7b25bfa4e17ba" };
-export const NO_SUCH_COMMIT = "0123456789abcdef0123456789abcdef01234567";
-export const SHOTS = join(import.meta.dirname, "../.results/goat-apps-shots");
+export const NOVEL: App = { id: "goat-novel", name: "GOAT Novel", repoUrl: "https://github.com/goat-si/goat-novel", commitSha: "f6771f11af89dc5630ec8436922c156a30ba5992" };
+const SHOTS = join(import.meta.dirname, "../.results/goat-apps-shots");
 
 export const test = base.extend<{ rig: AppsRig }>({
   rig: async ({}, use) => {
@@ -26,9 +24,8 @@ export async function install(rig: AppsRig, ...apps: readonly App[]) {
     expect((await rig.rpc("install_github", { repoUrl, commitSha })).json).toMatchObject({ app: { source: { commitSha } } });
   }
 }
-export const installedIds = async (rig: AppsRig) => ((await rig.rpc("list")).json.apps as Installed[]).map((app) => app.manifest.id).sort();
 
-export interface AppStorage {
+interface AppStorage {
   getWithRev(key: string): Promise<{ value: string; rev: number } | null>;
   set(key: string, value: string, options: object): Promise<{ rev: number }>;
   keys(prefix: string): Promise<string[]>;
@@ -36,7 +33,6 @@ export interface AppStorage {
 declare global {
   interface Window { goat: { storage: AppStorage } }
 }
-export type Installed = { readonly manifest: { readonly id: string } };
 
 export async function goat(page: Page, rig: AppsRig) {
   await page.addInitScript((config) => { if (window === window.top) Object.assign(window, { goat2Host: config }); }, rig.windowConfig);
@@ -53,16 +49,18 @@ export const hub = (page: Page) => page.locator("[data-rail-apps]").click();
 /** The page of the app on screen. GOAT keeps those of other threads, where nobody reaches them. */
 export const frameSelector = (app: App) => 'iframe[data-goat-app-frame="' + app.id + '"]:not([inert] *)';
 /** The page of the app itself, which a host may wrap in a page of its own. */
-export async function frameOf(page: Page, app: App): Promise<Frame> {
-  await page.locator(frameSelector(app) + '[data-shown="true"]').waitFor();
-  const outer = await (await page.locator(frameSelector(app)).elementHandle())?.contentFrame();
+export const frameOf = (page: Page, app: App) => pageIn(page, frameSelector(app) + '[data-shown="true"]');
+export async function pageIn(page: Page, selector: string): Promise<Frame> {
+  await page.locator(selector).waitFor();
+  const outer = await (await page.locator(selector).elementHandle())?.contentFrame();
   if (!outer) throw new Error("the app has no frame");
   let found: Frame | undefined;
   await expect.poll(async () => {
     for (const frame of [outer, ...outer.childFrames()]) if (await frame.evaluate(() => "goat" in window)) found = frame;
     return found !== undefined;
   }).toBe(true);
-  return found!;
+  if (!found) throw new Error("the app has no page of its own");
+  return found;
 }
 export async function openTab(page: Page, app: App): Promise<Frame> {
   await hub(page);
@@ -73,43 +71,14 @@ export async function ready(frame: Frame, app: App) {
   await frame.locator(app.id === CANVAS.id ? '[data-layer-id="demo-hero"]' : ".app").first().waitFor();
   return frame;
 }
-export const stored = (frame: Frame, key: string) => frame.evaluate((name) => window.goat.storage.getWithRev(name), key);
-export const storedKeys = (frame: Frame, prefix = "") => frame.evaluate((start) => window.goat.storage.keys(start), prefix);
 export async function shot(page: Page, name: string) {
   mkdirSync(SHOTS, { recursive: true });
-  await page.screenshot({ path: join(SHOTS, name + ".png") });
+  await page.screenshot({ path: join(SHOTS, name + ".png"), animations: "disabled" });
 }
 export const canvasSaved = (frame: Frame) => expect(frame.getByTestId("save-status")).toHaveText("Saved");
-/** Changes the text of a layer the way a person does. */
-export async function retype(frame: Frame, old: string | RegExp, text: string) {
-  const layer = frame.locator("[data-layer-id]", { hasText: old }).last();
-  await layer.dblclick({ force: true });
-  await frame.page().keyboard.press("ControlOrMeta+a");
-  await frame.page().keyboard.insertText(text);
-  await frame.page().keyboard.press("Enter");
-}
-export const writer = (frame: Frame) => frame.getByLabel("원고 본문");
-export async function startWriting(frame: Frame) {
-  await frame.getByRole("button", { name: "쓰기", exact: true }).click();
-  await writer(frame).waitFor();
-}
-export const novelSaved = (frame: Frame) => expect(frame.locator(".app")).toHaveAttribute("data-pending", "false");
-/** Types Hangul with a composition, as an input method does. */
-export async function compose(page: Page, frame: Frame, steps: readonly string[]) {
-  await writer(frame).focus();
-  await page.keyboard.press("ControlOrMeta+End");
-  const input = await page.context().newCDPSession(page);
-  for (const text of steps) {
-    const saved = page.waitForResponse((answer) => answer.url().endsWith("/api/artifacts/storage/set") && answer.ok());
-    await input.send("Input.imeSetComposition", { text, selectionStart: text.length, selectionEnd: text.length });
-    // A save while the syllable is open must neither end nor change it.
-    await saved;
-    await expect(writer(frame)).toHaveValue(new RegExp(text + "$"));
-  }
-  await input.send("Input.insertText", { text: steps.at(-1)! });
-}
-/** What the person sees in the question before something is deleted or a page loads again. */
-export const question = (page: Page) => page.getByRole("alertdialog").or(page.getByRole("dialog"));
+
+export const stored = (frame: Frame, key: string) => frame.evaluate((name) => window.goat.storage.getWithRev(name), key);
+export const storedKeys = (frame: Frame, prefix = "") => frame.evaluate((start) => window.goat.storage.keys(start), prefix);
 export const said = (answer: AgentAnswer | undefined) => (answer ? answer.path + " " + answer.text : "no answer");
 
 /** A small app in a folder of its own, for what the public apps do not do. */
