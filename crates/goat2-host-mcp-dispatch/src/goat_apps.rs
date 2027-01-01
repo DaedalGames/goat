@@ -162,7 +162,7 @@ pub(crate) async fn dispatch(
                 if done.as_ref().is_err_and(|refused| refused.retryable) {
                     done = call(host, &apps, caller, path, args).await;
                 }
-                done.or_else(|refused| Ok((*refused).into()))
+                Ok(done.unwrap_or_else(|refused| (*refused).into()))
             }
             Err(gone) => Err((*gone).into()),
         },

@@ -252,10 +252,11 @@ async fn a_launch_from_the_owners_other_machine_uses_apps() {
         "personalOrigin": true
     });
     let dispatch = r.host.remote_dispatch();
-    let mut remote = dispatch.state.lock().unwrap();
     let binding = serde_json::from_value(binding).unwrap();
-    (remote.persisted.origin_bindings).insert(thread.as_str().to_owned(), binding);
-    drop(remote);
+    {
+        let mut remote = dispatch.state.lock().unwrap();
+        (remote.persisted.origin_bindings).insert(thread.as_str().to_owned(), binding);
+    }
     let access = goat2_host_peer::access::PeerAccess::new("node-here");
     access.set_members(["node-here", HUB].map(str::to_owned).into());
     let secrets = r.host.secrets_state().memory();
