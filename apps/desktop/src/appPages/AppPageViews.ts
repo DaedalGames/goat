@@ -4,7 +4,7 @@
 import { randomBytes } from "node:crypto";
 import type { BrowserWindow, IpcMain, IpcMainEvent, Session, WebContents, WebContentsView, WebContentsViewConstructorOptions } from "electron";
 import { APP_PAGE_CLOSE, APP_PAGE_EDGE, APP_PAGE_EVENT, APP_PAGE_HELLO, APP_PAGE_OPEN, APP_PAGE_PLACE, APP_PAGE_PORT, APP_PAGE_TAB_IN, APP_PAGE_TAB_ON } from "./channels.ts";
-import { isInputOverCdp } from "../preview/cdpInput.ts";
+import { isInputOverCdp, PERSON_ACTS } from "../preview/cdpInput.ts";
 import type { PreviewManager } from "../preview/Manager.ts";
 import { runtimeTabIdFor } from "../preview/automation/AutomationPortsContract.ts";
 import { addressMask, appAddress } from "./appPageAddress.ts";
@@ -45,7 +45,7 @@ export interface AppPageViewsDeps {
   readonly windowOf: (contents: WebContents) => BrowserWindow | null;
   readonly trustedInvoke: (event: { readonly sender: WebContents; readonly senderFrame: Electron.WebFrameMain | null }) => boolean;
   /** Makes what lets an agent work in the pages. */
-  readonly manage: (guestOf: (webContentsId: number) => WebContents | undefined) => Pick<PreviewManager, "setMainWindow" | "createTab" | "registerWebview" | "closeTab" | "setZoomFactor" | "personActs">;
+  readonly manage: (guestOf: (webContentsId: number) => WebContents | undefined) => Pick<PreviewManager, "setMainWindow" | "createTab" | "registerWebview" | "closeTab" | "setZoomFactor">;
   readonly log: (line: string) => void;
 }
 
@@ -65,18 +65,18 @@ function giveBackKeyboard({ view, owner }: Page) {
 }
 
 /** What the person does in a page counts at once, whatever an agent is doing there. Agents send all of theirs over CDP. */
-function watchPerson(page: Page, acts: (tabId: string, kind: "pointer" | "key") => void) {
+function watchPerson(page: Page) {
   const contents = page.view.webContents;
-  const took = (kind: "pointer" | "key") => {
-    if (page.tabId !== null) acts(page.tabId, kind);
-  };
+  const acts = (kind: "pointer" | "key") => contents.emit(PERSON_ACTS, { kind });
   contents.on("before-input-event", (_event, input) => {
     if (input.type !== "keyDown" || isInputOverCdp(contents)) return;
     if (input.key === "Tab") page.tabbedAt = Date.now();
-    took("key");
+    // Whoever types there has the focus there, as after a press.
+    acts("pointer");
+    acts("key");
   });
   contents.on("before-mouse-event", (_event, mouse) => {
-    if (mouse.type === "mouseDown" && !isInputOverCdp(contents)) took("pointer");
+    if (mouse.type === "mouseDown" && !isInputOverCdp(contents)) acts("pointer");
   });
 }
 
@@ -218,7 +218,7 @@ export function createAppPageViews(deps: AppPageViewsDeps) {
     pages.set(keyOf(owner, request.page), page);
     byContents.set(contents.id, page);
     guardContents(contents, request.url);
-    watchPerson(page, agents.personActs);
+    watchPerson(page);
     endWithWindow(owner);
     contents.on("did-frame-finish-load", (_event, _isMainFrame, process, routing) => {
       // The app's own document, and none of the frames that the app makes for itself.

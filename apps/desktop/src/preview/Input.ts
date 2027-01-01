@@ -1,6 +1,6 @@
 import type { AgentKeyboardShield } from "./AgentKeyboardShield.ts";
 import { createBackgroundPointerGuard } from "./backgroundPointerGuard.ts";
-import { isInputOverCdp } from "./cdpInput.ts";
+import { isInputOverCdp, PERSON_ACTS } from "./cdpInput.ts";
 import { popupMouseInput } from "./previewGuest.ts";
 import { matchesKeybindingShortcut } from "@goat2/client/keybinding-shortcut";
 import {
@@ -251,7 +251,6 @@ export const createGuestInput = (deps: {
       readonly publish: (controller: "human" | "none", force?: boolean) => void;
       readonly cancelTimer: () => void;
       readonly isTimerActive: () => boolean;
-      readonly personActs: (raw: { readonly kind: "pointer" | "key" }) => void;
     }
   >();
 
@@ -559,7 +558,6 @@ export const createGuestInput = (deps: {
       publish: publishHumanController,
       cancelTimer,
       isTimerActive: () => humanInputTimer !== undefined,
-      personActs: handleHumanInput,
     });
     const humanInput = (_event: unknown, raw?: unknown): void => {
       if (isComposingHumanKeyPayload(raw)) return;
@@ -690,6 +688,7 @@ export const createGuestInput = (deps: {
     wc.ipc.on(PAGE_UNHANDLED_SHORTCUT_CHANNEL, unhandledShortcut);
     wc.ipc.on(HUMAN_INPUT_CHANNEL, humanInput);
     wc.ipc.on(RECORDING_INPUT_CHANNEL, recordingInput);
+    wc.on(PERSON_ACTS, handleHumanInput);
     wc.on("before-input-event", beforeInput);
     wc.on("before-mouse-event", beforeMouse);
     wc.on("blur", onBlur);
@@ -709,6 +708,7 @@ export const createGuestInput = (deps: {
       tabControlHooks.delete(tabId);
       try {
         wc.ipc.off(PAGE_UNHANDLED_SHORTCUT_CHANNEL, unhandledShortcut);
+        wc.off(PERSON_ACTS, handleHumanInput);
         wc.off("before-input-event", beforeInput);
         wc.off("before-mouse-event", beforeMouse);
         wc.off("blur", onBlur);
@@ -774,11 +774,6 @@ export const createGuestInput = (deps: {
       }
     },
     syncMenuShortcuts,
-    /** Input that is known to be the person's, also in the middle of a step of an agent. */
-    personActs: (tabId: string, kind: "pointer" | "key"): void => {
-      tabControlHooks.get(tabId)?.personActs({ kind: "pointer" });
-      if (kind === "key") tabControlHooks.get(tabId)?.personActs({ kind });
-    },
     setForwardedShortcuts: (shortcuts: ReadonlyArray<PreviewForwardedShortcut>): void => {
       forwardedShortcuts = shortcuts;
     },

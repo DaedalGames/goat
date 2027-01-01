@@ -4,6 +4,9 @@
 // come in between.
 type Contents = Pick<Electron.WebContents, "id" | "debugger" | "getType">;
 
+/** An event that main raises on a page for input it knows to be the person's, also in the middle of a step of an agent. */
+export const PERSON_ACTS = "goat2-person-acts" as never;
+
 let sendingTo: number | undefined;
 
 /** Whether the input that Electron tells of now is one of CDP. */

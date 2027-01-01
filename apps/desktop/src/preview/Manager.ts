@@ -874,7 +874,7 @@ export const createPreviewManager = (
     zoomIn: tabs.zoomIn,
     zoomOut: tabs.zoomOut,
     resetZoom: tabs.resetZoom,
-    setZoomFactor: tabs.setZoomFactor, personActs: input.personActs,
+    setZoomFactor: tabs.setZoomFactor,
     hardReload: tabs.hardReload,
     setAudioMuted: tabs.setAudioMuted,
     setColorScheme: tabs.setColorScheme,

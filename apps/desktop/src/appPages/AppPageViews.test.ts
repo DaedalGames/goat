@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { beforeEach, describe, it, mock } from "node:test";
-import { debuggerThatMarksInput } from "../preview/cdpInput.ts";
+import { debuggerThatMarksInput, PERSON_ACTS } from "../preview/cdpInput.ts";
 import type { AutomationPort } from "../preview/automation/AutomationPort.ts";
 import { clipToWindow, createAppPageViews, FREE_FOR_MS } from "./AppPageViews.ts";
 import { addressMask, appAddress } from "./appPageAddress.ts";
@@ -48,7 +48,7 @@ async function setup() {
   owner.focused = true;
   const view = { webContents: page, visible: false, setVisible(on: boolean) { this.visible = on; }, setBounds: mock.fn() };
   const win = { contentView: { addChildView: () => {}, removeChildView: () => {}, getBounds: () => ({ x: 0, y: 0, width: 800, height: 600 }) } };
-  const manage = { setMainWindow: () => {}, createTab: async () => {}, registerWebview: mock.fn(async (_tab: string, _contents: number) => {}), closeTab: mock.fn(async () => {}), setZoomFactor: async () => {}, personActs: mock.fn() };
+  const manage = { setMainWindow: () => {}, createTab: async () => {}, registerWebview: mock.fn(async (_tab: string, _contents: number) => {}), closeTab: mock.fn(async () => {}), setZoomFactor: async () => {} };
   createAppPageViews({
     session, ipcMain, applicationUrl: "goat2://app/", preload: "/preload.cjs", makeView: () => view, windowOf: () => win,
     trustedInvoke: (event: { sender: unknown }) => event.sender === owner, manage: () => manage, log: () => {},
@@ -148,14 +148,16 @@ describe("the pages of apps", () => {
 
   it("put the person first in the middle of whatever an agent sends", async () => {
     await now.open(now.owner);
+    const acts: string[] = [];
+    now.page.on(PERSON_ACTS, ({ kind }: { readonly kind: string }) => acts.push(kind));
     const key = (type: string) => now.page.emit("before-input-event", {}, { type, key: "a" });
     const press = (type: string) => now.page.emit("before-mouse-event", {}, { type });
     const debuggee = debuggerThatMarksInput({ id: now.page.id, getType: () => "window", debugger: { sendCommand: (method: string) => { if (method === "Input.dispatchKeyEvent") key("keyDown"); else press("mouseDown"); return Promise.resolve(); } } as unknown as Electron.Debugger });
     const sent = [debuggee.sendCommand("Input.dispatchKeyEvent"), debuggee.sendCommand("Input.dispatchMouseEvent")];
-    assert.equal(now.manage.personActs.mock.callCount(), 0, "all of this is the agent's");
+    assert.deepEqual(acts, [], "all of this is the agent's");
     key("keyUp"), press("mouseMove");
     key("keyDown"), press("mouseDown");
-    assert.deepEqual(now.manage.personActs.mock.calls.map((call) => call.arguments[1]), ["key", "pointer"]);
+    assert.deepEqual(acts, ["pointer", "key", "pointer"]);
     await Promise.all(sent);
   });
 
