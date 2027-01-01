@@ -8,9 +8,9 @@ mod versions;
 use super::*;
 
 pub(super) use opencodex::{OcxPlan, ocx_update_failure, runs_ocx, unknown_role_reason};
-pub(super) use probes::NO_LOGIN_PATH;
 #[cfg(test)]
 pub(super) use probes::install_snapshot;
+pub(super) use probes::{NO_LOGIN_PATH, install_snapshot_with_details};
 pub(super) use server_update::INSTALLER_HOLD_MAX;
 pub(super) use versions::same_version;
 

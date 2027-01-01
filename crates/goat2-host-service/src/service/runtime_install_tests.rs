@@ -90,6 +90,7 @@ pub(crate) fn fixture_tools(root: &Path) -> PathBuf {
     for tool in [
         "sh", "head", "awk", "sed", "grep", "tr", "realpath", "readlink", "cat", "cut", "uname",
         "sleep", "mktemp", "mkdir", "chmod", "rm", "ln", "mv", "ls", "wc", "pgrep", "cksum", "id",
+        "date",
     ] {
         if let Some(found) = ["/bin", "/usr/bin"]
             .iter()
@@ -1597,8 +1598,7 @@ fn a_hanging_ocx_child_status_does_not_hold_the_probe() {
     m.record(&[], &[]);
     let started = std::time::Instant::now();
     let rows = installs(&parse_probe(&m.run(&m.probe_text(2)).1));
-    let waited = started.elapsed();
-    assert!(waited.as_secs() < 30, "the probe waited {waited:?}");
+    assert!(started.elapsed().as_secs() < 30, "the probe waited for it");
     assert_eq!(
         row(&rows, OPENCODEX).kind,
         InstallKind::OpenCodexLinkChild(LinkChildStatus::default())

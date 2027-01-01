@@ -800,13 +800,12 @@ fi\n\
 pub(super) const PROVIDER_PATH_PREFIX: &str =
     "$HOME/.local/bin:$HOME/.bun/bin:/usr/local/bin:/opt/homebrew/bin";
 
-/// Each probe (a CLI's --version, an external volume's listing) gets 5 s ([WITHIN_SH]).
+/// The CLIs have 8 s together to say their version, and an external volume has 5 s to list itself ([WITHIN_SH]).
 pub(super) fn build_provider_diagnosis_command() -> String {
     let cli_list = PROVIDER_CLIS.join(" ");
     format!(
         "PATH=\"{PROVIDER_PATH_PREFIX}:$PATH\"\n\
 {WITHIN_SH}\
-probe_secs=$(goat_secs 5)\n\
 tmp=$(mktemp -d 2>/dev/null) && trap 'rm -rf \"$tmp\"' EXIT || tmp=\n\
 trap 'exit 1' HUP INT PIPE TERM\n\
 check_codex_state() {{\n\
@@ -840,7 +839,7 @@ check_codex_state() {{\n\
         fi\n\
         if [ -n \"$vol_name\" ]; then\n\
           vol_rc=0\n\
-          goat_within \"$probe_secs\" ls \"$vol_root\" >/dev/null 2>&1 || vol_rc=$?\n\
+          goat_within \"$(goat_secs 5)\" ls \"$vol_root\" >/dev/null 2>&1 || vol_rc=$?\n\
           if [ \"$vol_rc\" -ne 0 ]; then\n\
             printf 'state volume inaccessible from SSH session: %s (unlock volume or check macOS Privacy & Security > Removable Volumes / Full Disk Access)' \"$dir\"\n\
             return 1\n\
@@ -857,14 +856,15 @@ check_codex_state() {{\n\
   done\n\
   return 0\n\
 }}\n\
+goat_round \"$(goat_secs 8)\"\n\
 for cli in {cli_list}; do\n\
-  p=$(command -v \"$cli\" 2>/dev/null) && goat_ask \"$tmp\" \"$probe_secs\" \"$p\"\n\
+  p=$(command -v \"$cli\" 2>/dev/null) && goat_ask \"$tmp\" \"$p\" --version\n\
 done\n\
 wait\n\
 for cli in {cli_list}; do\n\
   p=$(command -v \"$cli\" 2>/dev/null || true)\n\
   if [ -n \"$p\" ]; then\n\
-    goat_ask \"$tmp\" \"$probe_secs\" \"$p\"\n\
+    goat_ask \"$tmp\" \"$p\" --version\n\
     rc=$(cat \"$ga_f.code\" 2>/dev/null)\n\
     line=$(cat \"$ga_f.out\" \"$ga_f.err\" 2>/dev/null | head -n 1 | tr '\\t\\r\\n' '   ')\n\
     clean_p=$(printf '%s' \"$p\" | tr '\\t\\r\\n' '   ')\n\
@@ -881,7 +881,7 @@ for cli in {cli_list}; do\n\
       printf 'PROVIDER\\t%s\\t1\\t%s\\t1\\t%s\\n' \"$cli\" \"$clean_p\" \"$line\"\n\
     else\n\
       case \"$rc\" in\n\
-        late) line=\"no answer within $probe_secs s\" ;;\n\
+        late) line='no answer in time' ;;\n\
         busy) line='another version check of it still runs' ;;\n\
         '') line='its answer could not be saved' ;;\n\
         *) line=\"exit $rc: $line\" ;;\n\

@@ -1064,7 +1064,7 @@ fn provider_diagnosis_finds_clis_outside_the_non_interactive_path() {
     let cmd = build_provider_diagnosis_command();
     let path = "PATH=\"$HOME/.local/bin:$HOME/.bun/bin:/usr/local/bin:/opt/homebrew/bin:$PATH\"\n";
     assert!(cmd.starts_with(path), "{cmd}");
-    assert!(cmd.contains("\nprobe_secs=$(goat_secs 5)\n"), "{cmd}");
+    assert!(cmd.contains("\ngoat_round \"$(goat_secs 8)\"\n"), "{cmd}");
     let home = tempfile::tempdir().unwrap();
     let fake = |at: &str, script: &str| {
         let script = format!("#!/bin/sh\necho $0 >>\"$HOME/log\"\n{script}\n");
@@ -1085,7 +1085,7 @@ fn provider_diagnosis_finds_clis_outside_the_non_interactive_path() {
     assert!(of("ocx").installed && of("ocx").healthy, "{diagnosed:?}");
     assert_eq!(of("ocx").version.as_deref(), Some("ocx 9.9.9"));
     let silent = of("claude").detail.as_deref();
-    assert_eq!(silent, Some("no answer within 60 s"));
+    assert_eq!(silent, Some("no answer in time"));
 }
 
 #[cfg(unix)]

@@ -48,7 +48,7 @@ async fn a_stopped_probe_leaves_nothing_running() {
         async move {
             let mut args = vec![OsStr::new("-C"), held.dir().as_os_str()];
             args.extend(held.args().map(OsStr::new));
-            read_output(Path::new("git"), &args, &path).await
+            read_output(Path::new("git"), &args, &path, answer_by()).await
         }
     });
     let pid = held.started();
@@ -580,7 +580,7 @@ async fn npm_prefixes_compare_as_real_paths_and_shims_report_their_node() {
     let a = node("a", &root.join("nvm4w/npm").display().to_string());
     let b = node("b", "/elsewhere");
     let path = std::env::join_paths([&a, &b]).unwrap();
-    let facts = npm_facts(&prefix, &path, &exts).await;
+    let facts = npm_facts(&prefix, &path, &exts, answer_by()).await;
     assert_eq!(
         facts.node.as_deref(),
         Some(a.join("node.exe").to_string_lossy().as_ref())
@@ -596,7 +596,7 @@ async fn npm_prefixes_compare_as_real_paths_and_shims_report_their_node() {
         ),
     );
     let path = std::env::join_paths([&volta]).unwrap();
-    let facts = npm_facts(&prefix, &path, &exts).await;
+    let facts = npm_facts(&prefix, &path, &exts, answer_by()).await;
     assert!(facts.npm_present);
     assert_eq!(
         facts.node.as_deref(),
@@ -605,7 +605,7 @@ async fn npm_prefixes_compare_as_real_paths_and_shims_report_their_node() {
     assert_eq!(facts.reported_prefix, prefix.display().to_string());
     // A regular node with its own npm later on PATH does not hide the shim's.
     let path = std::env::join_paths([&volta, &b]).unwrap();
-    let facts = npm_facts(&prefix, &path, &exts).await;
+    let facts = npm_facts(&prefix, &path, &exts, answer_by()).await;
     assert_eq!(
         facts.node.as_deref(),
         Some(image.join("node.exe").to_string_lossy().as_ref())
@@ -698,7 +698,7 @@ fn a_planted_ocx_child_exe_is_the_link_homes_agent() {
 }
 
 /// The Windows probe reads a planted `ocx-child.exe` natively: its version and `status --json`. It asks all others once and at the
-/// same time, so that a silent one costs nobody else's version. Here two of them answer only when the other one was asked too.
+/// same time, so that a silent one costs nobody else's version. Here two of them answer only when another one was asked too.
 #[cfg(unix)]
 #[tokio::test]
 async fn the_windows_probe_reads_a_planted_ocx_child() {
@@ -708,12 +708,14 @@ async fn the_windows_probe_reads_a_planted_ocx_child() {
     let log = root.join("log");
     std::fs::write(&log, "").unwrap();
     let child = root.join("Local/opencodex/bin/ocx-child.exe");
-    exe(&child, &link_child_cli(&log, "client", false));
+    let asked = root.join("asked").display().to_string();
+    let says = format!("\necho agent 1.2.3 >>'{asked}'\n");
+    let agent = link_child_cli(&log, "client", false).replacen('\n', &says, 1);
+    exe(&child, &agent);
     // The fake agent is a shell script: its PATH holds the tools it runs.
     let tools = fixture_tools(&root);
-    let asked = root.join("asked").display().to_string();
     let codex = tools.join("codex.exe");
-    for (file, other) in [(&codex, "claude"), (&tools.join("claude.exe"), "codex")] {
+    for (file, other) in [(&codex, "agent"), (&tools.join("claude.exe"), "codex")] {
         let ask = format!("echo \"$0 1.2.3\" >>'{asked}'\nuntil grep {other} '{asked}'");
         exe(file, &format!("#!/bin/sh\n{ask}; do sleep 0.1; done\n"));
     }
@@ -721,19 +723,13 @@ async fn the_windows_probe_reads_a_planted_ocx_child() {
         login_path: String::new(),
         binaries: vec![("codex".into(), codex.display().to_string())],
     };
-    let facts = probe_in(
-        tools.as_os_str(),
-        None,
-        Some(record),
-        &[],
-        std::slice::from_ref(&child),
-    )
-    .await;
+    let children = [child.clone()];
+    let facts = probe_in(tools.as_os_str(), None, Some(record), &[], &children).await;
     let rows = crate::service::runtime_install::installs(&facts);
-    for (row, said) in rows.iter().zip(["claude.exe 1.2.3", "codex.exe 1.2.3"]) {
+    for (row, said) in rows.iter().zip(["agent 1.2.3", "codex.exe 1.2.3"]) {
         assert!(row.version_text.ends_with(said), "{rows:#?}");
     }
-    assert_eq!(std::fs::read_to_string(&asked).unwrap().lines().count(), 2);
+    assert_eq!(std::fs::read_to_string(&asked).unwrap().lines().count(), 4);
     let ocx = rows
         .iter()
         .find(|r| r.row == OPENCODEX)

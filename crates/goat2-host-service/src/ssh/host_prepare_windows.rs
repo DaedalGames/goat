@@ -427,15 +427,15 @@ $i=New-Object Diagnostics.ProcessStartInfo $c.Source,'--version'
 $i.UseShellExecute=$false;$i.CreateNoWindow=$true
 $i.RedirectStandardInput=$true;$i.RedirectStandardOutput=$true;$i.RedirectStandardError=$true
 try{{$x=$a.x=[Diagnostics.Process]::Start($i)
-$x.StandardInput.Close()
 $a.o=$x.StandardOutput.ReadToEndAsync(),$x.StandardError.ReadToEndAsync()
+$x.StandardInput.Close()
 [void]$x.WaitForExit(1000)}}catch{{$a.l="$_"}}
 }}
 $a}}
 foreach($a in $all){{
-$n=$a.n;$x=$a.x;$h=0
+$n=$a.n;$x=$a.x;$l=$a.l;$h=0
 if(-not $a.c){{"PROVIDER`t$n`t0`t`t0`tnot installed";continue}}
-if(-not $x){{$l=$a.l}}
+if(-not $x){{}}
 elseif($x.WaitForExit([int][Math]::Max(0,($a.e-[DateTime]::UtcNow).TotalMilliseconds))){{
 $l=@(@($a.o|Where-Object{{$_.Wait(1000)}}|ForEach-Object{{$_.Result}}) -split '\r?\n'|Where-Object{{$_.Trim()}})[0]
 if($x.ExitCode -eq 0){{$h=1}}else{{$l="exit $($x.ExitCode): $l"}}

@@ -1,4 +1,11 @@
+use tokio::time::{Instant, timeout_at};
+
 use super::super::*;
+use crate::service::fleet_updater::live_backend::install_snapshot_with_details;
+
+/// When the runtime rows are there, also those of programs that say nothing. A machine whose check takes longer loses all its rows,
+/// its server too: after 24 s over SSH to a Pen member, else after 30 s ([FleetUpdaterConfig]).
+const RUNTIMES_WITHIN: Duration = Duration::from_secs(22);
 
 fn server_update_selectability(
     current_version: Option<&str>,
@@ -163,6 +170,7 @@ impl LiveFleetBackend {
         &self,
         target: &FleetTarget,
     ) -> Result<Vec<RuntimeProbeSnapshot>, String> {
+        let deadline = Instant::now() + RUNTIMES_WITHIN;
         let (facts, login_path) = self.runtime_facts(target).await?;
         let platform = if target.is_local {
             local_platform()
@@ -174,9 +182,8 @@ impl LiveFleetBackend {
         // release that updater reports; any other stays the app's.
         let mut desktop_latest: HashMap<String, String> = HashMap::new();
         for install in installs.iter_mut().filter(|i| !i.no_version.is_silent()) {
-            let check = self
-                .desktop_headless_check(target, install, login_path.as_deref())
-                .await;
+            let check = self.desktop_headless_check(target, install, login_path.as_deref());
+            let check = timeout_at(deadline, check).await.ok().flatten();
             if let Some(latest) = promote_desktop(install, check.as_ref()) {
                 desktop_latest.insert(install.row.clone(), latest);
             }
@@ -189,6 +196,7 @@ impl LiveFleetBackend {
             }
             _ => None,
         });
+        let silent = || RoleRead::Unknown("GOAT got no answer from it in time".into());
         let role = match (
             link_child,
             installs
@@ -201,18 +209,16 @@ impl LiveFleetBackend {
                 Some(false) => RoleRead::Standalone,
                 None => RoleRead::Unknown("ocx-child did not say whether it is attached".into()),
             },
-            (None, Some(ocx)) if ocx.no_version.is_silent() => {
-                RoleRead::Unknown("it did not answer in time".into())
-            }
+            (None, Some(ocx)) if ocx.no_version.is_silent() => silent(),
             (None, Some(ocx)) => {
-                self.opencodex_role(target, ocx, login_path.as_deref())
-                    .await
+                let role = self.opencodex_role(target, ocx, login_path.as_deref());
+                (timeout_at(deadline, role).await).unwrap_or_else(|_| silent())
             }
             (None, None) => RoleRead::Unknown("no OpenCodex command to ask".into()),
         };
         let mut snapshots = Vec::new();
         let diagnostic_deadline =
-            tokio::time::Instant::now() + Duration::from_secs(8).min(self.command_timeout);
+            deadline.min(Instant::now() + Duration::from_secs(8).min(self.command_timeout));
         for install in &installs {
             let current = (!install.version_text.is_empty())
                 .then(|| extract_version_token(&install.version_text))
@@ -224,19 +230,22 @@ impl LiveFleetBackend {
                     (target.id.clone(), install.row.clone()),
                     (current.clone(), install.identity()),
                 );
-            snapshots.push(
-                self.build_probed_runtime_snapshot(
-                    target,
-                    install,
-                    current,
-                    platform,
-                    login_path.as_deref(),
-                    &desktop_latest,
-                    &role,
-                    diagnostic_deadline,
-                )
-                .await,
+            let snapshot = self.build_probed_runtime_snapshot(
+                target,
+                install,
+                current.clone(),
+                platform,
+                login_path.as_deref(),
+                &desktop_latest,
+                &role,
+                diagnostic_deadline,
             );
+            let snapshot = timeout_at(deadline, snapshot).await;
+            snapshots.push(snapshot.unwrap_or_else(|_| {
+                let latest = Err("Could not check the latest version in time; check again.".into());
+                let path_known = login_path.is_some();
+                install_snapshot_with_details(install, current, latest, path_known, &role, None)
+            }));
         }
         Ok(snapshots)
     }

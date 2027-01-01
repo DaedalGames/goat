@@ -36,8 +36,8 @@ fn until_gone(stuck: &Receiver<()>) {
     assert!(gone.is_ok(), "it still runs");
 }
 
-/// It costs nobody else's version, because the next ones are asked beside it. The probe asks it once although it is recorded and
-/// on the PATH, and ends it with its child, also when they ignore SIGTERM. An npm that says nothing is ended too.
+/// It costs nobody else's version, because all are asked at the same time, and a silent npm with them. The probe asks it once although
+/// it is recorded and on the PATH, and ends it with its child, also when they ignore SIGTERM. A next copy is still asked after that.
 #[test]
 fn a_program_that_never_says_its_version_is_ended_with_all_it_started() {
     let m = Machine::new();
@@ -45,25 +45,31 @@ fn a_program_that_never_says_its_version_is_ended_with_all_it_started() {
     let (bin, log) = (m.home.join(".local/bin"), m.log.display());
     let polite = stuck(&m, &bin.join("codex"), ":");
     let deaf = stuck(&m, &bin.join("claude"), "trap \"\" TERM");
-    // What agy says comes from grok, which is asked after it.
-    let grok = format!("until grep grok '{log}' || [ $((n = n + 1)) = 200 ]; do sleep 0.1; done");
-    sh(&bin.join("agy"), &format!("{grok}\necho agy >>'{log}'"));
-    let said = format!("echo grok 1.2.3 | /usr/bin/tee -a '{log}'");
-    sh(&bin.join("grok"), &said);
+    // What agy says comes from grok, which is asked after it, and grok waits for the npm.
+    let until = |line| format!("until grep {line} '{log}' || [ $((n = n + 1)) = 200 ]");
+    let agy = format!("{}; do sleep 0.1; done\necho agy >>'{log}'", until("grok"));
+    sh(&bin.join("agy"), &agy);
+    let grok = format!("{}; do sleep 0.1; done >&2", until("npm"));
+    let grok = format!("{grok}\necho grok 1.2.3 | /usr/bin/tee -a '{log}'");
+    sh(&bin.join("grok"), &grok);
+    sh(&bin.join("opencode"), "exit 1");
+    let next = m.root.join("next");
+    link(&bin.join("grok"), &next.join("opencode"));
     let npm = m.npm_prefix("late", OPENCODEX_PACKAGE, "ocx", "2.0.0", None);
     let late = format!("/bin/sleep 81; exec '{}/bin/npm' \"$@\"", npm.display());
-    sh(&bin.join("npm"), &late);
-    m.record(&[&bin], &[("codex", &bin.join("codex"))]);
-    let script = format!("LOGGED=6; export LOGGED\n{}", m.probe_text(60));
-    assert!(script.contains("goat_ask \"$tmp\" \"$(goat_secs 10)\" \"$p\""));
+    sh(&bin.join("npm"), &format!("echo npm >>'{log}'; {late}"));
+    m.record(&[&bin, &next], &[("codex", &bin.join("codex"))]);
+    let script = format!("LOGGED=7; export LOGGED\n{}", m.probe_text(200));
+    assert!(script.contains("goat_round \"$(goat_secs 10)\""));
     let rows = installs(&parse_probe(&m.run(&script).1));
     let said = |r: &RuntimeInstall| format!("{} {:?} {}", r.row, r.no_version, r.version_text);
     let said: Vec<_> = rows.iter().map(said).collect();
-    let (agy, grok) = ("agy Unsaid grok 1.2.3", "grok Unsaid grok 1.2.3");
-    assert_eq!(said, ["codex Late ", "claude Late ", agy, grok]);
+    let silent = said[..2] == ["codex Late ", "claude Late "];
+    let others = ["agy", "opencode", "grok"].map(|name| format!("{name} Unsaid grok 1.2.3"));
+    assert!(silent && said[2..] == others, "{said:?}");
     until_gone(&polite);
     until_gone(&deaf);
-    assert_eq!(m.log().lines().count(), 6, "{}", m.log());
+    assert_eq!(m.log().lines().count(), 8, "{}", m.log());
 }
 
 /// A second check does not join one that does not end. On another machine a script ends itself with what it started, because
@@ -87,7 +93,7 @@ fn a_version_check_waits_for_an_earlier_one_and_ends_without_its_connection() {
     let log = m.log.display();
     let both_run = format!("[ $(wc -l <'{log}') = 2 ] || [ $((n = n + 1)) = 200 ]");
     let wait = format!("PATH='{path}'; until {both_run}; do sleep 0.1; done");
-    let second = m.run(&format!("{wait}\n{}", there(&m.probe_text(60))));
+    let second = m.run(&format!("{wait}\n{}", there(&m.probe_text(2))));
     let found = row(&installs(&parse_probe(&second.1)), "codex").no_version;
     let folder = work.exists();
     assert_eq!((second.0, found, folder), (0, NoVersion::Busy, false));
