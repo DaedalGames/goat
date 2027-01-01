@@ -38,9 +38,11 @@ interface AppPagesState {
   readonly ended: Readonly<Record<string, AppPage & { readonly unsaved: Unsaved }>>;
   /** Pages that the person left just now. They are not drawn for a moment, so that they cannot take the focus back. */
   readonly left: Readonly<Record<string, number>>;
+  /** Pages that came back from that. They had no area, and until an app fitted itself into it again the person does not see it. */
+  readonly back: Readonly<Record<string, number>>;
 }
 
-export const useAppPages = create<AppPagesState>()(() => ({ pages: {}, ended: {}, left: {} }));
+export const useAppPages = create<AppPagesState>()(() => ({ pages: {}, ended: {}, left: {}, back: {} }));
 
 export const appPageId = (place: string, appId: string) => "goat-app:" + place + ":" + appId;
 
@@ -55,12 +57,14 @@ export const pageKey = (app: InstalledGoatApp) => JSON.stringify([app.manifest.i
 /** After a press Chromium lets a page take the focus for five seconds, also when the person is elsewhere by then. */
 const MAY_FOCUS_MS = 5_500;
 
-function leave(id: string, pressedAt: number): void {
-  const until = pressedAt + MAY_FOCUS_MS;
+/** A few frames. */
+const FITS_MS = 120;
+
+function marks(what: "left" | "back", id: string, until: number): void {
   if (until <= Date.now()) return;
-  useAppPages.setState(({ left }) => ({ left: { ...left, [id]: until } }));
-  // The person can have pressed and left it once more by then.
-  setTimeout(() => useAppPages.setState(({ left }) => (left[id] === until ? { left: without(left, id) } : {})), until - Date.now());
+  useAppPages.setState((state) => ({ ...state, [what]: { ...state[what], [id]: until } }));
+  // The person can have gone and come once more by then.
+  setTimeout(() => useAppPages.setState((state) => (state[what][id] === until ? { ...state, [what]: without(state[what], id) } : state)), until - Date.now());
 }
 
 /** What is known of a page beside what is drawn of it. */
@@ -287,7 +291,8 @@ export function startAppPages(host: HostClient | null): () => void {
       let changed = false;
       for (const [id, use] of uses) {
         const left = before.byTabId[id]?.visible === true && !now.byTabId[id]?.visible;
-        if (left) { use.usedAt = Date.now(); leave(id, use.pressedAt); }
+        if (left) { use.usedAt = Date.now(); marks("left", id, use.pressedAt + MAY_FOCUS_MS); }
+        else if (now.byTabId[id]?.visible && !before.byTabId[id]?.visible && useAppPages.getState().left[id] !== undefined) marks("back", id, Date.now() + FITS_MS);
         changed ||= left || now.byTabId[id]?.visible !== before.byTabId[id]?.visible || now.activityByTabId[id] !== before.activityByTabId[id];
       }
       if (changed) settle();
@@ -303,7 +308,7 @@ export function startAppPages(host: HostClient | null): () => void {
     // The window draws everything again when its host started again. What was not stored is gone then, and the thread says so.
     const lost = Object.values(useAppPages.getState().pages).filter(({ id }) => unsavedInputOf(id) === "yes");
     uses.clear();
-    useAppPages.setState(({ ended }) => ({ pages: {}, left: {}, ended: { ...ended, ...Object.fromEntries(lost.map((page) => [page.id, { ...page, unsaved: "yes" as const }])) } }));
+    useAppPages.setState(({ ended }) => ({ pages: {}, left: {}, back: {}, ended: { ...ended, ...Object.fromEntries(lost.map((page) => [page.id, { ...page, unsaved: "yes" as const }])) } }));
     if (client === host) client = null;
   };
 }

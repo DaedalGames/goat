@@ -139,7 +139,7 @@ describe("pinned apps on the rail", () => {
     expect(panel("thr-2").isOpen).toBe(false);
     await ask({ threadId: "thr-2", show: true }, () => expect(panel("thr-2")).toMatchObject({ isOpen: true, activeSurfaceId: "goat-app:notes" }));
     // The host ended that page, which stays on screen. What the person types into it from then on is not loaded away.
-    const [{ id, load }] = Object.values(useAppPages.getState().pages) as [{ id: string; load: number }];
+    const { id, load } = Object.values(useAppPages.getState().pages)[0]!;
     noteAppPageDead(id, load);
     noteUnsavedInput(id, load, "yes");
     await ask({ threadId: "thr-2" }, () => expect(answers.at(-1)).toContain("outdated_page"));

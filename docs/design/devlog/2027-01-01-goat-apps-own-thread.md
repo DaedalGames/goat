@@ -129,6 +129,8 @@ stay, and a call with an old revision gets a conflict.
   after a press. The window gives it back, but a key can get lost in between.
 - The same five seconds count for an app beside the thread on screen. The window gives back a focus that it takes while the
   person types, but an app that does nothing else than take it can make keys get lost. That was so before this change.
+- A run that the person stops while the page for its call opens can still make that call. Who may call is checked again after
+  the wait, whether the run is live is not. Next round.
 - Below 980 pixels the panel is a modal sheet and the page is outside it, as browser tabs are. Screen readers may not
   reach the app there. Not tested.
 - A window that crashed counts as open for ten more seconds. A call in that time ends with a timeout.
