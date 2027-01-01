@@ -91,7 +91,7 @@ export class AppsRig {
     return page;
   }
 
-  private desktopEnv() { return { ...hostEnv(process.env, this.dataDir), GOAT2_HOST_PORT: String(this.port), GOAT2_SHELL_PROBE: "0" } as Record<string, string>; }
+  private desktopEnv() { return { ...hostEnv(process.env, this.dataDir), GOAT2_HOST_PORT: String(this.port), GOAT2_SHELL_PROBE: "0", ...(process.env.DISPLAY && { DISPLAY: process.env.DISPLAY }) } as Record<string, string>; }
 
   /** Ends the host of the desktop app, which then starts another one. */
   killDesktopHost() {
