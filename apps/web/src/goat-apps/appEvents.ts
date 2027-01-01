@@ -113,9 +113,14 @@ class EventsFeed {
       const pages = asked.map(({ session, since, calls }) => ({ ...session, since, calls: [...calls] }));
       const response = await post("/api/apps/rpc/events", this.host.token ?? "", { pages });
       const json = (await response.json()) as { readonly pages?: ReadonlyArray<News & { readonly page: number }> };
-      return response.ok && Array.isArray(json.pages) ? json.pages.flatMap((said) => (asked[said.page] ? [[asked[said.page]!, said] as const] : [])) : null;
+      if (!response.ok || !Array.isArray(json.pages)) return null;
+      return json.pages.flatMap((said) => {
+        const page = asked[said.page];
+        return page ? [[page, said] as const] : [];
+      });
     }
-    const page = asked[0]!;
+    const [page] = asked;
+    if (!page) return null;
     const response = await post("/api/artifacts/storage/events", page.session.bridgeHandle, { frameGeneration: page.session.frameGeneration, since: page.since });
     const json = (await response.json().catch(() => null)) as (News & { readonly value?: News }) | null;
     if ([401, 403, 404].includes(response.status)) return [[page, { code: json?.code ?? "refused" }]];

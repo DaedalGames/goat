@@ -76,6 +76,7 @@ interface Use {
   isDead: boolean;
 }
 const uses = new Map<string, Use>();
+const newUse = (): Use => ({ pressedAt: 0, askedAt: Date.now(), usedAt: Date.now(), run: null, unsaved: "no", hadCard: false, archivedAt: null, isDead: false });
 let loads = 0;
 
 type Cards = Readonly<Record<string, { readonly activeRunId?: unknown; readonly status?: string; readonly archivedAt?: string | null; readonly machine?: unknown } | undefined>>;
@@ -94,7 +95,7 @@ export function askForAppPage(place: string, appId: string): void {
   // The host knows whether the thread is there. This window may not have heard of it yet.
   const shown = threadOf(place);
   const own = shown !== null && shown !== GOAT2_NEW_THREAD_DRAFT_ID && !threadKeyParts(shown) ? shown : null;
-  uses.set(id, { pressedAt: 0, askedAt: Date.now(), usedAt: Date.now(), run: null, unsaved: "no", hadCard: false, archivedAt: null, isDead: false });
+  uses.set(id, newUse());
   const page = { id, place, threadId: own, app, load: ++loads };
   useAppPages.setState(({ pages }) => ({ pages: { ...pages, [id]: page } }));
 }
@@ -208,7 +209,7 @@ function afterChange(page: AppPage, installed: InstalledGoatApp, agreed: number)
 
 function useOf(page: AppPage): AppPageUse {
   const { byTabId, activityByTabId } = useBrowserSurfaceStore.getState();
-  const use = uses.get(page.id)!;
+  const use = uses.get(page.id) ?? newUse();
   const isOnScreen = byTabId[page.id]?.visible === true;
   if (isOnScreen) use.usedAt = Date.now();
   const thread = threadOf(page.place);
@@ -245,7 +246,8 @@ function settle(): void {
   const limits = appPageLimits(browserMemoryToneStore(client).getSnapshot());
   const inUse = Object.values(pages).map(useOf);
   for (const id of appPagesToEnd(inUse, now, limits, hostKnowsThreads ? undefined : MAX_APP_PAGES_OF_OLDER_HOST)) {
-    ended = { ...ended, [id]: { ...pages[id]!, unsaved: unsavedInputOf(id) } };
+    const page = pages[id];
+    if (page) ended = { ...ended, [id]: { ...page, unsaved: unsavedInputOf(id) } };
     pages = without(pages, id);
   }
   for (const page of Object.values(ended)) if (!hasTab(page)) ended = without(ended, page.id);
