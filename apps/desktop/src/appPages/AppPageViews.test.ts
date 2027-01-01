@@ -2,13 +2,14 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { beforeEach, describe, it, mock } from "node:test";
+import { debuggerThatMarksInput } from "../preview/cdpInput.ts";
 import type { AutomationPort } from "../preview/automation/AutomationPort.ts";
 import { clipToWindow, createAppPageViews, FREE_FOR_MS } from "./AppPageViews.ts";
 import { addressMask, appAddress } from "./appPageAddress.ts";
 import { appPageContents } from "./appPageContents.ts";
 import { isAppPageUrl } from "./appPageRules.ts";
-import { APP_PAGE_EDGE, APP_PAGE_EVENT, APP_PAGE_HELLO, APP_PAGE_OPEN, APP_PAGE_PLACE, APP_PAGE_TAB_IN } from "./channels.ts";
-import { servedOp, tabNamed } from "./appPageRelay.ts";
+import { APP_PAGE_CLOSE, APP_PAGE_EDGE, APP_PAGE_EVENT, APP_PAGE_HELLO, APP_PAGE_OPEN, APP_PAGE_PLACE, APP_PAGE_TAB_IN } from "./channels.ts";
+import { namesApp, servedOp } from "./appPageRelay.ts";
 import { joinAutomation } from "./joinAutomation.ts";
 
 const URL_OF_APP = "http://127.0.0.1:4100/api/artifacts/render/abc";
@@ -34,7 +35,7 @@ class Contents extends EventEmitter {
   setWindowOpenHandler = (handler: () => unknown) => { this.openWindow = handler; };
   loadURL = async (url: string) => { this.url = this.mainFrame.url = url; };
   capturePage = async () => null;
-  close = () => {};
+  close = mock.fn();
 }
 
 async function setup() {
@@ -47,19 +48,19 @@ async function setup() {
   owner.focused = true;
   const view = { webContents: page, visible: false, setVisible(on: boolean) { this.visible = on; }, setBounds: mock.fn() };
   const win = { contentView: { addChildView: () => {}, removeChildView: () => {}, getBounds: () => ({ x: 0, y: 0, width: 800, height: 600 }) } };
-  const manage = { setMainWindow: () => {}, createTab: async () => {}, registerWebview: async () => {}, closeTab: async () => {}, setZoomFactor: async () => {} };
+  const manage = { setMainWindow: () => {}, createTab: async () => {}, registerWebview: mock.fn(async (_tab: string, _contents: number) => {}), closeTab: mock.fn(async () => {}), setZoomFactor: async () => {}, personActs: mock.fn() };
   createAppPageViews({
     session, ipcMain, applicationUrl: "goat2://app/", preload: "/preload.cjs", makeView: () => view, windowOf: () => win,
     trustedInvoke: (event: { sender: unknown }) => event.sender === owner, manage: () => manage, log: () => {},
   } as unknown as Parameters<typeof createAppPageViews>[0]);
   const open = (sender: Contents, request: object = REQUEST) => ipcMain.handlers.get(APP_PAGE_OPEN)!({ sender }, request);
-  const place = (free: boolean, sender = owner) => ipcMain.emit(APP_PAGE_PLACE, { sender }, { page: REQUEST.page, rect: RECT, free });
+  const place = (free: boolean, sender = owner, keyboard = false) => ipcMain.emit(APP_PAGE_PLACE, { sender }, { page: REQUEST.page, rect: RECT, free, keyboard });
   const loads = (details: object) => {
     let cancelled: unknown;
     session.webRequest.onBeforeRequest.mock.calls[0]!.arguments[0]({ webContentsId: page.id, ...details }, (answer: { cancel: boolean }) => { cancelled = answer.cancel; });
     return !cancelled;
   };
-  return { session, ipcMain, owner, page, view, open, place, loads, shellFrame: page.mainFrame };
+  return { session, ipcMain, owner, page, view, manage, open, place, loads, shellFrame: page.mainFrame };
 }
 
 describe("the pages of apps", () => {
@@ -132,14 +133,56 @@ describe("the pages of apps", () => {
     assert.equal(movedOut(), false);
     tabIn();
     assert.equal(now.page.focused, true);
+    edge("out");
+    assert.equal(movedOut(), false, "the person has the focus in the page, and the agent pressed Tab");
     edge("in");
     assert.deepEqual(now.page.sendInputEvent.mock.calls.map((call) => (call.arguments[0] as { type: string }).type), ["keyDown", "keyUp"]);
+    now.page.emit("before-input-event", {}, { type: "keyDown", key: "Tab" });
     edge("out", { url: URL_OF_APP });
     assert.equal(movedOut(), false, "the app itself cannot say so");
     edge("out");
     assert.equal(now.owner.focus.mock.callCount(), 1);
     assert.equal(movedOut(), true);
     now.place(false);
+  });
+
+  it("put the person first in the middle of whatever an agent sends", async () => {
+    await now.open(now.owner);
+    const key = (type: string) => now.page.emit("before-input-event", {}, { type, key: "a" });
+    const press = (type: string) => now.page.emit("before-mouse-event", {}, { type });
+    const debuggee = debuggerThatMarksInput({ id: now.page.id, getType: () => "window", debugger: { sendCommand: (method: string) => { if (method === "Input.dispatchKeyEvent") key("keyDown"); else press("mouseDown"); return Promise.resolve(); } } as unknown as Electron.Debugger });
+    const sent = [debuggee.sendCommand("Input.dispatchKeyEvent"), debuggee.sendCommand("Input.dispatchMouseEvent")];
+    assert.equal(now.manage.personActs.mock.callCount(), 0, "all of this is the agent's");
+    key("keyUp"), press("mouseMove");
+    key("keyDown"), press("mouseDown");
+    assert.deepEqual(now.manage.personActs.mock.calls.map((call) => call.arguments[1]), ["key", "pointer"]);
+    await Promise.all(sent);
+  });
+
+  it("give the keyboard back to GOAT when it needs it, and not for a passing notice", async () => {
+    await now.open(now.owner);
+    now.place(true);
+    now.page.focused = true;
+    now.place(false);
+    assert.equal(now.owner.focus.mock.callCount(), 0);
+    now.place(false, now.owner, true);
+    assert.equal(now.owner.focus.mock.callCount(), 1);
+  });
+
+  it("end with GOAT's window, and leave the agent the page that is still there", async () => {
+    await now.open(now.owner);
+    await now.open(now.owner, { ...REQUEST, page: REQUEST.page + ":second" });
+    const bound = () => now.manage.registerWebview.mock.callCount();
+    assert.equal(bound(), 2);
+    now.ipcMain.emit(APP_PAGE_CLOSE, { sender: now.owner }, REQUEST.page + ":second");
+    await new Promise(setImmediate);
+    assert.equal(bound(), 3, "the first one is back");
+    now.owner.emit("did-start-navigation", { isMainFrame: true, isSameDocument: true });
+    assert.equal(now.page.close.mock.callCount(), 1);
+    now.owner.emit("did-start-navigation", { isMainFrame: true, isSameDocument: false });
+    await new Promise(setImmediate);
+    assert.equal(now.page.close.mock.callCount(), 2);
+    assert.equal(bound(), 3);
   });
 
   it("give the port of an app to GOAT's window only from the document around the app", async () => {
@@ -166,20 +209,23 @@ describe("what an agent gets of the page of an app", () => {
       assert.equal(servedOp({ op, tabId: "tab_1" }, known), op, op + " in a browser tab");
     }
     assert.equal(servedOp({ op: "unknown", tabId: "tab_1" }, known), null);
-    assert.deepEqual([tabNamed(inApp), tabNamed({}), tabNamed("app:notes"), tabNamed({ tabId: "[broken" })], ["app:notes", null, null, null]);
+    // A second id does not hide the first.
+    assert.equal(servedOp({ op: "tab_evaluate", tabId: "tab_1", ...inApp }, known), null);
+    assert.deepEqual([inApp, {}, "app:notes", { tabId: "[broken" }].map(namesApp), [true, false, false, false]);
   });
 
   it("is the app's name in place of the host's address, and nothing that loosens its rules", async () => {
     const loads = mock.fn(), opens = mock.fn();
     const secret = "http://127.0.0.1:4100/api/artifacts/render/secret";
-    const frames = { frameTree: { frame: { url: "goat2://app/app-page?key" }, childFrames: [{ frame: { url: secret } }] } };
+    const frames = { frameTree: { frame: { url: "goat2://app/app-page?key" }, childFrames: [{ frame: { url: secret } }] }, text: "see <" + secret + "> and https://example.com/a" };
     const real = { id: 7, getURL: () => "goat2://app/app-page?key", getTitle: () => "", session: { cookies: {} }, loadURL: loads, reload: loads, reloadIgnoringCache: loads, setWindowOpenHandler: opens, isFocused(): boolean { return this === real; }, debugger: { sendCommand: async () => structuredClone(frames), on: () => {}, isAttached: () => true } };
     const url = appAddress("notes");
     const owner = new Contents(1) as unknown as Electron.WebContents;
     const shown = appPageContents(real as unknown as Electron.WebContents, { owner, url, title: "Notes", mask: addressMask(["goat2://app/app-page", "http://127.0.0.1:4100/"], url) });
     assert.deepEqual([shown.id, shown.getURL(), shown.getTitle(), shown.hostWebContents === owner, shown.isFocused()], [7, url, "Notes", true, true]);
     const said = JSON.stringify(await shown.debugger.sendCommand("Page.getFrameTree"));
-    assert.ok(!said.includes("127.0.0.1") && !said.includes("app-page"), said);
+    assert.ok(!said.includes("127.0.0.1") && !said.includes("secret") && !said.includes("app-page"), said);
+    assert.ok(said.includes("see <" + url + "> and https://example.com/a"), said);
     await shown.loadURL("https://example.com/");
     shown.reload();
     shown.reloadIgnoringCache();

@@ -16,6 +16,8 @@ export interface AppPagePlace {
   readonly rect: { readonly x: number; readonly y: number; readonly width: number; readonly height: number };
   /** GOAT draws nothing over the rectangle. Main shows the page only for a moment after it last heard this. */
   readonly free: boolean;
+  /** Something of GOAT waits for the keyboard, or the page is no longer on screen: whoever types there types in GOAT now. */
+  readonly keyboard: boolean;
 }
 export type AppPageEvent = { readonly page: string } & ({ readonly type: "load" } | { readonly type: "tabOut"; readonly backward: boolean } | { readonly type: "gone" } | { readonly type: "picture"; readonly picture: string | null });
 export interface AppPagesBridge {

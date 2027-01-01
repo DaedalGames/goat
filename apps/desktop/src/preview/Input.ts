@@ -1,6 +1,6 @@
 import type { AgentKeyboardShield } from "./AgentKeyboardShield.ts";
 import { createBackgroundPointerGuard } from "./backgroundPointerGuard.ts";
-import { isKeyOverCdp } from "./cdpKeys.ts";
+import { isInputOverCdp } from "./cdpInput.ts";
 import { popupMouseInput } from "./previewGuest.ts";
 import { matchesKeybindingShortcut } from "@goat2/client/keybinding-shortcut";
 import {
@@ -251,6 +251,7 @@ export const createGuestInput = (deps: {
       readonly publish: (controller: "human" | "none", force?: boolean) => void;
       readonly cancelTimer: () => void;
       readonly isTimerActive: () => boolean;
+      readonly personActs: (raw: { readonly kind: "pointer" | "key" }) => void;
     }
   >();
 
@@ -558,6 +559,7 @@ export const createGuestInput = (deps: {
       publish: publishHumanController,
       cancelTimer,
       isTimerActive: () => humanInputTimer !== undefined,
+      personActs: handleHumanInput,
     });
     const humanInput = (_event: unknown, raw?: unknown): void => {
       if (isComposingHumanKeyPayload(raw)) return;
@@ -616,7 +618,7 @@ export const createGuestInput = (deps: {
       }
     };
     const beforeInput = (event: Electron.Event, input: Electron.Input): void => {
-      if (isKeyOverCdp(wc)) return;
+      if (isInputOverCdp(wc)) return;
       if (keyboardShield?.shields(tabId)) {
         event.preventDefault();
         const host = wc.hostWebContents;
@@ -772,6 +774,11 @@ export const createGuestInput = (deps: {
       }
     },
     syncMenuShortcuts,
+    /** Input that is known to be the person's, also in the middle of a step of an agent. */
+    personActs: (tabId: string, kind: "pointer" | "key"): void => {
+      tabControlHooks.get(tabId)?.personActs({ kind: "pointer" });
+      if (kind === "key") tabControlHooks.get(tabId)?.personActs({ kind });
+    },
     setForwardedShortcuts: (shortcuts: ReadonlyArray<PreviewForwardedShortcut>): void => {
       forwardedShortcuts = shortcuts;
     },

@@ -14,7 +14,7 @@ import {
   HUMAN_INPUT_CHANNEL,
 } from "./GuestProtocol.ts";
 import type { AgentKeyboardShield } from "./AgentKeyboardShield.ts";
-import { debuggerThatMarksKeys } from "./cdpKeys.ts";
+import { debuggerThatMarksInput } from "./cdpInput.ts";
 import { createTabStore } from "./TabLife.ts";
 import {
   makeListenedWebContents,
@@ -198,7 +198,7 @@ describe("keys sent over CDP to a page that is no webview", () => {
       if (type === "broken") throw new Error("gone");
       return Promise.resolve(reaches(type));
     };
-    const debuggee = debuggerThatMarksKeys({ id: 43, getType: () => "window", debugger: { sendCommand } as unknown as Electron.Debugger });
+    const debuggee = debuggerThatMarksInput({ id: 43, getType: () => "window", debugger: { sendCommand } as unknown as Electron.Debugger });
     const key = (type: string): Promise<unknown> => debuggee.sendCommand("Input.dispatchKeyEvent", { type });
 
     assert.equal(reaches("keyDown"), false, "a key of the person is held back");

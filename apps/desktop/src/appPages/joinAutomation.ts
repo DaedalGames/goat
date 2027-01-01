@@ -1,7 +1,7 @@
 // The browser tabs of a thread and the pages of its apps behind one port. What a call names decides where it goes, and a call
 // that names no app goes to the browser, which knows no page of an app.
 import type { AutomationPort } from "../preview/automation/AutomationPort.ts";
-import { isAppTab, tabNamed } from "./appPageRelay.ts";
+import { namesApp } from "./appPageRelay.ts";
 
 interface Source {
   readonly epoch: string;
@@ -33,7 +33,7 @@ function joinPorts(browser: AutomationPort, apps: AutomationPort): AutomationPor
       const value: unknown = Reflect.get(target, name, target);
       if (typeof value !== "function") return value;
       return (...args: unknown[]) => {
-        const port = args.some((arg) => isAppTab(tabNamed(arg) ?? "")) ? apps : target;
+        const port = args.some(namesApp) ? apps : target;
         return (port[name] as (...args: unknown[]) => unknown).apply(port, args);
       };
     },

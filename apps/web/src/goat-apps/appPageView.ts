@@ -31,9 +31,16 @@ export function attachAppPageView(views: AppPageViews, slot: HTMLElement, reques
   const { frame, source } = frameOf(slot);
   const detach = attachFrame(frame);
   let free = false;
+  // The window has no focus while the person types in the page, so no event tells that a dialog of GOAT waits for the keyboard.
+  let activeBefore = document.activeElement;
+  const wantsKeyboard = () => {
+    const active = document.activeElement;
+    return slot.closest("[inert]") !== null || (active !== activeBefore && active !== document.body && active !== slot);
+  };
   const place = () => {
     const { x, y, width, height } = slot.getBoundingClientRect();
-    views.place({ page, rect: { x, y, width, height }, free });
+    if (free) activeBefore = document.activeElement;
+    views.place({ page, rect: { x, y, width, height }, free, keyboard: !free && wantsKeyboard() });
   };
   const onPort = (event: MessageEvent) => {
     const data = event.data as { readonly type?: unknown; readonly page?: unknown; readonly bridges?: unknown } | null;
@@ -72,8 +79,12 @@ export function attachAppPageView(views: AppPageViews, slot: HTMLElement, reques
     if (free) setTimeout(() => { if (free) slot.style.backgroundImage = ""; }, 250);
   }, { threshold: [0, 1], trackVisibility: true, delay: 100 } as IntersectionObserverInit);
   const stopMoves = observeResize(slot, () => { if (free) place(); });
+  // GOAT lays the page over its panel by this style, so it can move without a new size.
+  const moved = new MutationObserver(() => { if (free) place(); });
+  const body = slot.closest(".goat-app-page");
+  if (body) moved.observe(body, { attributeFilter: ["style"] });
   let ended = false;
-  const stopSaying = visibleInterval(() => { if (free) place(); }, SAY_AGAIN_MS);
+  const stopSaying = visibleInterval(() => { if (free || wantsKeyboard()) place(); }, SAY_AGAIN_MS);
   window.addEventListener("message", onPort);
   window.addEventListener("keydown", onKey, true);
   slot.addEventListener("focus", onFocus);
@@ -85,6 +96,7 @@ export function attachAppPageView(views: AppPageViews, slot: HTMLElement, reques
     stopSaying();
     seen.disconnect();
     stopMoves();
+    moved.disconnect();
     stopEvents();
     window.removeEventListener("message", onPort);
     window.removeEventListener("keydown", onKey, true);

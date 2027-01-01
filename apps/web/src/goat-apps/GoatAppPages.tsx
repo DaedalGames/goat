@@ -97,8 +97,9 @@ function LoadedAppPage({ page }: { readonly page: AppPage }) {
   );
 }
 
-/** Where main draws the page, in the desktop app. A page that GOAT writes into a shell itself stays an iframe. */
-const appViews = (page: AppPage) => (isHostedWeb() || isInjected(page) ? undefined : window.goat2Desktop?.appPages);
+/** Where main draws the page, in the desktop app. An iframe stays for a page that GOAT writes into a shell itself, and for an app
+    with the network permission, which the session of these pages does not have. */
+const appViews = (page: AppPage) => (isHostedWeb() || isInjected(page) || page.app.permissions.network ? undefined : window.goat2Desktop?.appPages);
 
 function useAppRender(page: AppPage) {
   const { id, app, load } = page;

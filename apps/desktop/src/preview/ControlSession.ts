@@ -1,4 +1,4 @@
-import { debuggerThatMarksKeys } from "./cdpKeys.ts";
+import { debuggerThatMarksInput } from "./cdpInput.ts";
 import { mediaFeaturesFor } from "./EmulatedMedia.ts";
 import { AsyncLock } from "./asyncLock.ts";
 import { autoAttachCoordinatorFor, type AutoAttachCoordinator, type AutoAttachDebuggee } from "./AutoAttachCoordinator.ts";
@@ -115,7 +115,7 @@ export const createControlSessions = (deps: {
         throw new PreviewAutomationDebuggerAttachedError({ webContentsId: wc.id });
       }
       const webContentsId = wc.id;
-      const wcDebugger = debuggerThatMarksKeys(wc);
+      const wcDebugger = debuggerThatMarksInput(wc);
       let closed = false;
       // Console eviction retains strong debugger handles; coalesce releases to at most one in-flight + one queued.
       let releaseInFlight = false;

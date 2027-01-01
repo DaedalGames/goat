@@ -6,7 +6,9 @@ export const appAddress = (appId: string): string => "https://" + appId + ".goat
 
 export type AddressMask = (text: string) => string;
 
-export const addressMask = (real: ReadonlyArray<string>, shown: string): AddressMask => (text) => (real.some((start) => text.startsWith(start)) ? shown : text);
+/** Replaces every address that starts like one of the real ones, also in the middle of a text. */
+export const addressMask = (real: ReadonlyArray<string>, shown: string): AddressMask => (text) =>
+  real.reduce((left, start) => left.split(start).map((part, n) => (n === 0 ? part : shown + part.replace(/^[^\s"'<>]*/u, ""))).join(""), text);
 
 function masked(value: unknown, mask: AddressMask): unknown {
   if (typeof value === "string") return mask(value);

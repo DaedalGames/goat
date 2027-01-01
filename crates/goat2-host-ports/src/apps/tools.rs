@@ -164,7 +164,11 @@ impl AppsHub {
         let id = app_id.to_owned();
         let find = move |hub: &Self| {
             let app = hub.store.get(&id).map_err(|_| not_available(caller))?;
-            let may = app.manifest.ui.is_some() && app.permissions.allows(caller);
+            // Only an app without the network and without rows in the sidebar has a page of its own in the desktop app.
+            let ui = app.manifest.ui.as_ref();
+            let has_own_page =
+                ui.is_some_and(|ui| ui.sidebar.is_none()) && !app.permissions.network;
+            let may = has_own_page && app.permissions.allows(caller);
             may.then_some(()).ok_or_else(|| not_available(caller))
         };
         self.blocking(find).await
