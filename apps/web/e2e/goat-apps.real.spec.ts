@@ -1,107 +1,22 @@
 // discipline-allow: test-no-duplicate-sibling-file The only suite with the public apps on a real host. The others here run other features.
 // discipline-allow: test-bloat-ratio It proves host, window and two published apps together, which no unit suite can.
 // GOAT Apps end to end: the built web app, a real host on an empty data folder, and the two public apps at their pinned commits.
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
-import { _electron, expect, test as base, type Browser, type BrowserContextOptions, type Frame, type Page } from "@playwright/test";
+import { _electron, expect, type Frame, type Page } from "@playwright/test";
 import { AGENT, AppsRig, prompt, type AgentAnswer } from "./support/goatAppsHost.ts";
+import { type App, CANVAS, canvasSaved, frameOf, frameSelector, goat, hub, install, localApp, newWindow, NOVEL, openTab, ready, shot, test } from "./support/goatApps.ts";
 
-type App = { readonly id: string; readonly name: string; readonly repoUrl: string; readonly commitSha: string };
-const CANVAS: App = { id: "goat-canvas", name: "GOAT Canvas", repoUrl: "https://github.com/goat-si/goat-canvas", commitSha: "9559ecbf28202a21d410ec4f3f15d07d703df015" };
 const OLDER_CANVAS = "505c6253089a5019d3508316af9a3fa717702866";
-const NOVEL: App = { id: "goat-novel", name: "GOAT Novel", repoUrl: "https://github.com/goat-si/goat-novel", commitSha: "f6771f11af89dc5630ec8436922c156a30ba5992" };
 const NO_SUCH_COMMIT = "0123456789abcdef0123456789abcdef01234567";
-const SHOTS = join(import.meta.dirname, ".results/goat-apps-shots");
 
-const test = base.extend<{ rig: AppsRig; browserOn: (system: "light" | "dark") => Promise<Browser> }>({
-  rig: async ({}, use) => {
-    const rig = new AppsRig(process.env.GOAT2_E2E_BESIDE ? "beside" : "run");
-    await rig.start();
-    await use(rig);
-    await rig.stop();
-  },
-  // Playwright's own light or dark mode would win over GOAT's setting inside the apps, so the browser itself has the system's.
-  browserOn: async ({ playwright, launchOptions }, use) => {
-    let browser: Browser | undefined;
-    await use(async (system) => browser = await playwright.chromium.launch({ ...launchOptions, args: system === "dark" ? ["--blink-settings=preferredColorScheme=0"] : [] }));
-    await browser?.close();
-  },
-});
-
-async function install(rig: AppsRig, ...apps: readonly App[]) {
-  for (const { repoUrl, commitSha } of apps) {
-    expect((await rig.rpc("install_github", { repoUrl, commitSha })).json).toMatchObject({ app: { source: { commitSha } } });
-  }
-}
 const installedIds = async (rig: AppsRig) => ((await rig.rpc("list")).json.apps as Installed[]).map((app) => app.manifest.id).sort();
 
-interface AppStorage {
-  getWithRev(key: string): Promise<{ value: string; rev: number } | null>;
-  set(key: string, value: string, options: object): Promise<{ rev: number }>;
-  keys(prefix: string): Promise<string[]>;
-}
-declare global {
-  interface Window { goat: { storage: AppStorage } }
-}
 type Installed = { readonly manifest: { readonly id: string } };
 
-async function goat(page: Page, rig: AppsRig) {
-  await page.addInitScript((config) => { if (window === window.top) Object.assign(window, { goat2Host: config }); }, rig.windowConfig);
-  await page.goto(rig.webUrl);
-  await page.getByRole("button", { name: /Continue without signing in|로그인 없이/ }).click();
-  await page.locator("[data-rail-apps]").waitFor();
-}
-async function newWindow(browser: Browser, rig: AppsRig, options: BrowserContextOptions = {}) {
-  const page = await (await browser.newContext({ viewport: { width: 1440, height: 900 }, ...options })).newPage();
-  await goat(page, rig);
-  return page;
-}
-const hub = (page: Page) => page.locator("[data-rail-apps]").click();
-const frameSelector = (app: App) => 'iframe[data-goat-app-frame="' + app.id + '"]';
-/** The page of the app itself, which a host may wrap in a page of its own. */
-const frameOf = (page: Page, app: App) => pageIn(page, frameSelector(app) + '[data-shown="true"]');
-async function pageIn(page: Page, selector: string): Promise<Frame> {
-  await page.locator(selector).waitFor();
-  const outer = await (await page.locator(selector).elementHandle())?.contentFrame();
-  if (!outer) throw new Error("the app has no frame");
-  let found: Frame | undefined;
-  await expect.poll(async () => {
-    for (const frame of [outer, ...outer.childFrames()]) if (await frame.evaluate(() => "goat" in window)) found = frame;
-    return found !== undefined;
-  }).toBe(true);
-  return found!;
-}
-/** Whether an app is drawn dark, and whether it is still the page that was asked before. */
-const look = (frame: Frame) => frame.evaluate(() => {
-  const asked = window as Window & { asked?: boolean };
-  const isSamePage = asked.asked === true;
-  asked.asked = true;
-  const clear = (element: Element) => getComputedStyle(element).backgroundColor === "rgba(0, 0, 0, 0)";
-  let drawn: Element | null = document.elementFromPoint(3, innerHeight / 2);
-  while (drawn && clear(drawn)) drawn = drawn.parentElement;
-  const pixel = new OffscreenCanvas(1, 1).getContext("2d")!;
-  pixel.fillStyle = getComputedStyle(drawn ?? document.body).backgroundColor;
-  pixel.fillRect(0, 0, 1, 1);
-  const [red, green, blue] = pixel.getImageData(0, 0, 1, 1).data;
-  return { isDark: red! + green! + blue! < 384, isSamePage };
-});
-async function openTab(page: Page, app: App): Promise<Frame> {
-  await hub(page);
-  await page.locator('[data-sidebar-app="' + app.id + '"]').click();
-  return ready(await frameOf(page, app), app);
-}
-async function ready(frame: Frame, app: App) {
-  await frame.locator(app.id === CANVAS.id ? '[data-layer-id="demo-hero"]' : ".app").first().waitFor();
-  return frame;
-}
 const stored = (frame: Frame, key: string) => frame.evaluate((name) => window.goat.storage.getWithRev(name), key);
 const storedKeys = (frame: Frame, prefix = "") => frame.evaluate((start) => window.goat.storage.keys(start), prefix);
-async function shot(page: Page, name: string) {
-  mkdirSync(SHOTS, { recursive: true });
-  await page.screenshot({ path: join(SHOTS, name + ".png"), animations: "disabled" });
-}
-const canvasSaved = (frame: Frame) => expect(frame.getByTestId("save-status")).toHaveText("Saved");
 /** Changes the text of a layer the way a person does. */
 async function retype(frame: Frame, old: string | RegExp, text: string) {
   const layer = frame.locator("[data-layer-id]", { hasText: old }).last();
@@ -178,77 +93,7 @@ test.describe("installing", () => {
   });
 });
 
-/** A small app in a folder of its own, for what the public apps do not do. */
-function localApp(rig: AppsRig, id: string, change: (manifest: Record<string, any>) => void = () => {}) {
-  const path = join(rig.dir, "apps", id);
-  mkdirSync(join(path, "dist"), { recursive: true });
-  const manifest: Record<string, any> = {
-    schemaVersion: 1, id, slug: id.replaceAll("-", "_"), name: "Notes " + id, description: "Notes of this test.", version: "0.1.0", minGoatVersion: "0.1.5", level: 1,
-    runtime: { entry: "dist/index.html", bundleMaxBytes: 1_000_000, wasm: false },
-    ui: { slots: ["rail", "sidebar", "right_dock", "tab"], defaultSlot: "right_dock", icon: "apps" },
-    permissions: { storage: true, composerChip: true, network: false, localAgent: true, bots: false, externalAcp: false },
-    mcp: { namespace: "app." + id.replaceAll("-", "_"), tools: [{ name: "echo", description: "Says it back.", readOnly: true, inputSchema: { type: "object", properties: { text: { type: "string" } }, additionalProperties: false } }] },
-  };
-  change(manifest);
-  writeFileSync(join(path, "goat-app.json"), JSON.stringify(manifest));
-  writeFileSync(join(path, "dist/index.html"), "<!doctype html><title>Notes</title><main class='app'>Notes</main><script>goat.tools.handle('echo', args => ({ said: args.text }))</script>");
-  return { path, edit: (file: string, next: (text: string) => string) => writeFileSync(join(path, file), next(readFileSync(join(path, file), "utf8"))) };
-}
-
 test.describe("places", () => {
-  for (const system of ["light", "dark"] as const) {
-    test("both apps draw in the rail, the sidebar and the right dock, and follow GOAT's mode on a " + system + " system", async ({ browserOn, rig }) => {
-      await install(rig, CANVAS, NOVEL);
-      const { path } = localApp(rig, "panel", (manifest) => { manifest.ui.sidebar = { mode: "micro_frame", entry: "dist/panel.html" }; });
-      writeFileSync(join(path, "dist/panel.html"), "<!doctype html><style>body { background: white } @media (prefers-color-scheme: dark) { body { background: black } }</style>Notes");
-      const installed = await rig.rpc("install_local", { path, bundleId: (await rig.rpc("preview_local", { path })).json.bundleId });
-      expect(installed.status, JSON.stringify(installed.json)).toBe(200);
-      await rig.rpc("pin_rail", { appId: "panel", slot: "sidebar", pinned: true });
-      const page = await newWindow(await browserOn(system), rig, { colorScheme: null });
-      for (const app of [CANVAS, NOVEL]) {
-        await openTab(page, app);
-        await shot(page, "tab-" + app.id + "-" + system);
-      }
-      await hub(page);
-      await page.locator('[data-sidebar-app="goat-canvas"]').waitFor();
-      await page.locator("[data-goat-apps-sidebar] >> text=GOAT Apps").first().click();
-      await page.locator('[data-installed-app="goat-novel"] [data-sidebar-pin]').click();
-      await expect(page.locator('[data-installed-app="goat-novel"] [data-sidebar-pin]')).toHaveAttribute("aria-pressed", "true");
-      await expect(page.locator('[data-installed-app="goat-canvas"] [data-sidebar-pin]')).toHaveCount(0);
-      for (const app of [CANVAS, NOVEL]) {
-        await page.getByRole("button", { name: /More & customize rail/ }).click();
-        await page.locator('[data-rail-app-pin="' + app.id + '"]').click();
-        await expect(page.locator('[data-rail-app-pin="' + app.id + '"]')).toHaveAttribute("aria-pressed", "true");
-        await page.keyboard.press("Escape");
-        await page.locator('[data-rail-app="' + app.id + '"]').click();
-        await ready(await frameOf(page, app), app);
-        const toDock = page.locator('[data-goat-app-slot="tab"]').getByRole("button", { name: "Right dock" });
-        if (await toDock.isVisible()) await toDock.click();
-        await expect(page.locator('[data-goat-app-slot="right_dock"]')).toBeVisible();
-        const drawn = await ready(await frameOf(page, app), app);
-        if (app === CANVAS) await canvasSaved(drawn);
-        const list = page.locator("[data-sidebar-apps] > button");
-        if (await list.getAttribute("aria-expanded") === "false") await list.click();
-        await expect(page.locator("[data-sidebar-apps] [data-sidebar-item]").first()).toContainText("창문에 남은 파도");
-        await shot(page, "dock-" + app.id + "-" + system);
-      }
-      // GOAT's setting decides for every open page, whatever the system has, and none of them loads again.
-      const inDock = async () => [await frameOf(page, NOVEL), await pageIn(page, ".goat-sidebar-panel iframe")];
-      for (const [place, open] of [["dock", inDock], ["tab", async () => [await openTab(page, CANVAS)]]] as const) {
-        const pages = await open();
-        for (const frame of pages) await look(frame);
-        for (const [mode, isDark] of [["Light", false], ["Dark", true], ["System", system === "dark"]] as const) {
-          await page.getByRole("button", { name: "Account and settings" }).click();
-          await page.getByRole("menuitemradio", { name: mode }).click();
-          await page.keyboard.press("Escape");
-          for (const frame of pages) await expect.poll(() => look(frame)).toEqual({ isDark, isSamePage: true });
-          await shot(page, place + "-goat-" + mode.toLowerCase() + "-on-" + system);
-        }
-      }
-      await page.context().close();
-    });
-  }
-
   test("an app survives closing, opening again, another thread, a reload, a narrow window and Korean", async ({ browser, rig }) => {
     await install(rig, NOVEL);
     const threads = ["First thread", "Second thread"];
