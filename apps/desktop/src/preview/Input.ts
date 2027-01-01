@@ -1,9 +1,9 @@
 import { isAppContents } from "../appPages/appPageContents.ts";
+import { forwardCommand, isReload, shortcutsOf } from "../appPages/appPageShortcuts.ts";
 import type { AgentKeyboardShield } from "./AgentKeyboardShield.ts";
 import { createBackgroundPointerGuard } from "./backgroundPointerGuard.ts";
 import { isInputOverCdp, PERSON_ACTS } from "./cdpInput.ts";
 import { popupMouseInput } from "./previewGuest.ts";
-import { matchesKeybindingShortcut } from "@goat2/client/keybinding-shortcut";
 import {
   HUMAN_INPUT_CHANNEL,
   PAGE_UNHANDLED_SHORTCUT_CHANNEL,
@@ -14,6 +14,7 @@ import { attempt } from "./ManagerErrors.ts";
 import type { PreviewForwardedShortcut } from "./previewContracts.ts";
 import { isPreviewEditingShortcut } from "./previewEditingShortcut.ts";
 import type { PreviewPort } from "./previewPort.ts";
+import { findForwardedShortcut, keysOf } from "./previewForwardedShortcut.ts";
 import { isPreviewHardReloadShortcut } from "./previewHardReload.ts";
 import { isPreviewRefreshShortcut } from "./previewRefresh.ts";
 import type { TabStore } from "./TabLife.ts";
@@ -450,34 +451,14 @@ export const createGuestInput = (deps: {
   };
   const syncMenuShortcuts = (contents: Electron.WebContents, input: Electron.Input): void => {
     if (input.type !== "keyDown" || (!input.meta && !input.control && isImeComposingInput(input))) return;
-    // GOAT's menu works in the page of an app, such as its zoom. A key that GOAT forwards must not act twice, and a reload
-    // would cost the person what is open.
-    if (isAppContents(contents)) {
-      const isHeldBack = forwardedCommandOf(input, contents) !== undefined || isPreviewRefreshShortcut(input, hostPlatform) || isPreviewHardReloadShortcut(input, hostPlatform);
-      return applyIgnoreMenuShortcuts(contents, isHeldBack);
-    }
+    if (isAppContents(contents)) return applyIgnoreMenuShortcuts(contents, forwardedCommandOf(input, contents) !== undefined || isReload(input, hostPlatform));
     applyIgnoreMenuShortcuts(
       contents,
       !isPreviewEditingShortcut(input, hostPlatform) || !holdsKeyboardFocus(contents),
     );
   };
-  const findForwardedShortcut = (keys: Parameters<typeof matchesKeybindingShortcut>[0], among = forwardedShortcuts) =>
-    !(
-      hostPlatform !== "darwin" &&
-      keys.ctrlKey &&
-      keys.altKey &&
-      /^(?:[^a-zA-Z0-9]|Dead)$/u.test(keys.key)
-    ) &&
-    among.find(({ shortcut }) =>
-      matchesKeybindingShortcut(keys, shortcut, hostPlatform === "darwin" ? "MacIntel" : hostPlatform),
-    );
-
-  /** The address bar, the search and the zoom of a browser tab are nothing that an app has. Their keys are its own. */
   const forwardedCommandOf = (input: Electron.Input, wc: Electron.WebContents) =>
-    findForwardedShortcut(
-      { key: input.key, code: input.code, metaKey: input.meta, ctrlKey: input.control, shiftKey: input.shift, altKey: input.alt },
-      isAppContents(wc) ? forwardedShortcuts.filter(({ command }) => !command.startsWith("preview.")) : forwardedShortcuts,
-    );
+    findForwardedShortcut(keysOf(input), shortcutsOf(wc, forwardedShortcuts), hostPlatform);
 
   /** Hands a shortcut of GOAT that the person pressed in a page to the window around it. Whether the key was one. */
   const passShortcut = (event: Electron.Event, input: Electron.Input, wc: Electron.WebContents): boolean => {
@@ -485,9 +466,9 @@ export const createGuestInput = (deps: {
     const host = wc.hostWebContents;
     const forwarded = input.type === "keyDown" && host && !host.isDestroyed() && holdsKeyboardFocus(wc) && forwardedCommandOf(input, wc);
     if (!forwarded || !host) return false;
-    if (pageFirstShortcuts.has(forwarded.command)) return true;
+    if (!isAppContents(wc) && pageFirstShortcuts.has(forwarded.command)) return true;
     event.preventDefault();
-    if (!input.isAutoRepeat) forwardPreviewCommand(host, forwarded.command);
+    if (!input.isAutoRepeat) forwardCommand(host, wc, forwarded.command);
     return true;
   };
 
@@ -645,7 +626,7 @@ export const createGuestInput = (deps: {
         event.preventDefault();
         const host = wc.hostWebContents;
         const forwarded = input.type === "keyDown" && !input.isAutoRepeat && forwardedCommandOf(input, wc);
-        if (forwarded && host && !host.isDestroyed()) forwardPreviewCommand(host, forwarded.command);
+        if (forwarded && host && !host.isDestroyed()) forwardCommand(host, wc, forwarded.command);
         return;
       }
       if (isAgentInjectingInput(tabId)) return;
@@ -689,7 +670,7 @@ export const createGuestInput = (deps: {
         return;
       const keys = decodePageShortcut(input);
       if (keys === undefined) return;
-      const forwarded = findForwardedShortcut(keys);
+      const forwarded = findForwardedShortcut(keys, forwardedShortcuts, hostPlatform);
       if (forwarded && pageFirstShortcuts.has(forwarded.command))
         forwardPreviewCommand(host, forwarded.command);
     };

@@ -234,7 +234,8 @@ describe("the keys of a person in the page of an app", () => {
   it("go to GOAT's menu, except what GOAT forwards and a reload, and a shortcut for browser tabs is the app's", () => {
     const { press } = setup();
     assert.deepEqual(press("b"), { toPage: false, toMenu: false, heard: ["sidebar.toggle"] });
-    assert.deepEqual(press("="), { toPage: true, toMenu: true, heard: [] }, "zoom");
+    assert.deepEqual(press("="), { toPage: false, toMenu: false, heard: ["in"] }, "zoom, which the menu of Linux does not hear from such a page");
+    assert.deepEqual(press("q"), { toPage: true, toMenu: true, heard: [] });
     assert.deepEqual(press("l"), { toPage: true, toMenu: true, heard: [] }, "the address bar of a browser tab");
     assert.deepEqual(press("r"), { toPage: true, toMenu: false, heard: [] }, "a reload would cost the person what is open");
   });
