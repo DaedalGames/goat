@@ -17,9 +17,10 @@ use serde_json::{Value, json};
 
 use super::requests::CallTool;
 use super::sidecar::{SidecarError, SidecarSpec};
-use super::{AppsHub, invalid, refusal, store_refusal};
+use super::{AppsHub, invalid, pictures, refusal, store_refusal};
 use crate::api::{Caller, ErrorCode, SurfaceError};
 use crate::mcp::goat_apps::{DISCOVER, DiscoverArgs, one_path};
+use crate::screen::app_port::AppImage;
 
 /// How long an open frame gets to answer one call.
 const FRAME_PATIENCE: Duration = Duration::from_secs(15);
@@ -78,12 +79,13 @@ pub fn caller_of(
 }
 
 impl AppsHub {
+    /// What an agent gets for a call, and the pictures in it.
     pub async fn dispatch(
         self: &Arc<Self>,
         caller: GoatAppCaller,
         path: &str,
         args: Value,
-    ) -> Result<Value, Box<SurfaceError>> {
+    ) -> Result<(Value, Vec<AppImage>), Box<SurfaceError>> {
         let (path, mut args) = one_path(path, args);
         if path == DISCOVER {
             let DiscoverArgs { query } = serde_json::from_value(args).map_err(invalid)?;
@@ -98,7 +100,7 @@ impl AppsHub {
                     Err(error) => line["note"] = json!(error.message),
                 }
             }
-            return Ok(found);
+            return Ok((found, Vec::new()));
         }
         let path = args["path"].as_str().unwrap_or_default().to_owned();
         let find = move |hub: &Self| {
@@ -109,7 +111,13 @@ impl AppsHub {
             Ok((app.ok_or_else(|| not_available(caller))?, tool.to_owned()))
         };
         let (app, tool) = self.blocking(find).await?;
-        self.call(caller, &app, &tool, args["args"].take()).await
+        let args = args["args"].take();
+        let mut answer = self.call(caller, &app, &tool, args).await?;
+        self.blocking(move |_| {
+            let pictures = pictures::take(&mut answer);
+            Ok((answer, pictures))
+        })
+        .await
     }
 
     /// A tool the person starts in a window, such as the button of an app's rows.

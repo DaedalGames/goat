@@ -150,6 +150,10 @@ The plan was audited three times by a reviewer who did not write it (3 P1, then 
   and body with 409 `used_elsewhere`. A name of the webhook in the body makes it another request.
 - 200 means taken, with `repeated: true` when it was taken before. 401, 404 and 409 will not change by trying again. 429
   and 503 say in `Retry-After` when to try again.
+- A tool of any app can answer with pictures, as an image block of MCP or as a field that holds only a data URL. An agent
+  gets up to 6 PNG or JPEG pictures of one answer as images, made smaller when a side is longer than 2000 pixels, and a
+  line about each where it was. GOAT reads a picture of up to 10 MB and 64 megapixels. What it leaves out is named in the
+  same place with the reason.
 
 ## Active Branches/SHAs
 

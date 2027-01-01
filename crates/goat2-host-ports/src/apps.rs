@@ -6,6 +6,7 @@
 mod agents;
 mod configure;
 mod manage;
+mod pictures;
 pub mod remote;
 mod requests;
 pub mod secrets;

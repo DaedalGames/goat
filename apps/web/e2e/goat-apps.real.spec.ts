@@ -484,6 +484,15 @@ test.describe("agents", () => {
     expect(patched!.ok, said(patched)).toBe(true);
     await expect(app.locator("[data-layer-id]", { hasText: /^Agent was here$/ })).toBeVisible();
     await shot(page, "agent-edit");
+    // The agent sees the change as a picture, and its text only names that picture.
+    const [drawn] = await rig.tell(threadId, [{ path: "app.goat_canvas.screenshot", args: { id } }]);
+    const { content } = JSON.parse(drawn!.text) as { content: ReadonlyArray<{ type: string; text?: string; data?: string }> };
+    expect(content.map((part) => part.type), said(drawn)).toEqual(["text", "image"]);
+    expect(content[0]!.text).toContain("imageRef");
+    expect(content[0]!.text).not.toContain("base64");
+    const picture = Buffer.from(content[1]!.data!, "base64");
+    expect(picture.subarray(1, 4).toString()).toBe("PNG");
+    writeFileSync(join(SHOTS, "agent-sees.png"), picture);
     await rig.tell(threadId, [{ path: "goat_apps.manage", args: { action: "open", args: { appId: "goat-novel", slot: "tab" }, clientRequestId: "open-2" } }]);
     const novel = await ready(await frameOf(page, NOVEL), NOVEL);
     const [read] = await rig.tell(threadId, [{ path: "app.goat_novel.read_chapter", args: { chapterIndex: 1 } }]);

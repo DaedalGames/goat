@@ -121,7 +121,14 @@ pub(crate) async fn dispatch(
         _ => match hub(host) {
             Ok(apps) => {
                 let who = who(host, caller).await;
-                Ok(answer(apps.dispatch(who, path, args).await))
+                Ok(match apps.dispatch(who, path, args).await {
+                    Ok((value, images)) => SurfaceResult::Ok {
+                        value,
+                        meta: None,
+                        images,
+                    },
+                    Err(refused) => (*refused).into(),
+                })
             }
             Err(gone) => Err((*gone).into()),
         },
