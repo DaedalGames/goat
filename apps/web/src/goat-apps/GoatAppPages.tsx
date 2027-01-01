@@ -84,7 +84,7 @@ function LoadedAppPage({ page }: { readonly page: AppPage }) {
         </div>
       ) : openRender && resolvedRenderSrc && appViews(page) ? (
         <div key={openRender.frameGeneration} ref={attachView} className="goat-app-iframe goat-app-view" data-goat-app-frame={app.manifest.id}
-          data-shown={shown ? "true" : "false"} role="group" aria-label={app.manifest.name}/>
+          data-shown={shown ? "true" : "false"} role="group" tabIndex={0} aria-label={app.manifest.name}/>
       ) : openRender && resolvedRenderSrc ? (
         <iframe key={openRender.frameGeneration} ref={attachFrame}
           className="goat-app-iframe" data-goat-app-frame={app.manifest.id}

@@ -37,9 +37,26 @@ export function attachAppPageView(views: AppPageViews, slot: HTMLElement, reques
     if (event.source !== window || data?.type !== PORT || data.page !== page) return;
     window.dispatchEvent(new MessageEvent("message", { source, origin: "null", data: { type: "goat.bridge.hello", bridges: data.bridges }, ports: [...event.ports] }));
   };
+  // Tab goes through the slot into the page. Any other way to the slot, such as a dialog that gives the focus back, does not.
+  let leaving = false;
+  let tab: { readonly backward: boolean } | null = null;
+  const onKey = (event: KeyboardEvent) => {
+    if (event.key !== "Tab") return;
+    tab = { backward: event.shiftKey };
+    setTimeout(() => { tab = null; }, 0);
+  };
+  const onFocus = () => {
+    if (tab && free && !leaving) views.tabIn(page, tab.backward);
+  };
   const stopEvents = views.onEvent((event) => {
     if (event.page !== page) return;
     if (event.type === "load") frame.dispatchEvent(new Event("load"));
+    if (event.type === "tabOut") {
+      leaving = true;
+      slot.focus({ preventScroll: true });
+      leaving = false;
+      views.tabOn(page, event.backward);
+    }
     if (event.type === "picture" && !free) slot.style.backgroundImage = event.picture ? "url(" + event.picture + ")" : "";
   });
   // Chromium says "visible" only when it can guarantee that nothing lies over the slot, whatever drew it. Anything it
@@ -54,6 +71,8 @@ export function attachAppPageView(views: AppPageViews, slot: HTMLElement, reques
   const moved = new ResizeObserver(() => { if (free) place(); });
   const again = setInterval(() => { if (free) place(); }, SAY_AGAIN_MS);
   window.addEventListener("message", onPort);
+  window.addEventListener("keydown", onKey, true);
+  slot.addEventListener("focus", onFocus);
   void views.open(request).then(() => {
     seen.observe(slot);
     moved.observe(slot);
@@ -64,6 +83,8 @@ export function attachAppPageView(views: AppPageViews, slot: HTMLElement, reques
     moved.disconnect();
     stopEvents();
     window.removeEventListener("message", onPort);
+    window.removeEventListener("keydown", onKey, true);
+    slot.removeEventListener("focus", onFocus);
     views.close(page);
     detach?.();
   };

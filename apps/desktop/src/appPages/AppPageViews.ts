@@ -3,7 +3,7 @@
 // shows only while the window keeps saying that its rectangle is free.
 import { randomBytes } from "node:crypto";
 import type { BrowserWindow, IpcMain, IpcMainEvent, Session, WebContents, WebContentsView, WebContentsViewConstructorOptions } from "electron";
-import { APP_PAGE_CLOSE, APP_PAGE_EVENT, APP_PAGE_HELLO, APP_PAGE_OPEN, APP_PAGE_PLACE, APP_PAGE_PORT } from "./channels.ts";
+import { APP_PAGE_CLOSE, APP_PAGE_EDGE, APP_PAGE_EVENT, APP_PAGE_HELLO, APP_PAGE_OPEN, APP_PAGE_PLACE, APP_PAGE_PORT, APP_PAGE_TAB_IN, APP_PAGE_TAB_ON } from "./channels.ts";
 import type { PreviewManager } from "../preview/Manager.ts";
 import { runtimeTabIdFor } from "../preview/automation/AutomationPortsContract.ts";
 import { addressMask, appAddress } from "./appPageAddress.ts";
@@ -60,7 +60,12 @@ export function clipToWindow(rect: AppPagePlace["rect"], zoom: number, size: { r
 }
 
 const shellPage = ({ url, allowForms }: AppPageRequest) =>
-  '<!doctype html><meta charset="utf-8"><style>html,body,iframe{margin:0;border:0;width:100%;height:100%;display:block}</style><iframe sandbox="allow-scripts' + (allowForms ? " allow-forms" : "") + '" referrerpolicy="no-referrer" src="' + url.replaceAll("&", "&amp;").replaceAll('"', "&quot;") + '"></iframe>';
+  '<!doctype html><meta charset="utf-8"><style>html,body,iframe{margin:0;border:0;width:100%;height:100%;display:block}body{overflow:hidden}i{position:fixed;outline:0}</style><i id="start" tabindex="0"></i><iframe sandbox="allow-scripts' + (allowForms ? " allow-forms" : "") + '" referrerpolicy="no-referrer" src="' + url.replaceAll("&", "&amp;").replaceAll('"', "&quot;") + '"></iframe><i id="end" tabindex="0"></i>';
+
+/** From where the focus is to the next place of that document, as the person's own Tab goes. */
+function pressTab(contents: WebContents, backward: boolean) {
+  for (const type of ["keyDown", "keyUp"] as const) contents.sendInputEvent({ type, keyCode: "Tab", modifiers: backward ? ["shift"] : [] });
+}
 
 export function createAppPageViews(deps: AppPageViewsDeps) {
   const { session, ipcMain } = deps;
@@ -204,10 +209,32 @@ export function createAppPageViews(deps: AppPageViewsDeps) {
   ipcMain.on(APP_PAGE_PLACE, (event: IpcMainEvent, to: AppPagePlace) => {
     if (deps.trustedInvoke(event)) place(event.sender, to);
   });
-  ipcMain.on(APP_PAGE_HELLO, (event: IpcMainEvent, hello: { readonly bridges: readonly string[] }) => {
+  /** The page that a message came from, if GOAT's own document around the app sent it. */
+  const shellOf = (event: IpcMainEvent): Page | undefined => {
     const page = byContents.get(event.sender.id);
     const isShell = page !== undefined && event.senderFrame === event.sender.mainFrame && event.senderFrame?.url === page.shell;
-    if (!isShell || page.owner.isDestroyed()) return event.ports.forEach((port) => port.close());
+    return isShell && !page.owner.isDestroyed() ? page : undefined;
+  };
+  ipcMain.on(APP_PAGE_TAB_IN, (event: IpcMainEvent, id: string, backward: boolean) => {
+    const page = deps.trustedInvoke(event) ? pages.get(keyOf(event.sender, id)) : undefined;
+    if (!page?.shown || !page.owner.isFocused()) return;
+    page.view.webContents.focus();
+    page.view.webContents.send(APP_PAGE_TAB_IN, backward === true);
+  });
+  ipcMain.on(APP_PAGE_TAB_ON, (event: IpcMainEvent, id: string, backward: boolean) => {
+    if (deps.trustedInvoke(event) && pages.has(keyOf(event.sender, id)) && event.sender.isFocused()) pressTab(event.sender, backward === true);
+  });
+  ipcMain.on(APP_PAGE_EDGE, (event: IpcMainEvent, at: { readonly way: "in" | "out"; readonly backward: boolean }) => {
+    const page = shellOf(event);
+    // An agent's Tab gets here too. It has no real focus, and must not move that of the person.
+    if (!page?.shown || !event.sender.isFocused()) return;
+    if (at.way === "in") return pressTab(event.sender, at.backward);
+    page.owner.focus();
+    tell(page, { page: page.request.page, type: "tabOut", backward: at.backward });
+  });
+  ipcMain.on(APP_PAGE_HELLO, (event: IpcMainEvent, hello: { readonly bridges: readonly string[] }) => {
+    const page = shellOf(event);
+    if (!page) return event.ports.forEach((port) => port.close());
     page.owner.postMessage(APP_PAGE_PORT, { page: page.request.page, bridges: hello.bridges }, event.ports);
   });
 

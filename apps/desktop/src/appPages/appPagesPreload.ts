@@ -1,6 +1,6 @@
 // What GOAT's own window can do with the pages of apps. A port cannot go through the context bridge, so it comes as a message.
 import type { IpcRenderer } from "electron";
-import { APP_PAGE_CLOSE, APP_PAGE_EVENT, APP_PAGE_OPEN, APP_PAGE_PLACE, APP_PAGE_PORT } from "./channels.ts";
+import { APP_PAGE_CLOSE, APP_PAGE_EVENT, APP_PAGE_OPEN, APP_PAGE_PLACE, APP_PAGE_PORT, APP_PAGE_TAB_IN, APP_PAGE_TAB_ON } from "./channels.ts";
 
 export interface AppPageRequest {
   readonly page: string;
@@ -17,11 +17,14 @@ export interface AppPagePlace {
   /** GOAT draws nothing over the rectangle. Main shows the page only for a moment after it last heard this. */
   readonly free: boolean;
 }
-export type AppPageEvent = { readonly page: string } & ({ readonly type: "load" } | { readonly type: "gone" } | { readonly type: "picture"; readonly picture: string | null });
+export type AppPageEvent = { readonly page: string } & ({ readonly type: "load" } | { readonly type: "tabOut"; readonly backward: boolean } | { readonly type: "gone" } | { readonly type: "picture"; readonly picture: string | null });
 export interface AppPagesBridge {
   readonly open: (request: AppPageRequest) => Promise<boolean>;
   readonly close: (page: string) => void;
   readonly place: (place: AppPagePlace) => void;
+  /** Moves the person from the slot into the page, and on from the slot to what comes after it. */
+  readonly tabIn: (page: string, backward: boolean) => void;
+  readonly tabOn: (page: string, backward: boolean) => void;
   readonly onEvent: (listener: (event: AppPageEvent) => void) => () => void;
 }
 
@@ -34,6 +37,8 @@ export function appPagesBridge(ipc: Pick<IpcRenderer, "invoke" | "send" | "on" |
       open: (request: AppPageRequest) => ipc.invoke(APP_PAGE_OPEN, request) as Promise<boolean>,
       close: (page: string) => ipc.send(APP_PAGE_CLOSE, page),
       place: (place: AppPagePlace) => ipc.send(APP_PAGE_PLACE, place),
+      tabIn: (page: string, backward: boolean) => ipc.send(APP_PAGE_TAB_IN, page, backward),
+      tabOn: (page: string, backward: boolean) => ipc.send(APP_PAGE_TAB_ON, page, backward),
       onEvent: (listener: (event: AppPageEvent) => void) => {
         const heard = (_event: unknown, event: AppPageEvent) => listener(event);
         ipc.on(APP_PAGE_EVENT, heard);

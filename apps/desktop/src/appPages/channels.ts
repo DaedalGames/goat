@@ -4,6 +4,11 @@ export const APP_PAGE_CLOSE = "goat2:app-page-close";
 export const APP_PAGE_PLACE = "goat2:app-page-place";
 /** From the page around an app to main: the one port that the app made for GOAT. */
 export const APP_PAGE_HELLO = "goat2:app-page-hello";
+/** Tab reached the slot of a page in GOAT's window, or Tab goes on there from the slot. */
+export const APP_PAGE_TAB_IN = "goat2:app-page-tab-in";
+export const APP_PAGE_TAB_ON = "goat2:app-page-tab-on";
+/** From the page around an app to main: Tab stands at one of its two edges, on its way in or out. */
+export const APP_PAGE_EDGE = "goat2:app-page-edge";
 /** From main to GOAT's window. */
 export const APP_PAGE_PORT = "goat2:app-page-port";
 export const APP_PAGE_EVENT = "goat2:app-page-event";
