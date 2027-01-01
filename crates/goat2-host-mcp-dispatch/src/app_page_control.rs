@@ -40,7 +40,7 @@ impl AppPages {
 
 /// The run that works in a thread now, if the batch that asks is its own. One that is being stopped, or whose thread is
 /// archived, starts nothing more.
-fn caller(host: &Host, thread: &ThreadId) -> Option<Caller> {
+pub(crate) fn caller(host: &Host, thread: &ThreadId) -> Option<Caller> {
     let runtime = host.runtime_of(thread)?;
     let run_id = runtime.active_run.clone()?;
     let card = host.store().card(thread)?;
