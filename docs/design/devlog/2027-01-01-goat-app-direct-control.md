@@ -106,13 +106,12 @@ processes below. These fixes were not reviewed again.
 - A desktop that joins a host which runs already can disagree with it about the switch. Agents are then refused, or hear of a way into
   the page that does not work.
 - Whether pages of different apps share a process, so that the crash of one ends the other. Two apps with views were not open at once.
-
 - Touch and pen are untested. Main looks for the mouse and the keys of the person only.
 - With a web server for development (`GOAT2_WEB_URL`) the views do not load.
 - Whether a select box or a file field that an agent presses opens a menu of the system, which could take the keyboard.
 
 - A page has to live on for a few seconds after it was closed or left, until its writes are quiet. Today an edit that Canvas answered with
-  ok is lost when its page ends at once, with an iframe and with a view (the view was not tried). The fix for iframes is built in another
+  ok is lost when its page ends at once. That was measured with an iframe, and nothing in a view prevents it. The fix for iframes is built in another
   lane. Main ends a view in `end` in `AppPageViews.ts`, and has to wait for the same signal there. The wait needs a limit, and such a page
   is hidden, reaches no agent and has no keyboard.
 
