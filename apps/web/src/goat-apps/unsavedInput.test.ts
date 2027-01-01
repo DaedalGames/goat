@@ -22,9 +22,9 @@ it("takes what the person typed for stored only after a write of their own", asy
 
 it("says until when the last change may still have to be stored", async () => {
   vi.useFakeTimers();
-  let at = 0;
+  let at = 0, refused = false;
   const left = () => at - Date.now();
-  const input = new UnsavedInput(() => {}, (until) => { at = until; });
+  const input = new UnsavedInput(() => {}, (until, isRefused) => { at = until; refused = isRefused; });
   input.input(false);
   expect(at, "a press alone changes nothing").toBe(0);
   input.callStarts();
@@ -42,13 +42,13 @@ it("says until when the last change may still have to be stored", async () => {
   expect(left()).toBe(2_500);
   input.write("doc", Promise.resolve({ ok: false }));
   await vi.advanceTimersByTimeAsync(0);
-  expect(left(), "refused, so it is not stored").toBe(Infinity);
+  expect([left(), refused], "a longer wait does not store it").toEqual([2_500, true]);
   input.write("doc", Promise.resolve({ ok: false, code: "conflict", conflictKey: "conflict/doc/1" }));
   await vi.advanceTimersByTimeAsync(0);
-  expect(left()).toBe(2_500);
+  expect([left(), refused]).toEqual([2_500, false]);
   // Lost against another page: the app merges, and has nothing to write when its change is there already.
   await vi.advanceTimersByTimeAsync(1_000);
   input.write("doc", Promise.resolve({ ok: false, code: "conflict" }));
   await vi.advanceTimersByTimeAsync(0);
-  expect(left()).toBe(2_500);
+  expect([left(), refused]).toEqual([2_500, false]);
 });

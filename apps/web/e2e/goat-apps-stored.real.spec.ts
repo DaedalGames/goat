@@ -147,8 +147,25 @@ for (const [how, end] of Object.entries(ENDS)) {
   });
 }
 
-test("an edit that was answered with ok is kept when GOAT quits right after it", async ({ page, rig }) => {
-  test.skip(!rig.desktop, "only the desktop app quits with its host");
+test("a page that still stores after it was closed is the one that the next call gets", async ({ page, rig }) => {
+  const { second, layer } = await twoThreads(page, rig, "on screen");
+  await storedDesign(page, rig, second, layer);
+  const pages = page.locator('[data-goat-app-thread="' + second + '"]');
+  const load = await pages.getAttribute("data-goat-app-load");
+  for (const answer of await ENDS["the person closes the app"](page, rig, second, rename(layer, "Closed and called."))) isOk(answer);
+  await expect(pages).toHaveAttribute("inert");
+  const [found] = await rig.tell(second, [find("Closed and called.")]);
+  isOk(found);
+  expect(found?.text).toContain("Closed and called.");
+  // Longer than any page that ends goes on.
+  await page.waitForTimeout(5_000);
+  await expect(pages).toHaveCount(1);
+  await expect(pages).toHaveAttribute("data-goat-app-load", load!);
+  expect(isInDesign(rig, "Closed and called.")).toBe(true);
+});
+
+// Only the desktop app quits with its host.
+if (process.env.GOAT2_E2E_WINDOW === "electron") test("an edit that was answered with ok is kept when GOAT quits right after it", async ({ page, rig }) => {
   // Out of sight a page takes longest to store, and the host ends about a second after the quit.
   const { second, layer } = await twoThreads(page, rig, "out of sight");
   await storedDesign(page, rig, second, layer);

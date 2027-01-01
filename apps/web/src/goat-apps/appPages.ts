@@ -12,7 +12,7 @@ import { goatAppSurface, goatAppSurfaceId } from "../rightPanelContentTabs.ts";
 import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore.ts";
 import { GOAT2_NEW_THREAD_DRAFT_ID } from "../newThreadDraft.ts";
 import { parseScopedThreadKey } from "../scopedThreadKey.ts";
-import { appPageLimits, appPagesToEnd, MAX_APP_PAGES_OF_OLDER_HOST, type AppPageUse } from "./appPageLimits.ts";
+import { appPageLimits, appPagesToEnd, MAX_APP_PAGES_OF_OLDER_HOST, type AppPageLimits, type AppPageUse } from "./appPageLimits.ts";
 import { goatAppsStore } from "./GoatAppsStore.ts";
 import { hasLostReach, reachOf, type InstalledGoatApp } from "./types.ts";
 import type { Unsaved } from "./unsavedInput.ts";
@@ -91,6 +91,7 @@ interface Use {
   isGone: boolean;
   /** Until when it may still have to store something, and since when nothing else keeps it. */
   settlesAt: number;
+  isRefused: boolean;
   endingAt: number | null;
   /** Tells the host whether the page only finishes, which then gives it no more calls. */
   tellHost: ((finishing: boolean) => Promise<boolean>) | null;
@@ -99,7 +100,7 @@ interface Use {
   isTelling: boolean;
 }
 const uses = new Map<string, Use>();
-const newUse = (): Use => ({ pressedAt: 0, askedAt: Date.now(), usedAt: Date.now(), run: null, unsaved: "no", hadCard: false, archivedAt: null, isDead: false, isGone: false, settlesAt: 0, endingAt: null, tellHost: null, tellLost: null, isTelling: false });
+const newUse = (): Use => ({ pressedAt: 0, askedAt: Date.now(), usedAt: Date.now(), run: null, unsaved: "no", hadCard: false, archivedAt: null, isDead: false, isGone: false, settlesAt: 0, isRefused: false, endingAt: null, tellHost: null, tellLost: null, isTelling: false });
 let loads = 0;
 
 type Cards = Readonly<Record<string, { readonly activeRunId?: unknown; readonly status?: string; readonly archivedAt?: string | null; readonly machine?: unknown } | undefined>>;
@@ -112,6 +113,8 @@ export function askForAppPage(place: string, appId: string): void {
   const id = appPageId(place, appId);
   const use = uses.get(id);
   if (use) use.askedAt = Date.now();
+  // A page that ends goes on then.
+  if (use && use.endingAt !== null) settle();
   if (useAppPages.getState().pages[id]) return;
   const app = goatAppsStore.getSnapshot().installed.find((each) => each.manifest.id === appId);
   if (!app?.manifest.ui) return;
@@ -126,7 +129,7 @@ export function askForAppPage(place: string, appId: string): void {
 
 function loadsAgain(id: string): void {
   const use = uses.get(id);
-  if (use) Object.assign(use, { unsaved: "no", isDead: false, isGone: false, settlesAt: 0 });
+  if (use) Object.assign(use, { unsaved: "no", isDead: false, isGone: false, settlesAt: 0, isRefused: false });
 }
 
 /** Loads a page again with the app as it is now. */
@@ -173,10 +176,10 @@ export function noteUnsavedInput(id: string, load: number, unsaved: Unsaved): vo
   if (unsaved === "no") settle();
 }
 
-export function noteAppPageSettles(id: string, load: number, at: number): void {
+export function noteAppPageSettles(id: string, load: number, at: number, isRefused: boolean): void {
   const use = uses.get(id);
   if (!use || !isLoaded(id, load)) return;
-  use.settlesAt = at;
+  Object.assign(use, { settlesAt: at, isRefused });
   if (use.endingAt !== null) settle();
 }
 
@@ -191,19 +194,23 @@ export function whenAppPageLoses(id: string, tellLost: () => Promise<unknown>): 
   if (use) use.tellLost = tellLost;
 }
 
-const finishedAt = ({ isDead, settlesAt, endingAt }: Use, from: number) => (isDead ? 0 : Math.min(settlesAt, (endingAt ?? from) + FINISH_MS));
+/** A press may have changed something too. GOAT cannot see it, and nobody notices that a closed page waits for it. */
+const PRESS_MS = 2_500;
+const finishedAt = ({ isDead, settlesAt, pressedAt, endingAt }: Use, now: number) =>
+  (isDead ? 0 : Math.min(Math.max(settlesAt, pressedAt + PRESS_MS), (endingAt ?? now) + FINISH_MS));
 
 /** What a page that nothing keeps any more still does. It is out of sight then. */
 function finishOf(id: string, now: number): "runs" | "stored" | "lost" {
   const use = uses.get(id);
   if (!use) return "stored";
-  if (use.endingAt === null) {
-    if (use.isDead || use.settlesAt <= now) return "stored";
-    use.endingAt = now;
-    void use.tellHost?.(true);
+  if (now < finishedAt(use, now)) {
+    if (use.endingAt === null) void use.tellHost?.(true);
+    use.endingAt ??= now;
+    return "runs";
   }
-  if (now < finishedAt(use, now)) return "runs";
-  if (use.settlesAt <= now) return "stored";
+  // An app that stores all the time is never quiet, and all of it is stored.
+  if (use.isDead || (use.settlesAt !== Infinity && !use.isRefused)) return "stored";
+  use.endingAt ??= now;
   const { tellLost } = use;
   if (tellLost) {
     Object.assign(use, { tellLost: null, isTelling: true });
@@ -215,14 +222,15 @@ function finishOf(id: string, now: number): "runs" | "stored" | "lost" {
 /** Somebody wants the page again before it ended. */
 function goesOn(id: string, use: Use): void {
   Object.assign(use, { endingAt: null, tellLost: null, isTelling: false });
-  void use.tellHost?.(false).then((ok) => { if (!ok && uses.get(id) === use) use.isDead = true; });
+  void use.tellHost?.(false).then((isThere) => { if (!isThere && uses.get(id) === use) use.isDead = true; });
 }
 
 /** Waits until every page stored what was done in it last. */
 async function finishPages(): Promise<void> {
   const from = Date.now();
   for (;;) {
-    const left = Math.max(0, ...[...uses.values()].map((use) => finishedAt(use, from))) - Date.now();
+    // Nobody waits for a press here: most change nothing, and the person sees how long a quit takes.
+    const left = Math.max(0, ...[...uses.values()].map((use) => (use.isDead ? 0 : Math.min(use.settlesAt, from + FINISH_MS)))) - Date.now();
     if (left <= 0) return useAppPages.setState({ isSaving: false });
     if (Date.now() - from > UNNOTICED_MS) useAppPages.setState({ isSaving: true });
     await new Promise((resolve) => setTimeout(resolve, Math.min(left, 50)));
@@ -332,70 +340,88 @@ function useOf(page: AppPage): AppPageUse {
   };
 }
 
+/** One look at all pages, and what comes of it. */
+interface Look {
+  readonly now: number;
+  pages: AppPagesState["pages"];
+  ended: AppPagesState["ended"];
+  /** Pages that only store what was done in them last. */
+  readonly finishing: Set<string>;
+  readonly lost: AppPage[];
+}
+
+/** Ends a page whose tab, app or thread is gone, once it stored what was done in it last. */
+function lookAtPlace(look: Look, page: AppPage): void {
+  const { installed, loaded, agreed } = goatAppsStore.getSnapshot();
+  const { id } = page.app.manifest;
+  const app = installed.find((each) => each.manifest.id === id);
+  const unsaved = unsavedInputOf(page.id);
+  const isGone = isThreadGone(page, look.now);
+  const hasPlace = app !== undefined && hasTab(page) && !isGone;
+  // An app that is gone, or whose rights changed, ends its page at once.
+  const end = !hasPlace && app !== undefined && pageKey(app) === pageKey(page.app) ? finishOf(page.id, look.now) : "stored";
+  if (end === "runs") return void look.finishing.add(page.id);
+  if (end === "lost") look.lost.push(page);
+  const next = hasPlace ? afterChange(page, app, agreed.get(id) ?? 0) : null;
+  if (next !== page) look.pages = next ? { ...look.pages, [page.id]: next } : without(look.pages, page.id);
+  // Nobody was asked, so the thread has to say it.
+  const wasAsked = (page.app.revision ?? Infinity) < (agreed.get(id) ?? 0);
+  if (isGone || (unsaved === "yes" && (hasPlace ? next?.load !== page.load && !wasAsked : !loaded))) look.ended = { ...look.ended, [page.id]: { ...page, unsaved } };
+}
+
+function lookAtLimits(look: Look, inUse: readonly AppPageUse[], limits: AppPageLimits): void {
+  const most = goatAppsStore.getSnapshot().hostKnowsThreads ? undefined : MAX_APP_PAGES_OF_OLDER_HOST;
+  for (const id of appPagesToEnd(inUse, look.now, limits, most)) {
+    const end = finishOf(id, look.now);
+    if (end === "runs") {
+      look.finishing.add(id);
+      continue;
+    }
+    const page = look.pages[id];
+    if (page) look.ended = { ...look.ended, [id]: { ...page, unsaved: end === "lost" ? "change" : unsavedInputOf(id) } };
+    look.pages = without(look.pages, id);
+  }
+}
+
+/** What was lost is said in the thread. The tab comes back for it, or nobody would read it, unless its thread is gone. */
+function show({ now, pages, ended, finishing, lost }: Look, before: AppPagesState): void {
+  const told = lost.filter((page) => !isThreadGone(page, now));
+  let said = ended;
+  for (const page of Object.values(ended)) if (!hasTab(page)) said = without(said, page.id);
+  for (const page of lost) if (told.includes(page) || said[page.id]) said = { ...said, [page.id]: { ...page, unsaved: "change" } };
+  for (const id of uses.keys()) if (!pages[id]) uses.delete(id);
+  for (const [id, use] of uses) if (use.endingAt !== null && !finishing.has(id)) goesOn(id, use);
+  isHeld = true;
+  try {
+    if (pages !== before.pages || said !== before.ended) useAppPages.setState({ pages, ended: said });
+    for (const { place, app } of told) giveAppTab(place, { appId: app.manifest.id, title: app.manifest.name });
+  } finally {
+    isHeld = false;
+  }
+}
+
 let timer: ReturnType<typeof setTimeout> | undefined;
+
+function looksAgain({ now, finishing }: Look, inUse: readonly AppPageUse[], limits: AppPageLimits): void {
+  clearTimeout(timer);
+  const undone = [...uses.values()].flatMap(({ archivedAt }) => (archivedAt === null ? [] : [archivedAt + ARCHIVE_GRACE_MS]));
+  const idle = inUse.filter((use) => !use.isBusy).flatMap((use) => [use.usedAt + limits.idleMs, use.askedAt + BROWSER_REQUEST_GRACE_MS]);
+  const finished = [...uses].flatMap(([id, use]) => (finishing.has(id) ? [use.isTelling ? (use.endingAt ?? now) + CLOSED_MS : finishedAt(use, now)] : []));
+  const due = [...undone, ...idle, ...finished].filter((at) => at > now);
+  if (due.length) timer = setTimeout(settle, Math.min(...due) - now + 1);
+}
 
 /** Ends the pages that have no reason to go on. */
 function settle(): void {
   if (isHeld) return;
-  const { installed, loaded, agreed, hostKnowsThreads } = goatAppsStore.getSnapshot();
-  const { pages: before, ended: endedBefore } = useAppPages.getState();
-  let pages = before;
-  let ended = endedBefore;
-  const now = Date.now();
-  const finishing = new Set<string>();
-  const lost: AppPage[] = [];
-  for (const page of Object.values(before)) {
-    const { id } = page.app.manifest;
-    const app = installed.find((each) => each.manifest.id === id);
-    const unsaved = unsavedInputOf(page.id);
-    const isGone = isThreadGone(page, now);
-    const hasPlace = app !== undefined && hasTab(page) && !isGone;
-    // An app that is gone, or may do less than its page, ends it at once.
-    const end = !hasPlace && app !== undefined && pageKey(app) === pageKey(page.app) ? finishOf(page.id, now) : "stored";
-    if (end === "runs") {
-      finishing.add(page.id);
-      continue;
-    }
-    if (end === "lost" && !isGone) lost.push(page);
-    const next = hasPlace ? afterChange(page, app, agreed.get(id) ?? 0) : null;
-    if (next !== page) pages = next ? { ...pages, [page.id]: next } : without(pages, page.id);
-    // Nobody was asked, so the thread has to say it.
-    const wasAsked = (page.app.revision ?? Infinity) < (agreed.get(id) ?? 0);
-    if (isGone || (unsaved === "yes" && (hasPlace ? next?.load !== page.load && !wasAsked : !loaded))) ended = { ...ended, [page.id]: { ...page, unsaved } };
-  }
+  const before = useAppPages.getState();
+  const look: Look = { now: Date.now(), pages: before.pages, ended: before.ended, finishing: new Set(), lost: [] };
+  for (const page of Object.values(before.pages)) lookAtPlace(look, page);
   const limits = appPageLimits(browserMemoryToneStore(client).getSnapshot());
-  const inUse = Object.values(pages).filter(({ id }) => !finishing.has(id)).map(useOf);
-  for (const id of appPagesToEnd(inUse, now, limits, hostKnowsThreads ? undefined : MAX_APP_PAGES_OF_OLDER_HOST)) {
-    const end = finishOf(id, now);
-    if (end === "runs") {
-      finishing.add(id);
-      continue;
-    }
-    const page = pages[id];
-    if (page) ended = { ...ended, [id]: { ...page, unsaved: end === "lost" ? "change" : unsavedInputOf(id) } };
-    pages = without(pages, id);
-  }
-  for (const page of Object.values(ended)) if (!hasTab(page)) ended = without(ended, page.id);
-  for (const page of lost) ended = { ...ended, [page.id]: { ...page, unsaved: "change" } };
-  for (const id of uses.keys()) if (!pages[id]) uses.delete(id);
-  for (const [id, use] of uses) if (use.endingAt !== null && !finishing.has(id)) goesOn(id, use);
-  // The tab comes back with the page's last word, or nobody would read it.
-  isHeld = true;
-  try {
-    if (pages !== before || ended !== endedBefore) useAppPages.setState({ pages, ended });
-    for (const { place, app } of lost) giveAppTab(place, { appId: app.manifest.id, title: app.manifest.name });
-  } finally {
-    isHeld = false;
-  }
-  clearTimeout(timer);
-  const undone = [...uses.values()].flatMap(({ archivedAt }) => (archivedAt === null ? [] : [archivedAt + ARCHIVE_GRACE_MS]));
-  const idle = inUse.filter((use) => !use.isBusy).flatMap((use) => [use.usedAt + limits.idleMs, use.askedAt + BROWSER_REQUEST_GRACE_MS]);
-  const finished = [...finishing].flatMap((id) => {
-    const use = uses.get(id);
-    return use ? [use.isTelling ? (use.endingAt ?? now) + CLOSED_MS : finishedAt(use, now)] : [];
-  });
-  const due = [...undone, ...idle, ...finished].filter((at) => at > now);
-  if (due.length) timer = setTimeout(settle, Math.min(...due) - now + 1);
+  const inUse = Object.values(look.pages).filter(({ id }) => !look.finishing.has(id)).map(useOf);
+  lookAtLimits(look, inUse, limits);
+  show(look, before);
+  looksAgain(look, inUse, limits);
 }
 
 /** Follows what the pages depend on until the returned stop runs, which ends them all. */

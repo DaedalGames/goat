@@ -24,20 +24,20 @@ export class UnsavedInput {
   private writes = 0;
   private storedBy = 0;
   private readonly report: (unsaved: Unsaved) => void;
-  private readonly settles: (at: number) => void;
+  private readonly settles: (at: number, isRefused: boolean) => void;
 
   /**
    * `settles`: until when something done in the page, by a person or an agent, may still have to be stored. Infinity: a call or a
-   * write is under way, or the last write of a key was refused.
+   * write is under way. `isRefused`: the last write of a key was refused, so waiting does not help.
    */
-  constructor(report: (unsaved: Unsaved) => void, settles: (at: number) => void = () => {}) {
+  constructor(report: (unsaved: Unsaved) => void, settles: (at: number, isRefused: boolean) => void = () => {}) {
     this.report = report;
     this.settles = settles;
   }
 
   private waits(ms: number): void {
     this.storedBy = Math.max(this.storedBy, Date.now() + ms);
-    this.settles(this.calls > 0 || this.writes > 0 || this.failed.size > 0 ? Infinity : this.storedBy);
+    this.settles(this.calls > 0 || this.writes > 0 ? Infinity : this.storedBy, this.failed.size > 0);
   }
 
   /** `changed`: typed, pasted, dropped or dragged, and not only pressed. */

@@ -81,11 +81,12 @@ async fn an_agent_has_the_page_of_its_own_thread() {
     assert_eq!(closed.unwrap_err().reason, "app_has_unsaved_input");
     // While the page finishes what it stores it gets no calls, and the close waits for it. What was lost is said.
     let finish = |finishing: bool| {
-        let page = json!({"appId": "goat-canvas", "frameGeneration": generation, "finishing": finishing});
+        let page =
+            json!({"appId": "goat-canvas", "frameGeneration": generation, "finishing": finishing});
         r.rpc("finish", page)
     };
     for finishing in [true, false, true] {
-        finish(finishing).await.unwrap();
+        assert_eq!(finish(finishing).await.unwrap()["isThere"], true);
         assert_eq!(r.hub.page_is_open("goat-canvas", Some("thr_1")), !finishing);
     }
     let lost = async {
@@ -95,10 +96,18 @@ async fn an_agent_has_the_page_of_its_own_thread() {
     };
     let (closed, ()) = tokio::join!(ask("close"), lost);
     assert_eq!(closed.unwrap_err().reason, "app_change_not_stored");
+    // A window that says nothing any more.
+    tokio::time::pause();
+    assert_eq!(
+        ask("close").await.unwrap_err().reason,
+        "app_change_not_stored"
+    );
+    tokio::time::resume();
     let mut close = std::pin::pin!(ask("close"));
     let early = timeout(Duration::from_millis(200), &mut close).await;
     assert!(early.is_err(), "the page still finishes");
     let page = json!({"appId": "goat-canvas", "frameGeneration": generation});
     r.rpc("close", page).await.unwrap();
     assert_eq!(close.await.unwrap()["isOpenNow"], false);
+    assert_eq!(finish(false).await.unwrap()["isThere"], false);
 }

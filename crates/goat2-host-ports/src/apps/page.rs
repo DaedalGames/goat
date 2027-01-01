@@ -20,8 +20,9 @@ use crate::api::{ErrorCode, SurfaceError};
 /// How long the windows get to take a request, and the one that took it to have the page ready.
 const TAKE: Duration = Duration::from_secs(3);
 const READY: Duration = Duration::from_secs(10);
-/// How long an agent waits for the windows to close a page.
-const CLOSED: Duration = Duration::from_secs(5);
+/// How long an agent waits for the windows to close a page. They give it 4 seconds to store its last change (appPages.ts), and
+/// the timers of a hidden window can be a second late.
+const CLOSED: Duration = Duration::from_secs(7);
 /// How long a call waits for an earlier one that asks for the same page.
 const IN_LINE: Duration = Duration::from_secs(27);
 /// A window that loads again forgets what it took, so another one gets the request once more.
@@ -181,8 +182,13 @@ impl AppsHub {
             // An error only says that no window is open.
             let windows = windows.unwrap_or(0);
             if want == Want::Closed {
-                self.until_page(&mut asked.2, app_id, thread, false, CLOSED)
-                    .await?;
+                let is_gone = self.until_page(&mut asked.2, app_id, thread, false, CLOSED);
+                if !is_gone.await?
+                    && self.page_is_there(app_id, thread)
+                    && !self.page_is_open(app_id, thread)
+                {
+                    return Err(refused(PageRefusal::NotStored));
+                }
                 return Ok(windows);
             }
             if windows == 0 {

@@ -79,7 +79,7 @@ function attachBridge(iframe: HTMLIFrameElement, page: AppPage, render: AppOpenR
   let told = Promise.resolve(true);
   noteAppPageHost(id, load, (finishing) => {
     // One after the other: the person can open the page again while the host still hears that it ends.
-    told = told.then(() => session.generation !== null && finishGoatAppRender(app.manifest.id, session.generation, finishing, transport));
+    told = told.then(() => session.generation === null || finishGoatAppRender(app.manifest.id, session.generation, finishing, transport));
     return told;
   });
   return attachGoatAppBridge(iframe, {
@@ -98,7 +98,7 @@ function attachBridge(iframe: HTMLIFrameElement, page: AppPage, render: AppOpenR
     documentLoads,
     onComposerChip: (chip) => attachChip(page, chip),
     onUnsavedInput: (unsaved) => noteUnsavedInput(id, load, unsaved),
-    onSettles: (at) => noteAppPageSettles(id, load, at),
+    onSettles: (at, isRefused) => noteAppPageSettles(id, load, at, isRefused),
     onEnd: () => noteAppPageDead(id, load),
     onCall: () => {
       noteAppPageCall(id);

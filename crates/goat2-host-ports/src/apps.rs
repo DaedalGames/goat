@@ -260,10 +260,11 @@ impl AppsHub {
             }
             "finish" => {
                 let page: Finish = read(body)?;
-                if let Some(render) = &self.parts.render {
-                    render.finish_app_frame(&page.app_id, page.frame_generation, page.finishing);
-                }
-                Ok(json!({ "ok": true }))
+                let render = self.parts.render.as_ref();
+                let is_there = render.is_some_and(|render| {
+                    render.finish_app_frame(&page.app_id, page.frame_generation, page.finishing)
+                });
+                Ok(json!({ "isThere": is_there }))
             }
             "call_tool" => self.call_for_person(read(body)?).await,
             "answer_page" => Ok(self.answer_page(read(body)?)),

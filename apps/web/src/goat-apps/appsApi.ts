@@ -396,9 +396,13 @@ export async function closeGoatAppRender(
   return callAppsRpc("close", { appId, frameGeneration }, () => ({ appId }), { transport, keepalive: true });
 }
 
-/** Says that a page only finishes what it stores, so that it gets no more calls, or that it goes on after all. */
+/**
+ * Says that a page only finishes what it stores, so that it gets no more calls, or that it goes on after all. False: the host
+ * has no such page any more. One that does not know this call, or does not answer, says nothing of the page.
+ */
 export async function finishGoatAppRender(appId: string, frameGeneration: number, finishing: boolean, transport?: AppsHttpTransport | null): Promise<boolean> {
-  return (await callAppsRpc("finish", { appId, frameGeneration, finishing }, () => true, { transport })).ok;
+  const answer = await callAppsRpc("finish", { appId, frameGeneration, finishing }, (json) => json.isThere !== false, { transport });
+  return !answer.ok || answer.value;
 }
 
 /**

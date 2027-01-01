@@ -205,13 +205,17 @@ impl ArtifactRenderService {
     }
 
     /// A window is about to end a frame that may still store something. It gets no more calls, unless the window keeps it after all.
-    pub fn finish_app_frame(&self, app_id: &str, generation: u64, is_finishing: bool) {
+    /// Answers whether the frame is there.
+    pub fn finish_app_frame(&self, app_id: &str, generation: u64, is_finishing: bool) -> bool {
         let session = SESSIONS.checked_add(generation);
+        let mut is_there = false;
         for (handle, h) in &self.state().handles {
             if Some(h.owner.conn_id) == session && h.app_id.as_deref() == Some(app_id) {
                 self.relay.finish(handle, is_finishing);
+                is_there = true;
             }
         }
+        is_there
     }
 
     /// Ends every frame of an app that was changed, restricted or removed.
