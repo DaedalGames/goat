@@ -60,12 +60,17 @@ async fn an_agent_manages_apps_without_a_window() {
     // Without a window there is nowhere to open it.
     assert_eq!(ask("open").await.unwrap_err().reason, "app_not_open");
     let (mut window, _other) = (r.hub.window_events(), r.hub.window_events());
-    let (open, asked) = tokio::join!(ask("open"), r.opens(&mut window));
+    let window_opens = async {
+        let asked = asked(&mut window).await;
+        r.opens(&asked).await;
+        asked
+    };
+    let (open, asked_for) = tokio::join!(ask("open"), window_opens);
     let answer =
         json!({"appId": "goat-canvas", "threadId": "thr_1", "askedWindows": 2, "isOpenNow": true});
     assert_eq!(open.unwrap(), answer);
-    let asked = json!([asked["threadId"], asked["open"], asked["show"]]);
-    assert_eq!(asked, json!(["thr_1", true, true]));
+    let heard = json!([asked_for["threadId"], asked_for["open"], asked_for["show"]]);
+    assert_eq!(heard, json!(["thr_1", true, true]));
     // It is the page of this thread, and no other has one.
     for (thread, is_open) in [(Some("thr_1"), true), (Some("thr_2"), false), (None, false)] {
         let apps = r.hub.dispatch(
@@ -85,7 +90,7 @@ async fn an_agent_manages_apps_without_a_window() {
     assert_eq!(r.rpc("open", archived).await, Err("thread_gone".into()));
     // A page with words of the person that are not stored stays, and the agent hears why.
     let keep = async {
-        let asked = json!(window.recv().await.unwrap());
+        let asked = asked(&mut window).await;
         let keep = json!({"request": asked["request"], "refused": "unsaved_input"});
         r.rpc("answer_page", keep).await.unwrap();
     };

@@ -3,7 +3,7 @@
 // An app belongs to the thread it was opened in, on a real host with two threads and GOAT Canvas at its pinned commit.
 import { expect, type Frame, type Page } from "@playwright/test";
 import type { AgentAnswer, AppsRig } from "./support/goatAppsHost.ts";
-import { type App, CANVAS, canvasSaved, frameOf, frameSelector, goat, hub, install, localApp, ready, said, shot, stored, storedKeys, test } from "./support/goatApps.ts";
+import { type App, CANVAS, canvasSaved, frameOf, frameSelector, goat, hub, install, localApp, openTab, pageIn, ready, retype, said, shot, stored, storedKeys, test } from "./support/goatApps.ts";
 
 test.describe("threads", () => {
   const DRAWING = "Drawing thread", OTHER = "Other thread";
@@ -17,6 +17,8 @@ test.describe("threads", () => {
     await row.click();
   }
   const dock = (page: Page) => page.locator("[data-goat-app-dock]");
+  /** The page of Canvas in a thread that is not on screen. */
+  const hidden = (page: Page) => pageIn(page, 'iframe[data-goat-app-frame="' + CANVAS.id + '"]', "attached");
   const layer = (frame: Frame, text: string) => frame.locator("[data-layer-id]", { hasText: new RegExp("^" + text + "$") });
   const find = (query: string) => ({ path: "app.goat_canvas.find_layers", args: { query } });
   const rename = (nodeId: string, text: string) => ({ path: "app.goat_canvas.patch_layers", args: { ops: [{ op: "update_text", nodeId, text }] } });
@@ -25,6 +27,11 @@ test.describe("threads", () => {
     const id = /\\*"id\\*":\\*"([^"\\]+)/.exec(answer?.text ?? "")?.[1];
     expect(id, said(answer)).toBeTruthy();
     return id!;
+  };
+  const revOf = (answer: AgentAnswer | undefined) => {
+    const rev = /\\*"rev\\*":(\d+)/.exec(answer?.text ?? "")?.[1];
+    expect(rev, said(answer)).toBeTruthy();
+    return Number(rev);
   };
   /** Two threads of the owner, and a window that shows the second one. */
   async function twoThreads(page: Page, rig: AppsRig) {
@@ -56,6 +63,10 @@ test.describe("threads", () => {
     await expect(composer).toContainText("typed while the other thread opens its canvas");
     await expect(composer).toBeFocused();
     await expect(dock(page)).toHaveCount(0);
+    // Chromium lets a page focus itself, also one that is hidden. What the person types still goes to their message.
+    await (await hidden(page)).evaluate(() => document.body.appendChild(document.createElement("textarea")).focus());
+    await page.keyboard.type("and goes on");
+    await expect(composer).toContainText("its canvas and goes on");
     await show(page, DRAWING);
     await ready(await frameOf(page, CANVAS), CANVAS);
     await show(page, OTHER);
@@ -91,6 +102,44 @@ test.describe("threads", () => {
     expect(mine!.ok, said(mine)).toBe(true);
     await expect(page.locator('iframe[data-goat-app-frame="goat-canvas"]')).toHaveCount(2);
     await expect(dock(page)).toHaveCount(0);
+  });
+
+  test("agents of two threads and the person change one design at once, and every page shows all of it", async ({ page, rig }) => {
+    await install(rig, CANVAS);
+    const { drawing, other } = await twoThreads(page, rig);
+    const mine = await openTab(page, CANVAS);
+    const [[team], [repository]] = [await rig.tell(drawing, [find("Choose Team")]), await rig.tell(other, [find("Connect a repository")])];
+    const pages = async () => {
+      const all: Frame[] = [];
+      for (const thread of [drawing, other]) all.push(await pageIn(page, '[data-goat-app-thread="' + thread + '"] iframe', "attached"));
+      return [mine, ...all];
+    };
+    const everywhere = async (...texts: string[]) => {
+      for (const frame of await pages()) for (const text of texts) await expect(layer(frame, text), text).toHaveCount(1);
+    };
+    const succeeds = async (...calls: Array<Promise<AgentAnswer[]>>) => {
+      const answers = (await Promise.all(calls)).flat();
+      expect(answers.map((answer) => answer.ok), JSON.stringify(answers)).toEqual(answers.map(() => true));
+      return answers;
+    };
+    // In different artboards, at the same time, while the person changes a third one.
+    await succeeds(
+      rig.tell(drawing, [1, 2, 3].map((n) => rename(idOf(team), "Team " + n))),
+      rig.tell(other, [1, 2, 3].map((n) => rename(idOf(repository), "Repository " + n))),
+      retype(mine, /^Ready for you to review$/, "From the person").then(() => []),
+    );
+    await everywhere("Team 3", "Repository 3", "From the person");
+    // One layer after the other: an agent that knew an older state hears of it, reads again and has its change applied.
+    const old = revOf((await rig.tell(other, [find("Team 3")]))[0]);
+    await succeeds(rig.tell(drawing, [rename(idOf(team), "Team of the first")]));
+    await everywhere("Team of the first");
+    const late = (expectedRev: number) => rig.tell(other, [{ ...rename(idOf(team), "Team of both"), args: { ...rename(idOf(team), "Team of both").args, expectedRev } }]);
+    const [refused] = await late(old);
+    expect(said(refused)).toMatch(/conflict/);
+    await everywhere("Team of the first");
+    await succeeds(late(revOf((await rig.tell(other, [find("Team of the first")]))[0])));
+    await everywhere("Team of both", "Repository 3", "From the person");
+    expect((await storedKeys(mine)).filter((key) => key.startsWith("conflict/"))).toEqual([]);
   });
 
   for (const colorScheme of ["light", "dark"] as const) {

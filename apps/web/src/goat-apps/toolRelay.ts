@@ -117,6 +117,12 @@ export class GoatAppToolRelay {
     });
   }
 
+  /** Nobody waits for the answer to this call any more. */
+  forgetCall(pageId: string, callId: string): void {
+    this.mounted.get(pageId)?.pendingCallIds.delete(callId);
+    this.pendingSubmitters.delete(callId);
+  }
+
   handleToolResult(
     pageId: string,
     result: ToolResultMessage,

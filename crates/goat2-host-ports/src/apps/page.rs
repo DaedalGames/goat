@@ -22,6 +22,8 @@ const TAKE: Duration = Duration::from_secs(3);
 const READY: Duration = Duration::from_secs(10);
 /// How long an agent waits for the windows to close a page.
 const CLOSED: Duration = Duration::from_secs(5);
+/// How long a call waits for an earlier one that asks for the same page.
+const IN_LINE: Duration = Duration::from_secs(27);
 /// A window that loads again forgets what it took, so another one gets the request once more.
 const OFFERS: usize = 2;
 /// A window ends the page of an archived thread after a minute, in which the archive can be undone. The host makes sure of it.
@@ -106,6 +108,11 @@ fn no_window() -> Box<SurfaceError> {
     refusal(ErrorCode::FailedPrecondition, "app_not_open", message)
 }
 
+fn not_ready() -> Box<SurfaceError> {
+    let message = "A GOAT window is open on this computer, but the app was not ready there in time. Call again, or ask the person to look at the app.";
+    refusal(ErrorCode::FailedPrecondition, "app_not_open", message)
+}
+
 fn refused(why: PageRefusal) -> Box<SurfaceError> {
     let (reason, message) = match why {
         PageRefusal::UnsavedInput => (
@@ -125,7 +132,7 @@ pub(super) fn place(thread: Option<&str>) -> AppPlace<'_> {
 }
 
 impl AppsHub {
-    fn page_is_open(&self, app_id: &str, thread: Option<&str>) -> bool {
+    pub(super) fn page_is_open(&self, app_id: &str, thread: Option<&str>) -> bool {
         let render = self.parts.render.as_ref();
         render.is_some_and(|render| render.app_is_open(app_id, place(thread)))
     }
@@ -146,7 +153,9 @@ impl AppsHub {
     ) -> Result<usize, Box<SurfaceError>> {
         let app = app_id.to_owned();
         let lane = (self.pages).lane((app.clone(), thread.map(str::to_owned)));
-        let _one_at_a_time = lane.lock().await;
+        let Ok(_one_at_a_time) = timeout(IN_LINE, lane.lock()).await else {
+            return Err(not_ready());
+        };
         if want == Want::Ready && self.page_is_open(app_id, thread) {
             return Ok(0);
         }
@@ -178,12 +187,7 @@ impl AppsHub {
                 return Ok(windows);
             }
         }
-        let message = "A GOAT window is open on this computer, but the app was not ready there in time. Call again, or ask the person to look at the app.";
-        Err(refusal(
-            ErrorCode::FailedPrecondition,
-            "app_not_open",
-            message,
-        ))
+        Err(not_ready())
     }
 
     /// Waits until the page is open, or is not, for at most `patience`. Answers whether it came so far.
@@ -221,9 +225,7 @@ impl AppsHub {
         if pages.len() > MAX_PAGES {
             return Err(invalid("too many pages"));
         }
-        let Some(render) = &self.parts.render else {
-            return Ok(json!({ "pages": [] }));
-        };
+        let render = self.render()?;
         render.end_orphaned_apps(|thread| self.has_thread(thread), ARCHIVE_GRACE);
         Ok(json!({ "pages": render.app_events(&pages).await }))
     }

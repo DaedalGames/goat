@@ -193,24 +193,13 @@ impl Rig {
         found.await.unwrap()["apps"].clone()
     }
 
-    /// What a window does with the request for a page that it hears next: it takes it and opens the page.
-    pub(in crate::apps) async fn opens(
-        &self,
-        window: &mut broadcast::Receiver<GoatAppWindowEvent>,
-    ) -> Value {
-        let asked = loop {
-            let event = json!(window.recv().await.unwrap());
-            if event["type"] == "goat_apps.page" {
-                break event;
-            }
-        };
+    /// Takes the request for a page as a window does, and opens the page. However many windows hear it, one does this.
+    pub(in crate::apps) async fn opens(&self, asked: &Value) {
         let take = json!({"request": asked["request"]});
-        // However many windows hear it, one opens the page.
-        assert_eq!(
-            self.rpc("answer_page", take.clone()).await.unwrap()["taken"],
-            true
-        );
-        assert_eq!(self.rpc("answer_page", take).await.unwrap()["taken"], false);
+        for taken in [true, false] {
+            let answer = self.rpc("answer_page", take.clone()).await.unwrap();
+            assert_eq!(answer["taken"], taken);
+        }
         let shell = json!({"kind": "desktop", "origin": "goat2://app"});
         let open = json!({"appId": asked["appId"], "shell": shell, "threadId": asked["threadId"]});
         let page = self.rpc("open", open).await.unwrap();
@@ -219,11 +208,20 @@ impl Rig {
         }]});
         let waits = self.rpc("events", waits);
         let _ = tokio::time::timeout(std::time::Duration::from_millis(100), waits).await;
-        asked
     }
 
     pub(in crate::apps) fn programs(&self) -> Vec<String> {
         std::mem::take(&mut self.programs.log.lock().unwrap())
+    }
+}
+
+/// The next request for a page that `window` hears.
+pub(in crate::apps) async fn asked(window: &mut broadcast::Receiver<GoatAppWindowEvent>) -> Value {
+    loop {
+        let event = json!(window.recv().await.unwrap());
+        if event["type"] == "goat_apps.page" {
+            return event;
+        }
     }
 }
 

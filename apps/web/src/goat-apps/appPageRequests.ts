@@ -51,5 +51,5 @@ export async function answerAppPageRequest(ui: AppsUi, { request, app, threadId,
     const shows = show && !(isOnScreen && (isPersonInPanel() || matchMedia(SHEET).matches));
     useRightPanelStore.getState().addGoatApp(rightPanelThreadRef(threadId), { appId, title: name }, shows);
   }
-  askForAppPage(place, appId, threadId ?? undefined);
+  askForAppPage(place, appId);
 }

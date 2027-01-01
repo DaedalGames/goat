@@ -120,8 +120,13 @@ pub(crate) async fn dispatch(
         LIST | MANAGE => for_owner(host, caller, path, args).await,
         _ => match hub(host) {
             Ok(apps) => {
-                let who = who(host, caller).await;
                 let thread = thread_of(host, caller);
+                let mut who = self::who(host, caller).await;
+                match apps.prepare(who, thread, path, &args).await {
+                    Ok(true) => who = self::who(host, caller).await,
+                    Ok(false) => {}
+                    Err(refused) => return (*refused).into(),
+                }
                 Ok(answer(apps.dispatch(who, thread, path, args).await))
             }
             Err(gone) => Err((*gone).into()),

@@ -5,8 +5,8 @@ import { existsSync, readdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { _electron, expect, type Frame, type Page } from "@playwright/test";
-import { AGENT, AppsRig, prompt, type AgentAnswer } from "./support/goatAppsHost.ts";
-import { type App, CANVAS, canvasSaved, frameOf, frameSelector, goat, hub, install, localApp, newWindow, NOVEL, openTab, ready, said, shot, stored, storedKeys, test } from "./support/goatApps.ts";
+import { AGENT, AppsRig, prompt } from "./support/goatAppsHost.ts";
+import { type App, CANVAS, canvasSaved, frameOf, frameSelector, goat, hub, install, localApp, newWindow, NOVEL, openTab, ready, retype, said, shot, stored, storedKeys, test } from "./support/goatApps.ts";
 
 const OLDER_CANVAS = "505c6253089a5019d3508316af9a3fa717702866";
 const NO_SUCH_COMMIT = "0123456789abcdef0123456789abcdef01234567";
@@ -15,14 +15,6 @@ const installedIds = async (rig: AppsRig) => ((await rig.rpc("list")).json.apps 
 
 type Installed = { readonly manifest: { readonly id: string } };
 
-/** Changes the text of a layer the way a person does. */
-async function retype(frame: Frame, old: string | RegExp, text: string) {
-  const layer = frame.locator("[data-layer-id]", { hasText: old }).last();
-  await layer.dblclick({ force: true });
-  await frame.page().keyboard.press("ControlOrMeta+a");
-  await frame.page().keyboard.insertText(text);
-  await frame.page().keyboard.press("Enter");
-}
 const writer = (frame: Frame) => frame.getByLabel("원고 본문");
 async function startWriting(frame: Frame) {
   await frame.getByRole("button", { name: "쓰기", exact: true }).click();

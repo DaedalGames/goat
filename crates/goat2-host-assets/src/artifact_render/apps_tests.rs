@@ -57,7 +57,12 @@ impl Fixture {
             origin: Some("goat2://app".into()),
         };
         self.svc
-            .open_app("canvas", &shell, sidebar, thread)
+            .open_app(
+                "canvas",
+                &shell,
+                sidebar,
+                thread.map_or(AppPlace::AppsPage, AppPlace::Thread),
+            )
             .unwrap()
     }
 

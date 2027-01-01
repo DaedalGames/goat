@@ -13,6 +13,9 @@ import {
 import type { ComposerAppChip, KvChangedEvent } from "./types.ts";
 import { UnsavedInput, type Unsaved } from "./unsavedInput.ts";
 
+/** The host waits 15 seconds for an answer (FRAME_PATIENCE in tools.rs). */
+const CALL_MS = 16_000;
+
 export interface AttachGoatAppBridgeOptions {
   readonly appId: string;
   /** Tells the pages of one app apart. */
@@ -75,6 +78,8 @@ export function attachGoatAppBridge(
     return asked;
   };
 
+  const calls = new Map<string, ReturnType<typeof setTimeout>>();
+  const clearCall = (id: string) => { clearTimeout(calls.get(id)); return calls.delete(id); };
   const unsaved = new UnsavedInput((is) => options.onUnsavedInput?.(is));
   let stopEventsPoll: (() => void) | null = null;
   const shouldPoll =
@@ -98,9 +103,16 @@ export function attachGoatAppBridge(
       onAppToolCall: (call) => {
         const done = options.onCall?.();
         unsaved.callStarts();
-        void relay.dispatchToolCall(options.pageId, call, async (result) => {
+        // Runs once: with the answer, or when the host has stopped waiting for it. An app that never answers would
+        // otherwise be busy for good, and no limit could end its page.
+        const over = () => {
+          if (!clearCall(call.callId)) return;
           done?.();
           unsaved.callEnds();
+        };
+        calls.set(call.callId, setTimeout(() => { relay.forgetCall(options.pageId, call.callId); over(); }, CALL_MS));
+        void relay.dispatchToolCall(options.pageId, call, async (result) => {
+          over();
           await submitToolResult(result);
         });
       },
@@ -148,6 +160,7 @@ export function attachGoatAppBridge(
         kvListeners.delete(listener);
       };
     },
+    onLeft: () => options.onEnd?.(),
     onComposerChip: (chip) => {
       if (options.onComposerChip) return options.onComposerChip(chip);
       attachAppComposerChip(chip);

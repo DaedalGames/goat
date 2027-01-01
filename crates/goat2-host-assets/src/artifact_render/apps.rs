@@ -63,13 +63,13 @@ impl ArtifactRenderService {
     }
 
     /// A frame of the app as it is installed now (blocking: reads the store). The one in the sidebar shows another page
-    /// and gets no bridge. `thread`: whose frame it is, and the only thread whose agents reach it.
+    /// and gets no bridge. `place`: whose frame it is, and so which agents reach it.
     pub fn open_app(
         &self,
         app_id: &str,
         shell: &ArtifactRenderShell,
         sidebar: bool,
-        thread: Option<&str>,
+        place: AppPlace<'_>,
     ) -> Result<AppRender, RenderError> {
         let ancestor = shell_ancestor(shell, self.allow_dev_origins)?;
         let apps = self.apps.get().ok_or(RenderError::NotFound)?;
@@ -118,7 +118,7 @@ impl ArtifactRenderService {
         });
         self.forget_ended_apps();
         if let Some(handle) = &render.bridge_handle {
-            self.relay.opened(handle, app_id, thread);
+            self.relay.opened(handle, app_id, place);
         }
         Ok(AppRender {
             composer_chip: granted.composer && render.bridge_handle.is_some(),

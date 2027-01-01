@@ -34,22 +34,23 @@ pub enum RelayError {
     },
 }
 
-/// Whose frame of an app is meant. One app can have a frame in every thread, each with its own state.
+/// Whose a frame of an app is, or whose is meant. One app can have a frame in every thread, each with its own state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppPlace<'a> {
     Thread(&'a str),
     /// The Apps page, which belongs to no thread.
     AppsPage,
-    /// The person asks, who can see them all: the one of the Apps page, or any other.
-    Any,
+    /// Of a frame: in a panel without a thread of this host, where no agent reaches it. Of a call: the person's, which
+    /// may go to any frame.
+    Person,
 }
 
 impl AppPlace<'_> {
     fn has(self, frame: &Frame) -> bool {
         match self {
             Self::Thread(thread) => frame.thread.as_deref() == Some(thread),
-            Self::AppsPage => frame.thread.is_none(),
-            Self::Any => true,
+            Self::AppsPage => frame.is_on_apps_page,
+            Self::Person => true,
         }
     }
 }
@@ -57,6 +58,7 @@ impl AppPlace<'_> {
 struct Frame {
     app_id: String,
     thread: Option<String>,
+    is_on_apps_page: bool,
     /// Since when its thread is archived or deleted.
     orphaned: Option<Instant>,
     opened: u64,
@@ -147,12 +149,16 @@ impl ToolRelay {
         self.wake.subscribe()
     }
 
-    pub(super) fn opened(&self, handle: &str, app_id: &str, thread: Option<&str>) {
+    pub(super) fn opened(&self, handle: &str, app_id: &str, place: AppPlace<'_>) {
         let mut state = self.state();
         state.opened += 1;
         let frame = Frame {
             app_id: app_id.to_owned(),
-            thread: thread.map(str::to_owned),
+            thread: match place {
+                AppPlace::Thread(thread) => Some(thread.to_owned()),
+                AppPlace::AppsPage | AppPlace::Person => None,
+            },
+            is_on_apps_page: place == AppPlace::AppsPage,
             orphaned: None,
             opened: state.opened,
             waits: 0,
@@ -250,7 +256,7 @@ impl ToolRelay {
             .iter_mut()
             .filter(|(_, frame)| frame.app_id == app_id && place.has(frame) && frame.is_open())
             // One whose shell waits right now is there for certain.
-            .max_by_key(|(_, frame)| (frame.waits > 0, frame.thread.is_none(), frame.opened))
+            .max_by_key(|(_, frame)| (frame.waits > 0, frame.is_on_apps_page, frame.opened))
             .ok_or(RelayError::NotOpen { handed_out: false })?;
         let event = json!({
             "type": "app_tool_call", "callId": id, "appId": app_id, "tool": tool, "args": args,

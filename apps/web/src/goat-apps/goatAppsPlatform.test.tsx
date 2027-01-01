@@ -16,6 +16,8 @@ import { OFFICIAL_APPS_CATALOG } from "./catalog.ts";
 import { GitHubImportModal } from "./GitHubImportModal.tsx";
 import { GoatAppDockSurface } from "./GoatAppDockSurface.tsx";
 import { GoatAppPages } from "./GoatAppPages.tsx";
+import { appPageLimits, appPagesToEnd, type AppPageUse } from "./appPageLimits.ts";
+import { UnsavedInput, type Unsaved } from "./unsavedInput.ts";
 import { goatAppsStore } from "./GoatAppsStore.ts";
 import { rightPanelThreadRef } from "../rightPanel/rightPanelControls.ts";
 import { useRightPanelStore } from "../rightPanelStore.ts";
@@ -551,4 +553,41 @@ it("never reflects a sidecar refusal body in the import result or store", async 
   });
   expect(response).toMatchObject({ ok: false, code: "denied", message: "The host could not complete this action." });
   expect(JSON.stringify(goatAppsStore.getSnapshot().error)).not.toContain(denied);
+});
+it("ends idle pages by the written limits, and words of the person that are not stored last of all", () => {
+  const now = 1e12;
+  const use = (id: string, minutes: number, more: Partial<AppPageUse> = {}): AppPageUse => ({
+    id, askedAt: now - minutes * 60_000, usedAt: now - minutes * 60_000, isBusy: false, unsaved: "no", isThreadRunning: false, isUsedInTurn: false, ...more,
+  });
+  const ends = (memory: Parameters<typeof appPageLimits>[0], uses: readonly AppPageUse[], most?: number) => [...appPagesToEnd(uses, now, appPageLimits(memory), most)].toSorted();
+  const many = (count: number, more?: Partial<AppPageUse>) => Array.from({ length: count }, (_, n) => use("p" + n, 20 - n, more));
+  expect(ends(null, [use("idle", 31), use("recent", 29)])).toEqual(["idle"]);
+  expect(ends(null, many(7)), "six idle pages stay").toEqual(["p0"]);
+  const kept = [use("typed", 600, { unsaved: "yes" }), use("turn", 600, { isThreadRunning: true, isUsedInTurn: true }), use("shown", 600, { isBusy: true })];
+  for (const memory of [null, "elevated", "critical"] as const) expect(ends(memory, kept), String(memory)).toEqual([]);
+  expect(ends("elevated", [use("idle", 6), use("recent", 4)])).toEqual(["idle"]);
+  expect(ends("critical", [use("idle", 2), ...kept])).toEqual(["idle"]);
+  // Too many pages that all have a reason to stay: first the one of a turn, then those with unsaved words, oldest first.
+  expect(ends(null, [...many(12, { unsaved: "yes" }), use("turn", 1, { isThreadRunning: true, isUsedInTurn: true })])).toEqual(["turn"]);
+  expect(ends("critical", many(6, { unsaved: "yes" })), "memory alone never costs words").toEqual([]);
+  expect(ends(null, many(13, { unsaved: "yes" }))).toEqual(["p0"]);
+  expect(ends(null, many(4, { isThreadRunning: true }), 3), "an older host").toEqual(["p0"]);
+});
+
+it("takes what the person typed for stored only after a write of their own", async () => {
+  vi.useFakeTimers();
+  let now: Unsaved = "no";
+  const input = new UnsavedInput((unsaved) => { now = unsaved; });
+  const write = async (ok: boolean) => { input.write("doc", Promise.resolve({ ok })); await vi.advanceTimersByTimeAsync(1); return now; };
+  input.input(false);
+  expect(now).toBe("maybe");
+  input.input(true);
+  input.callStarts();
+  expect(await write(true), "a write for the agent's call").toBe("yes");
+  input.callEnds();
+  expect(await write(true), "right after the call").toBe("yes");
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(await write(false)).toBe("yes");
+  expect(await write(true)).toBe("no");
+  vi.useRealTimers();
 });

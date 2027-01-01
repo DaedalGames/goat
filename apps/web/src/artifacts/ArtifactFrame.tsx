@@ -207,6 +207,8 @@ export interface ArtifactBridgeOptions {
   readonly registerToolPort?: ((port: MessagePort) => () => void) | undefined;
   /** The person did something in the page. `changed`: more than a press of a button. */
   readonly onInput?: ((changed: boolean) => void) | undefined;
+  /** The frame went to another document, which gets no bridge. */
+  readonly onLeft?: (() => void) | undefined;
   /** The host of this page is an older one, whose pages do not say so. */
   readonly onInputUnknown?: (() => void) | undefined;
   /** Receives `goat.tool.result` replies sent from the sandboxed app frame. */
@@ -299,7 +301,7 @@ export function attachArtifactBridge(
     loads += 1;
     // The frame's own document is its first load (the route), or its second on the hosted web (the frame page, then
     // the document it wrote); any later load is a navigation and ends the bridge.
-    if (loads > documentLoads) close();
+    if (loads > documentLoads) { close(); options?.onLeft?.(); }
   };
   const onMessage = (event: MessageEvent) => {
     if (decided) return;

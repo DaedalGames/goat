@@ -1,29 +1,28 @@
-const isText = (element: Element | null) =>
-  element instanceof HTMLElement && (element.isContentEditable || element.matches("textarea, input:not([type=button]):not([type=checkbox]):not([type=radio])"));
+// Keeps the keyboard where the person has it. Chromium lets a page focus itself by script, also one that is hidden or inert,
+// and the next keys of the person would go into the app. So the focus goes back unless the person gave it to the page.
+const TAB_MS = 1_000;
 
-/**
- * Keeps the keyboard where the person types. A page may ask for the focus whenever it likes, for example when an agent
- * changes it, and one that took a syllable in the middle would break it. So `body`, which holds the page, is inert while
- * the person types in a text field of GOAT, until they move the pointer over the page or press Tab.
- */
-export function keepTypingFocus(body: HTMLElement): () => void {
+/** `root` holds the pages of all apps. */
+export function keepTypingFocus(root: HTMLElement): () => void {
   const controller = new AbortController();
   const listening = { capture: true, signal: controller.signal };
-  let isWanted = false;
-  const guard = () => { body.inert = !isWanted && isText(document.activeElement); };
-  const typed = (event: Event) => {
-    isWanted = event instanceof KeyboardEvent && event.key === "Tab";
-    guard();
+  let last: HTMLElement | null = null;
+  let tabbedAt = -Infinity;
+  const check = () => {
+    const page = document.activeElement;
+    if (!(page instanceof HTMLIFrameElement) || !root.contains(page)) return;
+    // The pointer rests on a page that the person presses, and nobody can press or reach one that is not on screen.
+    const isGiven = !page.closest("[inert]") && (page.matches(":hover") || performance.now() - tabbedAt < TAB_MS);
+    if (isGiven) return;
+    page.blur();
+    if (last?.isConnected) last.focus({ preventScroll: true });
   };
-  const moved = ({ clientX, clientY }: MouseEvent) => {
-    const { left, right, top, bottom } = body.getBoundingClientRect();
-    isWanted = clientX >= left && clientX < right && clientY >= top && clientY < bottom;
-    guard();
-  };
-  guard();
-  document.addEventListener("focusin", guard, listening);
-  document.addEventListener("focusout", () => setTimeout(guard), listening);
-  for (const type of ["keydown", "beforeinput", "compositionstart"]) document.addEventListener(type, typed, listening);
-  for (const type of ["pointermove", "pointerdown"] as const) document.addEventListener(type, moved, listening);
+  document.addEventListener("focusin", ({ target }) => {
+    if (target instanceof HTMLElement && !root.contains(target)) last = target;
+    else check();
+  }, listening);
+  document.addEventListener("focusout", () => queueMicrotask(check), listening);
+  document.addEventListener("keydown", (event) => { tabbedAt = event.key === "Tab" ? performance.now() : -Infinity; }, listening);
+  window.addEventListener("blur", check, { signal: controller.signal });
   return () => controller.abort();
 }

@@ -21,6 +21,7 @@ import { hostedHttp, isHostedWeb } from "../hosted/hostedHttp.ts";
 import { useWebT } from "../i18n/index.ts";
 import { useStableCallback } from "../lib/useLatest.ts";
 import { parseScopedThreadKey } from "../scopedThreadKey.ts";
+import { GOAT2_NEW_THREAD_DRAFT_ID } from "../newThreadDraft.ts";
 import { attachGoatAppBridge } from "./appBridge.ts";
 import { appPageOpened, APPS_PAGE, noteAppPageCall, noteAppPageDead, noteUnsavedInput, pageKey, reloadAppPage, startAppPages, useAppPages, type AppPage } from "./appPages.ts";
 import { closeGoatAppRender, getGoatApp, openGoatAppRender, resolveAppsHttpTransport, submitAppToolResult } from "./appsApi.ts";
@@ -38,7 +39,11 @@ const UNSEEN = { width: 1280, height: 800 };
 export function GoatAppPages() {
   const client = useOptionalHostClient();
   const pages = useAppPages((state) => state.pages);
-  const attach = useStableCallback((node: HTMLDivElement | null) => (node ? startAppPages(client) : undefined));
+  const attach = useStableCallback((node: HTMLDivElement | null) => {
+    if (!node) return undefined;
+    const stops = [startAppPages(client), keepTypingFocus(node)];
+    return () => { for (const stop of stops) stop(); };
+  });
   // Always in the same order: an iframe that moves in the document loads again.
   const inOrder = Object.values(pages).toSorted((a, b) => (a.id < b.id ? -1 : 1));
   return (
@@ -102,7 +107,7 @@ function useAppRender(page: AppPage) {
   const appId = app.manifest.id;
   const thread = parseScopedThreadKey(place)?.threadId ?? null;
   // A chip of the full tab goes to the message on screen, and every other one to the message of the page's thread.
-  const draftKey = place === APPS_PAGE ? null : composerDraftKeyForThread(thread === "goat2-new-thread" ? null : thread);
+  const draftKey = place === APPS_PAGE ? null : composerDraftKeyForThread(thread === GOAT2_NEW_THREAD_DRAFT_ID ? null : thread);
   /** The page's number on the host, which changes when its session is renewed. */
   const generation = useRef<number | null>(null);
   /** Lets the page be drawn until it has loaded, also when nobody looks at it. */
@@ -133,6 +138,7 @@ function useAppRender(page: AppPage) {
       if (controller.signal.aborted) return;
       if (!res.ok) {
         loaded();
+        noteAppPageDead(id, page.load);
         setOpenError(res.message);
         return;
       }
@@ -141,7 +147,6 @@ function useAppRender(page: AppPage) {
       // the page has to go.
       if (res.value.app) {
         appPageOpened(id, page.load, res.value.app);
-        goatAppsStore.show(res.value.app);
       }
       setOpenRender(res.value);
     });
@@ -214,8 +219,8 @@ function useAppRender(page: AppPage) {
         attachAppComposerChip(chip, draftKey);
         goatAppsStore.noteSelectionChip(id, chip.label, chip.summary);
       },
-      onUnsavedInput: (unsaved) => noteUnsavedInput(id, unsaved),
-      onEnd: () => noteAppPageDead(id),
+      onUnsavedInput: (unsaved) => noteUnsavedInput(id, page.load, unsaved),
+      onEnd: () => noteAppPageDead(id, page.load),
       onCall: () => {
         noteAppPageCall(id);
         return acquireBrowserSurfaceActivity(id);
@@ -232,7 +237,6 @@ function useAppRender(page: AppPage) {
           (message) => setOpenError(message),
         )
       : null;
-    const releaseFocus = iframe.parentElement ? keepTypingFocus(iframe.parentElement) : undefined;
 
     let loads = 0;
     const onLoad = () => {
@@ -247,7 +251,6 @@ function useAppRender(page: AppPage) {
     return () => {
       cancelReveal?.();
       iframe.removeEventListener("load", onLoad);
-      releaseFocus?.();
       detachHostedDoc?.();
       detachBridge();
     };

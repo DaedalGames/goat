@@ -119,8 +119,9 @@ async fn an_app_is_there_only_for_the_callers_a_person_let_in() {
         // The owner takes the app away while GOAT opens the page for this very call.
         let mut window = r.hub.window_events();
         let revoke = async {
-            r.opens(&mut window).await;
+            let asked = asked(&mut window).await;
             r.rpc("set_permissions", set(false)).await.unwrap();
+            r.opens(&asked).await;
         };
         let (called, ()) = tokio::join!(r.call(who, TOOL), revoke);
         assert_eq!(called, Err("app_not_available".into()), "{grant}");
@@ -170,7 +171,7 @@ async fn an_open_frame_that_never_answers_is_a_timeout() {
     let r = rig(&[(SHA_1, web_app(), "")]);
     let app = r.install().await;
     let shell = json!({"kind": "desktop", "origin": "goat2://app"});
-    let open = json!({"appId": "goat-canvas", "shell": shell});
+    let open = json!({"appId": "goat-canvas", "shell": shell, "threadId": "thr_1"});
     let frame = r.rpc("open", open).await.unwrap();
     assert_eq!((&frame["tools"], &frame["app"]), (&json!(true), &app));
     let poll = json!({"frameGeneration": frame["frameGeneration"]}).to_string();
@@ -213,7 +214,10 @@ async fn a_program_runs_only_the_code_a_person_agreed_to() {
     let revision = removal.unwrap()["revision"].clone();
     assert!(revision.as_u64() > updated["app"]["revision"].as_u64());
     let left = r.rpc("list", json!({})).await.unwrap();
-    assert_eq!(left, json!({"apps": [], "revision": revision}));
+    assert_eq!(
+        left,
+        json!({"apps": [], "revision": revision, "threads": true})
+    );
     assert_eq!(
         r.call(LocalAgent, SUM).await,
         Err("app_not_available".into())

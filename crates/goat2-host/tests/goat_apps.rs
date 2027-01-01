@@ -412,7 +412,10 @@ async fn an_agent_reaches_a_web_app_through_its_open_frame() {
 
     let shell = json!({"kind": "desktop", "origin": "goat2://app"});
     let frame = r
-        .rpc("open", json!({"appId": "canvas", "shell": shell}))
+        .rpc(
+            "open",
+            json!({"appId": "canvas", "shell": shell, "threadId": r.grant.thread_id}),
+        )
         .await;
     let page = format!("{}{}", r.base, frame["renderUrl"].as_str().unwrap());
     let page = r.http.get(page).send().await.unwrap();

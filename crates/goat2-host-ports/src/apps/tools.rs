@@ -104,6 +104,16 @@ impl AppsHub {
             }
             return Ok(found);
         }
+        let (app, tool) = self.open_tool(caller, &args).await?;
+        self.call(caller, thread, &app, &tool, args["args"].take())
+            .await
+    }
+
+    async fn open_tool(
+        self: &Arc<Self>,
+        caller: GoatAppCaller,
+        args: &Value,
+    ) -> Result<(AppRecord, String), Box<SurfaceError>> {
         let path = args["path"].as_str().unwrap_or_default().to_owned();
         let find = move |hub: &Self| {
             let (slug, tool) = split_app_tool(&path).ok_or_else(|| not_available(caller))?;
@@ -112,9 +122,28 @@ impl AppsHub {
             let app = app.filter(|app| app.manifest.tools().iter().any(|t| t.name == tool));
             Ok((app.ok_or_else(|| not_available(caller))?, tool.to_owned()))
         };
-        let (app, tool) = self.blocking(find).await?;
-        self.call(caller, thread, &app, &tool, args["args"].take())
-            .await
+        self.blocking(find).await
+    }
+
+    /// Opens the page that a call needs, out of sight, unless it is there. Answers whether that took time, in which the
+    /// run of the caller can have become another one's.
+    pub async fn prepare(
+        self: &Arc<Self>,
+        caller: GoatAppCaller,
+        thread: Option<&str>,
+        path: &str,
+        args: &Value,
+    ) -> Result<bool, Box<SurfaceError>> {
+        let (path, args) = one_path(path, args.clone());
+        if path == DISCOVER {
+            return Ok(false);
+        }
+        let (app, _) = self.open_tool(caller, &args).await?;
+        if app.runner() != Runner::Page || self.page_is_open(app.app_id(), thread) {
+            return Ok(false);
+        }
+        self.ask_for_page(app.app_id(), thread, Want::Ready).await?;
+        Ok(true)
     }
 
     /// A tool the person starts in a window, such as the button of an app's rows.
@@ -292,17 +321,10 @@ impl AppsHub {
         tool: &str,
         args: Value,
     ) -> Result<Value, Box<SurfaceError>> {
-        let Some(render) = self.parts.render.clone() else {
-            let message = "Artifacts are turned off on this machine, and apps open the same way.";
-            return Err(refusal(
-                ErrorCode::Unavailable,
-                "artifacts_disabled",
-                message,
-            ));
-        };
+        let render = self.render()?;
         let app_id = app.app_id();
         let place = match caller {
-            GoatAppCaller::Person => AppPlace::Any,
+            GoatAppCaller::Person => AppPlace::Person,
             _ => place(thread),
         };
         let mut is_second = false;

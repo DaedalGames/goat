@@ -50,9 +50,9 @@ export const hub = (page: Page) => page.locator("[data-rail-apps]").click();
 export const frameSelector = (app: App) => 'iframe[data-goat-app-frame="' + app.id + '"]:not([inert] *)';
 /** The page of the app itself, which a host may wrap in a page of its own. */
 export const frameOf = (page: Page, app: App) => pageIn(page, frameSelector(app) + '[data-shown="true"]');
-export async function pageIn(page: Page, selector: string): Promise<Frame> {
-  await page.locator(selector).waitFor();
-  const outer = await (await page.locator(selector).elementHandle())?.contentFrame();
+export async function pageIn(page: Page, selector: string, state: "visible" | "attached" = "visible"): Promise<Frame> {
+  await page.locator(selector).first().waitFor({ state });
+  const outer = await (await page.locator(selector).first().elementHandle())?.contentFrame();
   if (!outer) throw new Error("the app has no frame");
   let found: Frame | undefined;
   await expect.poll(async () => {
@@ -80,6 +80,15 @@ export const canvasSaved = (frame: Frame) => expect(frame.getByTestId("save-stat
 export const stored = (frame: Frame, key: string) => frame.evaluate((name) => window.goat.storage.getWithRev(name), key);
 export const storedKeys = (frame: Frame, prefix = "") => frame.evaluate((start) => window.goat.storage.keys(start), prefix);
 export const said = (answer: AgentAnswer | undefined) => (answer ? answer.path + " " + answer.text : "no answer");
+
+/** Changes the text of a layer the way a person does. */
+export async function retype(frame: Frame, old: string | RegExp, text: string) {
+  const layer = frame.locator("[data-layer-id]", { hasText: old }).last();
+  await layer.dblclick({ force: true });
+  await frame.page().keyboard.press("ControlOrMeta+a");
+  await frame.page().keyboard.insertText(text);
+  await frame.page().keyboard.press("Enter");
+}
 
 /** A small app in a folder of its own, for what the public apps do not do. */
 export function localApp(rig: AppsRig, id: string, change: (manifest: Record<string, any>) => void = () => {}) {

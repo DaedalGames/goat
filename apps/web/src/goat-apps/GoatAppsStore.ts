@@ -146,9 +146,9 @@ class GoatAppsStore {
     return this.snapshot.installed.find(a => a.manifest.id === appId);
   }
 
-  private replace(app: InstalledGoatApp) {
+  private replace(app: InstalledGoatApp, more: Partial<GoatAppsStoreSnapshot> = {}) {
     if (this.loadingPromise) this.changed.set(app.manifest.id, { app, revision: app.revision });
-    this.set({ error: null, installed: this.snapshot.installed.map(a => a.manifest.id === app.manifest.id ? app : a) });
+    this.set({ ...more, error: null, installed: this.snapshot.installed.map(a => a.manifest.id === app.manifest.id ? app : a) });
   }
 
   /** Whether this window knows something later about the app than an answer of this revision. An older host sends none. */
@@ -159,10 +159,10 @@ class GoatAppsStore {
   /** Shows what the host said about one app. `agreed`: a page that was open before this change loads again. */
   show(app: InstalledGoatApp, agreed = false): void {
     const { manifest: { id }, revision } = app;
-    if (agreed && revision !== undefined) {
-      this.set({ agreed: new Map(this.snapshot.agreed).set(id, Math.max(revision, this.snapshot.agreed.get(id) ?? 0)) });
-    }
-    if (this.find(id) && !this.isOld(id, revision)) this.replace(app);
+    const yes = agreed && revision !== undefined && { agreed: new Map(this.snapshot.agreed).set(id, Math.max(revision, this.snapshot.agreed.get(id) ?? 0)) };
+    // Both at once: a page that saw the yes with the app as it was before would load again and lose what was typed.
+    if (this.find(id) && !this.isOld(id, revision)) this.replace(app, yes || {});
+    else if (yes) this.set(yes);
   }
 
   /** `agreed` only when the person was asked about an open page before the request. */

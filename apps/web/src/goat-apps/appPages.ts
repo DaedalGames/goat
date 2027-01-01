@@ -11,6 +11,7 @@ import { threadKeyParts } from "../host/threadIdentity.ts";
 import { cardsSubscribeOf } from "../lib/cardsSubscribe.ts";
 import { goatAppSurfaceId } from "../rightPanelContentTabs.ts";
 import { useRightPanelStore } from "../rightPanelStore.ts";
+import { GOAT2_NEW_THREAD_DRAFT_ID } from "../newThreadDraft.ts";
 import { parseScopedThreadKey } from "../scopedThreadKey.ts";
 import { appPageLimits, appPagesToEnd, MAX_APP_PAGES_OF_OLDER_HOST, type AppPageUse } from "./appPageLimits.ts";
 import { goatAppsStore } from "./GoatAppsStore.ts";
@@ -25,7 +26,7 @@ export const ARCHIVE_GRACE_MS = 60_000;
 export interface AppPage {
   readonly id: string;
   readonly place: string;
-  /** The thread of this host whose agents use the page. */
+  /** The thread of this host whose agents use the page. Null: no agent does, or it is the one of the Apps page. */
   readonly threadId: string | null;
   /** The app as the host had it when it opened the page on screen, and the number of that page here. */
   readonly app: InstalledGoatApp;
@@ -69,18 +70,19 @@ let client: HostClient | null = null;
 const cards = (): Cards => (client?.getSnapshot().state.cards ?? {}) as Cards;
 const threadOf = (place: string) => parseScopedThreadKey(place)?.threadId ?? null;
 
-/** Gives an app its page in a place, unless it runs there. `threadId`: the thread whose agent asks for it. */
-export function askForAppPage(place: string, appId: string, threadId?: string): void {
+/** Gives an app its page in a place, unless it runs there. */
+export function askForAppPage(place: string, appId: string): void {
   const id = appPageId(place, appId);
   const use = uses.get(id);
   if (use) use.askedAt = Date.now();
   if (useAppPages.getState().pages[id]) return;
   const app = goatAppsStore.getSnapshot().installed.find((each) => each.manifest.id === appId);
   if (!app?.manifest.ui) return;
+  // The host knows whether the thread is there. This window may not have heard of it yet.
   const shown = threadOf(place);
-  const own = shown !== null && !threadKeyParts(shown) && cards()[shown] ? shown : null;
+  const own = shown !== null && shown !== GOAT2_NEW_THREAD_DRAFT_ID && !threadKeyParts(shown) ? shown : null;
   uses.set(id, { askedAt: Date.now(), usedAt: Date.now(), run: null, unsaved: "no", hadCard: false, archivedAt: null, isDead: false });
-  const page = { id, place, threadId: threadId ?? own, app, load: ++loads };
+  const page = { id, place, threadId: own, app, load: ++loads };
   useAppPages.setState(({ pages }) => ({ pages: { ...pages, [id]: page } }));
 }
 
@@ -98,9 +100,18 @@ export function reloadAppPage(id: string): void {
   useAppPages.setState(({ pages }) => ({ pages: app.manifest.ui ? { ...pages, [id]: { ...page, app, load: ++loads } } : without(pages, id) }));
 }
 
-/** The app as the host opened this page with. */
+let isHeld = false;
+
+/**
+ * The app as the host opened this page with, which this window may not have heard of yet. The page and the list change in
+ * one step: with only one of them changed, the page would seem to have lost or gained an address and load again.
+ */
 export function appPageOpened(id: string, load: number, app: InstalledGoatApp): void {
+  isHeld = true;
   useAppPages.setState(({ pages }) => (pages[id]?.load === load ? { pages: { ...pages, [id]: { ...pages[id], app } } } : {}));
+  goatAppsStore.show(app);
+  isHeld = false;
+  settle();
 }
 
 export function forgetEndedAppPage(id: string): void {
@@ -109,17 +120,21 @@ export function forgetEndedAppPage(id: string): void {
 
 export const unsavedInputOf = (id: string): Unsaved => uses.get(id)?.unsaved ?? "no";
 
-export function noteUnsavedInput(id: string, unsaved: Unsaved): void {
+const isLoaded = (id: string, load: number) => useAppPages.getState().pages[id]?.load === load;
+
+/** A write of the page before can still end after the page loaded again. It says nothing about the new one. */
+export function noteUnsavedInput(id: string, load: number, unsaved: Unsaved): void {
   const use = uses.get(id);
-  if (!use) return;
+  if (!use || !isLoaded(id, load)) return;
   use.unsaved = unsaved;
   use.usedAt = Date.now();
   if (unsaved === "no") settle();
 }
 
-export function noteAppPageDead(id: string): void {
+/** The page cannot answer any more: it did not open, it left its own document, or the host ended it. */
+export function noteAppPageDead(id: string, load: number): void {
   const use = uses.get(id);
-  if (use) use.isDead = true;
+  if (use && isLoaded(id, load)) use.isDead = true;
 }
 
 /** Whether a page is of no use to an agent, because its app changed or the host ended it. Loading it again helps. */
@@ -196,6 +211,7 @@ let timer: ReturnType<typeof setTimeout> | undefined;
 
 /** Ends the pages that have no reason to go on. */
 function settle(): void {
+  if (isHeld) return;
   const { installed, agreed, hostKnowsThreads } = goatAppsStore.getSnapshot();
   const { pages: before, ended: endedBefore } = useAppPages.getState();
   let pages = before;
@@ -252,8 +268,10 @@ export function startAppPages(host: HostClient | null): () => void {
   return () => {
     for (const stop of stops) stop();
     clearTimeout(timer);
+    // The window draws everything again when its host started again. What was not stored is gone then, and the thread says so.
+    const lost = Object.values(useAppPages.getState().pages).filter(({ id }) => unsavedInputOf(id) === "yes");
     uses.clear();
-    useAppPages.setState({ pages: {}, ended: {} });
+    useAppPages.setState({ pages: {}, ended: Object.fromEntries(lost.map((page) => [page.id, { ...page, unsaved: "yes" as const }])) });
     if (client === host) client = null;
   };
 }
