@@ -13,6 +13,7 @@ import {
 import {
   HUMAN_INPUT_CHANNEL,
 } from "./GuestProtocol.ts";
+import type { AgentKeyboardShield } from "./AgentKeyboardShield.ts";
 import { createTabStore } from "./TabLife.ts";
 import {
   makeListenedWebContents,
@@ -176,5 +177,35 @@ describe("agent key typing echoes through direct widget input", () => {
     guestKeydown("i", "KeyI");
     assert.deepEqual(controllers, ["human"]);
     detach();
+  });
+});
+
+describe("keys sent over CDP to a page that is no webview", () => {
+  it("reach the page while the keyboard shield holds back the keys of the person", async () => {
+    const TAB = "tab_app_page";
+    const kit = makeTestPort("linux");
+    const forwardsNothing = { shields: () => true, agentActed: () => {}, pressLanded: () => {}, isHeldByAgent: () => true, forget: () => {}, sync: () => {} };
+    const input = createGuestInput({ port: kit.port, store: createTabStore(kit.port), keyboardShield: forwardsNothing as unknown as AgentKeyboardShield });
+    const page = makeListenedWebContents(43);
+    kit.setFromId(() => page.webContents);
+    input.attach(TAB, page.webContents as unknown as Electron.WebContents);
+    const reaches = (type: "keyDown" | "keyUp"): boolean => {
+      let stopped = false;
+      page.listeners.get("before-input-event")!({ preventDefault: () => (stopped = true) } as never, makeKeyInput({ type, control: true }) as never);
+      return !stopped;
+    };
+
+    assert.equal(reaches("keyDown"), false, "a key of the person is held back");
+    await input.withAgentInputInjection(TAB, async () => {
+      // Electron calls the listener before sendCommand returns.
+      const sent = input.sendKeyOverCdp(TAB, () => Promise.resolve([reaches("keyDown"), reaches("keyUp")]));
+      assert.equal(reaches("keyDown"), false, "a key of the person during the step is held back, before the answer came");
+      assert.deepEqual(await sent, [true, true]);
+      assert.equal(reaches("keyDown"), false);
+    });
+    // A held key is let go of after the step.
+    assert.equal(input.sendKeyOverCdp(TAB, () => reaches("keyUp")), true);
+    assert.throws(() => input.sendKeyOverCdp(TAB, () => { throw new Error("gone"); }));
+    assert.equal(reaches("keyDown"), false);
   });
 });

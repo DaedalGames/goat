@@ -63,8 +63,8 @@ test("an app runs in a view of its own @desktop", async ({}) => {
         if (existsSync(process.env.HOLD + ".stop")) { rmSync(process.env.HOLD + ".stop"); return; }
         if (!existsSync(process.env.HOLD)) continue;
         const code = readFileSync(process.env.HOLD, "utf8"); rmSync(process.env.HOLD);
-        const ask = new Function("page", "app", "canvas", "views", "screen", "rig", "HostSocket", "return (async () => {" + code + "})()");
-        const answer = await Promise.resolve().then(() => ask(page, app, canvas, views, screen, rig, HostSocket)).catch((error: unknown) => "threw " + String(error));
+        const ask = new Function("page", "app", "canvas", "views", "screen", "rig", "HostSocket", "log", "return (async () => {" + code + "})()");
+        const answer = await Promise.race([new Promise((done) => setTimeout(() => done("gave up after 24 s"), 24_000)), Promise.resolve().then(() => ask(page, app, canvas, views, screen, rig, HostSocket, log)).catch((error: unknown) => "threw " + String(error))]);
         writeFileSync(process.env.HOLD + ".out", typeof answer === "string" ? answer : JSON.stringify(answer, null, 1) ?? "undefined");
       }
     }

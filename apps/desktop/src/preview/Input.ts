@@ -229,6 +229,7 @@ export const createGuestInput = (deps: {
   let forwardedShortcuts: ReadonlyArray<PreviewForwardedShortcut> = [];
   const ignoreMenuShortcutsByContents = new WeakMap<Electron.WebContents, boolean>();
   const remoteEchoesByTab = new Map<string, Array<{ readonly echo: RemoteInputEcho; expiresAt: number; readonly createdAt?: number }>>();
+  let cdpKeyTab: string | undefined;
   const agentInjectionDepthByTab = new Map<string, number>();
   const agentPointerDepthByTab = new Map<string, number>();
   const agentGraceByTab = new Map<string, { expiresAt: number; kind: AgentInputKind; readonly startedAt: number }>();
@@ -327,6 +328,19 @@ export const createGuestInput = (deps: {
   };
 
   const isAgentInjectingInput = (tabId: string): boolean => (agentInjectionDepthByTab.get(tabId) ?? 0) > 0;
+  /**
+   * Sends one key over CDP. The page of a popup or an app is no webview, so Electron shows its before-input-event some of
+   * these keys too, always before the send returns. No key of this computer's keyboard can arrive in between.
+   */
+  const sendKeyOverCdp = <T>(tabId: string, send: () => T): T => {
+    const outer = cdpKeyTab;
+    cdpKeyTab = tabId;
+    try {
+      return send();
+    } finally {
+      cdpKeyTab = outer;
+    }
+  };
 
   const mayPressForOthers = (tabId: string): boolean => {
     if ((agentPointerDepthByTab.get(tabId) ?? 0) > 0 || remotePointerDepthByTab.has(tabId)) return true;
@@ -622,7 +636,7 @@ export const createGuestInput = (deps: {
       }
     };
     const beforeInput = (event: Electron.Event, input: Electron.Input): void => {
-      // Only local keyboard events hit before-input-event (agent CDP/widget input bypasses it).
+      if (cdpKeyTab === tabId) return;
       if (keyboardShield?.shields(tabId)) {
         event.preventDefault();
         const host = hostOf(wc);
@@ -735,6 +749,7 @@ export const createGuestInput = (deps: {
     withRemotePointerInput,
     withAgentInputInjection,
     isAgentInjectingInput,
+    sendKeyOverCdp,
     isIncidentalHumanInput: (tabId: string): boolean =>
       incidentalHumanTabs.has(tabId) && !explicitHumanTakeoverTabs.has(tabId),
     isExplicitHumanTakeover: (tabId: string): boolean => explicitHumanTakeoverTabs.has(tabId),

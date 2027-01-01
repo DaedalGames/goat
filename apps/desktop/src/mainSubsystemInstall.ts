@@ -183,6 +183,7 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
     previewPort,
     {
       backgroundThrottling,
+      epoch: appPages?.automation.epoch,
       onForwardedShortcuts: (shortcuts) => appPages?.setForwardedShortcuts(shortcuts),
       popupPreload: deps.popupPreload,
       agentTabHost,

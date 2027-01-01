@@ -80,6 +80,8 @@ export const createPreviewManager = (
       hasReadyRenderer(): boolean;
     };
     readonly onForwardedShortcuts?: (shortcuts: ReadonlyArray<PreviewForwardedShortcut>) => void;
+    /** That of the pages of apps: the host knows one epoch of this desktop. */
+    readonly epoch?: string | undefined;
     /** This manager holds the pages of apps, and no browser tab. */
     readonly appPages?: AppPageGuests;
   },
@@ -351,15 +353,16 @@ export const createPreviewManager = (
     const found = await sessionFor(tabId);
     if (found === null || typeof found === "string") return found;
     const flattened = found.session.debugger as unknown as FlattenedDebugger;
+    const marked = <T>(method: string, send: () => Promise<T>): Promise<T> => (method === "Input.dispatchKeyEvent" ? input.sendKeyOverCdp(tabId, send) : send());
     const whileHeld = <T>(send: () => Promise<T>): Promise<T> => (held() ? send() : Promise.reject(new Error("The agent no longer holds this tab.")));
     return {
       isDestroyed: () => found.wc.isDestroyed(), isDevToolsOpened: () => found.wc.isDevToolsOpened(),
-      send: (method, params) => whileHeld(() => oopifRouter.sendForFrame(tabId, flattened, method, params, frameId)),
+      send: (method, params) => whileHeld(() => marked(method, () => oopifRouter.sendForFrame(tabId, flattened, method, params, frameId))),
       chooserSessionId: () => frameId && oopifRouter.sessionForFrame(tabId, frameId), withFrames: (work) => oopifRouter.withFrames(tabId, flattened, whileHeld, work),
-      sendMain: (method, params) => whileHeld(() => found.session.debugger.sendCommand(method, params)),
+      sendMain: (method, params) => whileHeld(() => marked(method, () => found.session.debugger.sendCommand(method, params))),
       letGo: {
-        send: (method, params) => oopifRouter.sendForFrame(tabId, flattened, method, params, frameId),
-        sendMain: (method, params) => found.session.debugger.sendCommand(method, params),
+        send: (method, params) => marked(method, () => oopifRouter.sendForFrame(tabId, flattened, method, params, frameId)),
+        sendMain: (method, params) => marked(method, () => found.session.debugger.sendCommand(method, params)),
       },
       onMessage: (listener) => flattened.on("message", listener),
       offMessage: (listener) => flattened.off("message", listener),
@@ -374,6 +377,7 @@ export const createPreviewManager = (
   const domHelpers = createAutomationDomHelpers(domSession);
   const inPage = createInPageRunner(domSession);
   const automation = createAutomationPorts({
+    ...(options?.epoch === undefined ? {} : { epoch: options.epoch }),
     egress,
     onAgentActivityChange: handleAgentActivityChange, onAgentHoldChange: keyboardShield.sync, onRemotePersonActs: keyboardShield.agentActed, onAgentTouch: idleThrottle.touch,
     tabs: {
