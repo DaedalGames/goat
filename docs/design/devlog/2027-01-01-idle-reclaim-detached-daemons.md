@@ -63,6 +63,7 @@ Baseline `c51068e496c` (2026-12-31).
 | Branch | Owner | Scope | Tip |
 |---|---|---|---|
 | `goat/e3066b03` | #8154 lane | `goat2-engine-claude` process sweeps | see the pull request |
+| `fix/idle-agent-leaves-detached-work` | GOAT Apps wave 2 lane | decision 9, scopes of Linux | see the pull request |
 
 ## Verification Proofs
 
@@ -76,7 +77,27 @@ On macOS 27.2, arm64:
 - `goat2-host --claude-orphan-reaper` run on a scratch record: exit 0, one line with the pid, program name and signal.
 - `cargo test --locked -p goat2-host-engines --test claude_host_crash --test claude_host_crash_reaper`: 6 passed (#5694).
 
-NOT RUN: OrbStack itself (not installed on the test machine); a signed-in Claude turn in a packaged app.
+For decision 9 on Linux (Ubuntu 24.04, systemd 255, x86_64, 2027-01-02, branch at `590bf80025d`). What needs scopes ran
+as a unit of the user's systemd, outside the scope of an agent, with `GOAT2_TEST_REQUIRE_MEMORY_SCOPES=1`:
+
+- A real host with a scripted ACP agent whose command leaves a program running with `setsid`, three rounds each. On
+  goat2 `344167fc439` the program ended with the idle agent in all three. With the change it ran on in all three, in a
+  second scope of the host, and the agent's own child ended with the agent. After the unit of the host ended, nothing of
+  it was left.
+- The unit tests of `goat2-engine-api`, `goat2-host-kit`, `goat2-host-engines` and `goat2-host-core`, all tests of
+  `goat2-engine-codex`, and `agent_memory_limit_linux` pass, apart from two tests of `external_volume` that fail now and
+  then on goat2 too. Clippy has no warning for these five crates.
+- The journal shows the scope of Codex in its test, and 0.65 s later a second one for what its command left running.
+- Each of these changes makes a test fail: no move before the idle stop of the host, and a move that failed while the
+  agent ended all the same (both tried at `bda46acab45`, an earlier state of the branch). No move before Codex's own
+  idle stop, no move in the default of a session, children of a moved process taken out of a scope of their own, no look
+  at whether the agent still lives, and no look at the waiting commands of Codex.
+- A user manager that does not answer, with 30 processes to move: given up after 6.0 s, whether `busctl` gives up by
+  itself or never ends, and whether the new scope was there already. What had not moved stayed with the agent.
+- The three new tests, 50 runs each beside 16 busy loops: 150 passed, the longest took 0.9 s.
+
+NOT RUN: OrbStack itself (not installed on the test machine); a signed-in Claude turn in a packaged app. On Linux, an
+agent with a real sign-in, and a host that systemd runs as its installed service.
 
 ## Open Gaps
 
@@ -84,6 +105,8 @@ NOT RUN: OrbStack itself (not installed on the test machine); a signed-in Claude
   leave its job, so this needs another way.
 - On Linux a command that an agent runs through the host's own terminal (ACP client terminals) has a scope that ends when
   the agent releases the terminal. What such a command detached ends then, idle or not.
+- On Linux a host that cannot read `/proc` at the moment of an idle stop, for example without a free file descriptor,
+  takes that for nothing to move, and the whole scope ends.
 - A process Claude starts only once its input has closed (a `SessionEnd` hook) and leaves behind is not in the tree and
   stays. GOAT 1 had the same edge: it read the tree before it told the CLI to exit.
 - Why one of the five kills in the issue came after 60 minutes is unexplained.
