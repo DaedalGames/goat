@@ -93,6 +93,13 @@ function passShortcuts({ guest, view: { webContents } }: Page, agents: Pick<Prev
   });
 }
 
+/** A page has the zoom of GOAT's window. The code for agents has to know it of a page that they can reach. */
+function zoomAs({ tabId, view: { webContents } }: Page, zoom: number, forAgents: (tabId: string, zoom: number) => Promise<void>) {
+  if (Math.abs(webContents.getZoomFactor() - zoom) <= 0.001) return;
+  if (tabId === null) webContents.setZoomFactor(zoom);
+  else void forAgents(tabId, zoom);
+}
+
 /** From where the focus is to the next place of that document, as the person's own Tab goes. */
 function pressTab(contents: WebContents, backward: boolean) {
   for (const type of ["keyDown", "keyUp"] as const) contents.sendInputEvent({ type, keyCode: "Tab", modifiers: backward ? ["shift"] : [] });
@@ -274,11 +281,7 @@ export function createAppPageViews(deps: AppPageViewsDeps) {
     // A command of GOAT that the person gave here opened something that waits for what they type.
     if (keyboard && hasKeyboard(deps, page)) page.owner.focus();
     page.view.setBounds(bounds);
-    const zoom = owner.getZoomFactor();
-    if (Math.abs(page.view.webContents.getZoomFactor() - zoom) > 0.001) {
-      if (page.tabId === null) page.view.webContents.setZoomFactor(zoom);
-      else void agents.setZoomFactor(page.tabId, zoom).catch(failed("zooming"));
-    }
+    zoomAs(page, owner.getZoomFactor(), (tabId, zoom) => agents.setZoomFactor(tabId, zoom).catch(failed("zooming")));
     clearTimeout(page.lease);
     page.lease = setTimeout(() => hide(page), FREE_FOR_MS);
     if (page.shown) return;
