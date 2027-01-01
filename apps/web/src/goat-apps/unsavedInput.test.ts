@@ -25,6 +25,7 @@ it("says until when the last change may still have to be stored", async () => {
   let at = 0, last: LastChange = "stored", unsaved: Unsaved = "no";
   const left = () => at - Date.now();
   const input = new UnsavedInput((is) => { unsaved = is; }, (until, change) => { at = until; last = change; });
+  const wrote = async (key: string, answer: { ok: boolean; code?: string; conflictKey?: string }) => { input.write(key, Promise.resolve(answer)); await vi.advanceTimersByTimeAsync(0); };
   input.input(false);
   expect(at, "a press alone changes nothing").toBe(0);
   input.callStarts();
@@ -32,11 +33,9 @@ it("says until when the last change may still have to be stored", async () => {
   input.callEnds();
   expect(left()).toBe(2_500);
   await vi.advanceTimersByTimeAsync(2_400);
-  input.write("other", Promise.resolve({ ok: false }));
-  await vi.advanceTimersByTimeAsync(0);
+  await wrote("other", { ok: false });
   expect([last, unsaved], "a change of the agent, and no words of the person").toEqual(["refused", "maybe"]);
-  input.write("other", Promise.resolve({ ok: true }));
-  await vi.advanceTimersByTimeAsync(0);
+  await wrote("other", { ok: true });
   const write = Promise.withResolvers<{ ok: boolean }>();
   input.write("doc", write.promise);
   expect(left()).toBe(Infinity);
@@ -45,21 +44,17 @@ it("says until when the last change may still have to be stored", async () => {
   expect([left(), last], "another write may follow").toEqual([500, "stored"]);
   input.input(true);
   expect([left(), last]).toEqual([2_500, "open"]);
-  input.write("doc", Promise.resolve({ ok: false }));
-  await vi.advanceTimersByTimeAsync(0);
+  await wrote("doc", { ok: false });
   expect([left(), last], "a longer wait does not store it").toEqual([2_500, "refused"]);
-  input.write("doc", Promise.resolve({ ok: false, code: "conflict", conflictKey: "conflict/doc/1" }));
-  await vi.advanceTimersByTimeAsync(0);
+  await wrote("doc", { ok: false, code: "conflict", conflictKey: "conflict/doc/1" });
   expect([left(), last], "the copy is stored too").toEqual([2_500, "stored"]);
   // Lost against another page: the app merges, and has nothing to write when its change is there already.
   await vi.advanceTimersByTimeAsync(1_000);
-  input.write("doc", Promise.resolve({ ok: false, code: "conflict" }));
-  await vi.advanceTimersByTimeAsync(0);
+  await wrote("doc", { ok: false, code: "conflict" });
   expect([left(), last]).toEqual([2_500, "open"]);
   // A second write of the same change that takes long, and a call that runs, are not stored by the write before.
   const second = Promise.withResolvers<{ ok: boolean }>();
-  input.write("doc", Promise.resolve({ ok: true }));
-  await vi.advanceTimersByTimeAsync(0);
+  await wrote("doc", { ok: true });
   input.write("index", second.promise);
   expect(last).toBe("stored");
   await vi.advanceTimersByTimeAsync(600);
@@ -68,15 +63,13 @@ it("says until when the last change may still have to be stored", async () => {
   await vi.advanceTimersByTimeAsync(0);
   expect(last).toBe("stored");
   input.callStarts();
-  input.write("doc", Promise.resolve({ ok: true }));
-  await vi.advanceTimersByTimeAsync(0);
+  await wrote("doc", { ok: true });
   expect(last).toBe("open");
   input.callEnds();
   // The refused words of the person stay theirs, also when an agent's write of the same key is refused later.
   await vi.advanceTimersByTimeAsync(5_000);
   input.write("doc", Promise.resolve({ ok: false }));
   input.callStarts();
-  input.write("doc", Promise.resolve({ ok: false }));
-  await vi.advanceTimersByTimeAsync(0);
+  await wrote("doc", { ok: false });
   expect([last, unsaved]).toEqual(["refused", "yes"]);
 });
