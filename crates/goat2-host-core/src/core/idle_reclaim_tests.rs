@@ -186,7 +186,7 @@ async fn the_watched_thread_keeps_its_engine_longer_than_an_unwatched_one() {
 /// mailbox ran on the same live process: nothing was stopped or restarted.
 async fn kept_through_an_idle_check(t: &T, id: &ThreadId, checks: usize) {
     until("idle checks", || t.fake.resumable_queries(id) >= checks).await;
-    send(t, id, "follow-up").await;
+    send(t, id, &format!("follow-up {checks}")).await;
     until("the follow-up runs", || t.fake.active_turn(id).is_some()).await;
     assert!(!shut_down(t, id), "not stopped for idleness");
     assert_eq!(starts(t, id).len(), 1, "the same process takes the turn");
