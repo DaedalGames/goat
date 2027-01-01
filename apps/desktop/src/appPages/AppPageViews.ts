@@ -6,6 +6,7 @@ import type { BrowserWindow, IpcMain, IpcMainEvent, Session, WebContents, WebCon
 import { APP_PAGE_CLOSE, APP_PAGE_EVENT, APP_PAGE_HELLO, APP_PAGE_OPEN, APP_PAGE_PLACE, APP_PAGE_PORT } from "./channels.ts";
 import type { PreviewManager } from "../preview/Manager.ts";
 import { runtimeTabIdFor } from "../preview/automation/AutomationPortsContract.ts";
+import { addressMask, appAddress } from "./appPageAddress.ts";
 import { APP_TAB_PREFIX, type AppPageGuests } from "./appPageGuests.ts";
 import type { AppPageEvent, AppPagePlace, AppPageRequest } from "./appPagesPreload.ts";
 
@@ -73,7 +74,11 @@ export function createAppPageViews(deps: AppPageViewsDeps) {
     ownerOf: (contents) => byContents.get(contents.id)?.owner ?? null,
     shownAs: (tabId) => {
       const request = byTab.get(tabId)?.request;
-      return request ? { url: "goat-app://" + request.app + "/", title: request.name } : null;
+      return request ? { url: appAddress(request.app), title: request.name } : null;
+    },
+    maskOf: (contents) => {
+      const request = byContents.get(contents.id)?.request;
+      return request ? addressMask([shellOrigin + "/app-page", new URL(request.url).origin + "/"], appAddress(request.app)) : null;
     },
   });
   const failed = (what: string) => (error: unknown) => deps.log("app page: " + what + " failed: " + String(error));

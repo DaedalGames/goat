@@ -161,7 +161,7 @@ export const createPreviewManager = (
   };
   const mustStayAwake = (tabId: string): boolean =>
     automation.isAgentTab(tabId) || input.isAgentInjectingInput(tabId) || tabs.hasOpenDialog(tabId);
-  const control = createControlSessions({ port, store, mustStayAwake });
+  const control = createControlSessions({ port, store, mustStayAwake, appPages });
   let recording: Recording | undefined;
   const keyboardShield = createAgentKeyboardShield({ store, now: port.now, isHeldByAgent: (id) => automation.agentHoldsTab(id), isTakenOver: (id) => input.isExplicitHumanTakeover(id), isPersonActive: (id) => input.isHumanControlling(id) });
   const input = createGuestInput({
@@ -683,7 +683,7 @@ export const createPreviewManager = (
             snapshot,
             ax: [...mainAxNodes, ...childAxNodes],
             frameTree,
-            title: wc.getTitle(),
+            title: appPages?.shownAs(tabId)?.title ?? wc.getTitle(),
             cookies: mergedCookies,
             cookiesComplete,
             metadataSourcesComplete: hasCompleteMetadataSources(snapshot, ax, frames, metrics),
@@ -726,7 +726,7 @@ export const createPreviewManager = (
         return true;
       },
       wake: ({ deadlineAt, ...request }) => {
-        if (appPages) return false; // the host has the page opened before an agent asks for it
+        if (appPages) return true; // the window opens it already, and the claim waits until it is there
         const deadline = rendererDeadline(deadlineAt);
         if (deadline === null) return false;
         emitAgentTab({ action: "wake", ...request, ...deadline });
