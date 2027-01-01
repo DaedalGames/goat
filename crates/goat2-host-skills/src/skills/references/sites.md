@@ -92,9 +92,10 @@ Runtime patterns for driving web pages and web apps through GOAT's browser in `g
     links to follow. `maxDepth` (default 2) counts the links from the start, and `maxPages` is at most 20.
   - It only loads addresses and clicks nothing. It leaves out files and links that look like an action, such as Sign out or Delete. They are in
     `skipped` with the reason. A site can still act on any address that is loaded, so use `match` on a site where the person is signed in.
-  - `stopped` is `done`, `max_pages`, `max_calls`, `time`, `rate_limited` (the site answered 429 or 503), or the code of an error. It ends
+  - `stopped` is `done`, `max_pages`, `max_calls`, `max_size`, `time`, `rate_limited` (the site answered 429 or 503), or the code of an error. It ends
     at once on a sign-in page, a CAPTCHA or when a person takes the tab. Do not go on then before the person has answered.
-  - To go on, also in a later cell, pass the result back: `tab.crawl({ ..., from: earlier })`.
+  - To go on, also in a later cell, pass the result back: `tab.crawl({ ..., from: earlier })`. It returns the new pages, and `read` has the
+    addresses of the earlier ones.
 
 ## File uploads
 

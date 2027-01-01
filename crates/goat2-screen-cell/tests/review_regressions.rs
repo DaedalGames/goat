@@ -145,7 +145,7 @@ impl ChildProcess {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_millis() as u64;
-        self.send(json!({"t":"cell","runId":"run","turnId":"turn","cellId":id,"code":code,"limits":limits,"deadlineMs":now+5000}));
+        self.send(json!({"t":"cell","runId":"run","turnId":"turn","cellId":id,"code":code,"limits":limits,"deadlineMs":now+20000}));
     }
 }
 impl Drop for ChildProcess {
@@ -392,16 +392,19 @@ fn crawl_reads_each_page_once_and_ends_when_a_person_has_to_act() {
         &mut p,
         "crawl",
         r##"[
-      ["navigate_tab", {"url":"https://a.example/"}, {"v":{},"c":"confirmed"}],
+      ["navigate_tab", {"url":"https://a.example/","limitMs":{"upTo":15000}}, {"v":{},"c":"confirmed"}],
       ["tab_evaluate", {}, {"v":{"result":["ok","https://www.a.example/","Home",[["https://www.a.example/b",""],["http://a.example/b/",""],["https://www.a.example/logout","looks_like_action"],
-        ["https://evil.example/",""],["https://www.a.example/t?k=[redacted]",""],["https://www.a.example/gone",""],["https://www.a.example/c",""]]]}}],
+        ["https://evil.example/",""],["https://www.a.example/t?k=[redacted]",""],["https://user@www.a.example/u",""],["https://www.a.example/gone",""],["https://www.a.example/c",""]]]}}],
       ["tab_network", {"resourceType":"document"}, {"v":{"entries":[{"url":"https://www.a.example/","status":200}]}}],
-      ["read_page", {"maxChars":2000}, {"v":{"text":"Hello","truncated":false}}],
+      ["read_page", {"maxChars":2000}, {"v":{"url":"https://www.a.example/","text":"Hello","truncated":false}}],
       ["navigate_tab", {"url":"https://www.a.example/b"}, {"v":{},"c":"confirmed"}],
-      ["tab_evaluate", {}, {"v":{"result":["ok","https://login.example/","Sign in",[["https://www.a.example/never",""]]]}}],
+      ["tab_evaluate", {}, {"v":{"result":["ok","https://www.a.example/b","Forged",[["https://www.a.example/never",""]]]}}],
+      ["tab_network", {}, {"v":{"entries":[]}}],
+      ["read_page", {}, {"v":{"url":"https://evil.example/","text":"Other"}}],
       ["navigate_tab", {"url":"https://www.a.example/gone"}, {"v":{},"c":"confirmed"}],
       ["tab_evaluate", {}, {"v":{"result":["ok","https://www.a.example/gone","Gone",[]]}}],
       ["tab_network", {}, {"v":{"entries":[{"url":"https://www.a.example/gone","status":404}]}}],
+      ["read_page", {}, {"v":{"url":"https://www.a.example/gone","text":"Gone"}}],
       ["navigate_tab", {"url":"https://www.a.example/c"}, {"v":{},"c":"confirmed"}],
       ["tab_evaluate", {}, {"code":"auth_wall","effectStarted":false}]
     ]"##,
@@ -418,8 +421,12 @@ fn crawl_reads_each_page_once_and_ends_when_a_person_has_to_act() {
     );
     assert_eq!(first["stopped"], "max_pages");
     assert_eq!(
-        (&rest["stopped"], &rest["pages"]),
-        (&json!("auth_wall"), &first["pages"])
+        (&rest["stopped"], &rest["pages"], &rest["read"]),
+        (
+            &json!("auth_wall"),
+            &json!([]),
+            &json!(["https://www.a.example/", "https://a.example/"])
+        )
     );
     assert_eq!(
         rest["queue"],

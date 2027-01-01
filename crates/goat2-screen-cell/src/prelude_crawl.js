@@ -1,12 +1,15 @@
 // tab.crawl(): reads the pages of one site, one after the other, by following its links.
 const __CRAWL_PAGE_FN = __CRAWL_PAGE.slice(__CRAWL_PAGE.indexOf('(function')).replace(/^ +(\/\/.*\n)?/gm, '');
+// The parts of a web address, or undefined. The port a scheme has anyway is left out.
 const __crawlUrl = (given) => {
-  const parts = /^(https?):\/\/([^/?#@\s]+)([^#\s]*)/i.exec(typeof given === 'string' ? given.trim() : '');
-  if (!parts) throw __locatorProblem('urls are http or https addresses');
-  return { url: parts[1].toLowerCase() + '://' + parts[2].toLowerCase() + (parts[3] || '/'), host: parts[2].toLowerCase() };
+  const parts = /^(https?):\/\/([\w.-]+|\[[\da-f:.]+\])(:\d+)?([/?#]\S*)?$/i.exec(typeof given === 'string' ? given.trim() : '');
+  if (!parts) return undefined;
+  const [scheme, name] = [parts[1].toLowerCase(), parts[2].toLowerCase()];
+  const host = name + (parts[3] === (scheme === 'http' ? ':80' : ':443') ? '' : parts[3] ?? '');
+  return { url: scheme + '://' + host + (parts[4] ?? '').replace(/^(?!\/)/, '/'), host };
 };
 // The same page with and without a slash at its end or www, and over http and https.
-const __crawlKey = (url) => url.replace(/^https?:\/\/(www\.)?/i, '').replace(/#.*$/, '').replace(/\/(?=\?|$)/, '');
+const __crawlKey = (url) => url.replace(/^https?:\/\/(www\.)?/i, '').replace(/#(?!!?\/).*$/, '').replace(/\/(?=[?#]|$)/, '');
 const __crawlOptions = (tab, given) => {
   if (!tab) throw new ScreenError('unsupported', 'crawl is only available on tabs.', true);
   const options = __only('crawl options', given, ['urls', 'links', 'match', 'rows', 'fields', 'maxPages', 'maxDepth', 'maxChars', 'waitMs', 'from']);
@@ -15,29 +18,49 @@ const __crawlOptions = (tab, given) => {
   const parts = match === undefined ? [''] : [match].flat();
   if (parts.length === 0 || !parts.every((part) => typeof part === 'string' && (part !== '' || match === undefined))) throw __locatorProblem('match is a part of the address, or a list of them');
   if (!Number.isInteger(maxDepth) || maxDepth < 0 || maxDepth > 10) throw __locatorProblem('maxDepth is a whole number from 0 to 10');
-  if (!Number.isInteger(waitMs) || waitMs < 0 || waitMs > 10000) throw __locatorProblem('waitMs is a whole number from 0 to 10000');
+  if (!Number.isInteger(waitMs) || waitMs < 0 || waitMs > 4000) throw __locatorProblem('waitMs is a whole number from 0 to 4000');
   if (rows === undefined && options.fields !== undefined) throw __locatorProblem('fields needs rows: a CSS selector that matches each row');
-  if (from !== undefined && (!from || ![from.pages, from.queue, from.skipped, from.hosts].every((list) => Array.isArray(list) && list.length <= 2000)))
-    throw __locatorProblem('from is what an earlier crawl returned');
+  const isEarlier = (earlier) => earlier && ['pages', 'queue', 'skipped'].every((name) => Array.isArray(earlier[name]) && earlier[name].length <= 2000 && earlier[name].every((item) => item && typeof item.url === 'string')) &&
+    (earlier.read === undefined || (Array.isArray(earlier.read) && earlier.read.length <= 4000 && earlier.read.every((url) => typeof url === 'string'))) &&
+    Array.isArray(earlier.hosts) && earlier.queue.every(({ url }) => earlier.hosts.includes(__crawlUrl(url)?.host));
+  if (from !== undefined && !isEarlier(from)) throw __locatorProblem('from is what an earlier crawl returned');
   if (from !== undefined && options.urls !== undefined) throw __locatorProblem('from goes on with its own addresses, so leave out urls');
-  const urls = options.urls === undefined ? [] : [options.urls].flat();
-  if (urls.length > 50) throw __locatorProblem('urls takes at most 50 addresses');
+  const starts = (options.urls === undefined ? [] : [options.urls].flat()).map(__crawlUrl);
+  if (starts.length > 50 || starts.includes(undefined)) throw __locatorProblem('urls is an http or https address, or a list of up to 50. Write a host with other letters in its xn-- form');
   return {
-    links, waitMs, maxDepth, from, starts: urls.map(__crawlUrl),
-    fits: (url) => parts.some((part) => url.includes(part)),
+    links, waitMs, maxDepth, from, starts, fits: (url) => parts.some((part) => url.includes(part)),
     list: rows === undefined ? undefined : __rowOptions(tab, 'crawl', { rows, fields: options.fields }, []),
     maxPages: __extractLimit('maxPages', options.maxPages ?? 10, 20), maxChars: __extractLimit('maxChars', options.maxChars ?? 2000, 20000),
   };
 };
-// The pages found so far. Each address is looked at once.
+// How long a value is as JSON in UTF-8. A cell returns at most 64 KB.
+const __crawlSize = (value) => {
+  const text = __safeStringify(value);
+  let size = text.length;
+  for (let at = 0; at < text.length; at += 1) size += text.charCodeAt(at) < 0x80 ? 0 : text.charCodeAt(at) < 0x800 ? 1 : 2;
+  return size;
+};
+// The most a result can hold, and how much of it the lists of addresses take.
+const __CRAWL_SIZE = 60000, __CRAWL_LISTS = 16000;
+// What was found so far. Each address is looked at once. The pages of an earlier crawl are not returned again, only their addresses.
 const __crawlState = ({ from, starts }) => {
-  const state = { pages: [], queue: [], skipped: [], hosts: [], ...from };
-  for (const name of ['pages', 'queue', 'skipped', 'hosts']) state[name] = Array.from(state[name]);
-  const seen = new Set([...state.pages, ...state.queue, ...state.skipped].map(({ url }) => __crawlKey(String(url))));
-  state.skip = (url, reason) => { if (state.skipped.length < 200) state.skipped.push({ url, reason }); };
+  const state = { pages: [], queue: [], skipped: [], hosts: [], left: 0 };
+  state.read = [...from?.read ?? [], ...(from?.pages ?? []).flatMap(({ url, asked }) => asked === undefined ? [url] : [url, asked])];
+  for (const name of ['queue', 'skipped', 'hosts']) state[name].push(...from?.[name] ?? []);
+  const seen = new Set([...state.read, ...[...state.queue, ...state.skipped].map(({ url }) => url)].map(__crawlKey));
+  const lists = () => __crawlSize([state.queue, state.skipped, state.read, state.hosts]);
+  let room = __CRAWL_LISTS - lists();
+  state.fits = () => __crawlSize(state.pages) + Math.max(__CRAWL_LISTS, lists()) <= __CRAWL_SIZE;
   state.isNew = (url) => !seen.has(__crawlKey(url)) && seen.add(__crawlKey(url)) && true;
+  state.skip = (url, reason) => {
+    room -= url.length + 40;
+    if (room > 0) state.skipped.push({ url, reason });
+  };
   state.add = (url, depth) => {
-    if (state.queue.length < 1000 && state.isNew(url)) state.queue.push({ url, depth });
+    if (!state.isNew(url)) return;
+    room -= url.length + 24;
+    if (room > 0 || depth === 0) state.queue.push({ url, depth });
+    else state.left += 1;
   };
   for (const { url, host } of starts) {
     state.add(url, 0);
@@ -46,12 +69,11 @@ const __crawlState = ({ from, starts }) => {
   return state;
 };
 const __crawlLook = async (call, { links, waitMs }) => {
-  const expression = __CRAWL_PAGE_FN + '(' + __safeStringify({ links, waitMs, maxLinks: 300 }) + ')';
+  const expression = __CRAWL_PAGE_FN + '(' + __safeStringify({ links, waitMs, maxLinks: 200 }) + ')';
   const answer = await call('tab_evaluate', { expression });
   const [status, url, title, found] = answer && Array.isArray(answer.result) ? answer.result : [];
   if (status === 'invalid_selector') throw __locatorProblem('crawl got an invalid CSS selector in links');
-  if (status !== 'ok' || typeof url !== 'string') throw new ScreenError('evaluation_failed', 'The page gave no answer.', false);
-  return { url, title: typeof title === 'string' ? title : '', found: Array.isArray(found) ? found : [] };
+  return { url: String(url), title: typeof title === 'string' ? title : '', found: Array.isArray(found) ? found : [] };
 };
 // The HTTP status of the page, or 0. The list of requests has it, with addresses that lack their query.
 const __crawlStatus = async (call, url) => {
@@ -63,73 +85,106 @@ const __crawlStatus = async (call, url) => {
   const own = Array.isArray(entries) ? entries.filter((entry) => entry && bare(entry.url) === bare(url)) : [];
   return Number(own.at(-1)?.status) || 0;
 };
+// The content with the address the host gives for it. Rows are read by a script, so the host is asked before and after.
 const __crawlContent = async (call, { list, maxChars }) => {
   if (list === undefined) {
-    const { text, truncated } = (await call('read_page', { maxChars })) ?? {};
-    return { text: typeof text === 'string' ? text : '', ...(truncated === true ? { truncated } : {}) };
+    const { text, truncated, url, authWall } = (await call('read_page', { maxChars })) ?? {};
+    return { seenAt: [url], authWall, content: { text: typeof text === 'string' ? text : '', ...(truncated === true ? { truncated } : {}) } };
   }
+  const first = (await call('tab_status')) ?? {};
   const { rows, more } = await __readRows(call, 'crawl', list.fields, { rows: list.options.rows, maxRows: 100, maxChars: 20000 });
-  return { rows: rows.map(({ row }) => row), ...(more ? { truncated: true } : {}), ...__withheldIn(rows) };
+  const last = (await call('tab_status')) ?? {};
+  return { seenAt: [last.url, first.url], authWall: first.authWall ?? last.authWall, content: { rows: rows.map(({ row }) => row), ...(more ? { truncated: true } : {}), ...__withheldIn(rows) } };
 };
-// Reads the page that is open. Answers why the crawl has to end, or undefined.
-const __crawlPage = async (call, state, options, { url: asked, depth }) => {
-  const { url, title, found } = await __crawlLook(call, options);
-  const { host } = __crawlUrl(url);
+// A page that never answers would use up the cell, and all pages read so far would be lost with it. The host ends the call before that.
+const __crawlLimit = () => Math.max(0, Math.min(15000, __goatBudgetState()[4] - 3000));
+// Opens and reads one page. Answers { stop }, { skip } or { page, found }.
+const __crawlVisit = async (call, act, options, hosts, { url: asked, depth }, open) => {
+  if (!open) {
+    await act('goto', 'navigate_tab', { url: asked, limitMs: __crawlLimit() }, false, true);
+    // Some pages go on to another one at once.
+    await __sleep(300);
+  }
+  const { url: claimed, title, found } = await __crawlLook(call, options);
+  const http = await __crawlStatus(call, claimed);
+  if (http === 429 || http === 503) return { stop: 'rate_limited' };
+  const { seenAt, authWall, content } = await __crawlContent(call, options);
+  if (authWall) return { stop: 'auth_wall' };
+  const at = seenAt.map(__crawlUrl);
+  if (at.includes(undefined)) return { skip: 'no_web_page' };
   // A start address can lead to the same site with or without www.
-  if (depth === 0 && state.hosts.some((known) => known.replace(/^www\./, '') === host.replace(/^www\./, '')) && !state.hosts.includes(host)) state.hosts.push(host);
-  if (!state.hosts.includes(host)) return state.skip(asked, 'other_host');
-  const http = await __crawlStatus(call, url);
-  if (http === 429 || http === 503) return 'rate_limited';
-  if (http >= 400) return state.skip(asked, 'http_' + http);
-  if (__crawlKey(url) !== __crawlKey(asked) && !state.isNew(url)) return undefined;
-  state.pages.push({ url, depth, title, ...await __crawlContent(call, options) });
-  if (depth >= options.maxDepth) return undefined;
+  const bare = (host) => host.replace(/^www\./, '');
+  const isOwn = ({ host }) => hosts.includes(host) || (depth === 0 && hosts.some((known) => bare(known) === bare(host)));
+  if (!at.every(isOwn)) return { skip: 'other_host' };
+  if (http >= 400) return { skip: 'http_' + http };
+  return { host: at[0].host, found, page: { url: seenAt[0], ...(__crawlKey(seenAt[0]) === __crawlKey(asked) ? {} : { asked }), depth, title, ...content } };
+};
+const __crawlKeep = (state, options, { host, page, found }) => {
+  if (!state.hosts.includes(host)) state.hosts.push(host);
+  // Another address led here before.
+  if (page.asked !== undefined && !state.isNew(page.url)) return true;
+  state.pages.push(page);
+  while (!state.fits()) {
+    // The next call gets this page. A page that is too long on its own is cut.
+    const rest = page.text ?? page.rows;
+    if (state.pages.length > 1 || rest.length === 0) return void state.pages.pop();
+    Object.assign(page, { [page.rows ? 'rows' : 'text']: rest.slice(0, Math.floor(rest.length * 0.8)), truncated: true });
+  }
+  if (page.depth >= options.maxDepth) return true;
   for (const [to, kind] of found) {
     // An address with a masked part leads nowhere.
-    if (typeof to !== 'string' || /redacted/i.test(to) || !state.hosts.includes(__crawlUrl(to).host) || !options.fits(to)) continue;
-    if (kind === '') state.add(to, depth + 1);
+    if (/redacted/i.test(to) || !state.hosts.includes(__crawlUrl(to)?.host) || !options.fits(to)) continue;
+    if (kind === '') state.add(to, page.depth + 1);
     else if (state.isNew(to)) state.skip(to, kind);
   }
-  return undefined;
+  return true;
 };
-// These say something about one page. Any other error ends the crawl, such as a person taking the tab, a sign-in page or a CAPTCHA.
-const __CRAWL_ONE_PAGE = ['navigation_failed', 'evaluation_failed'];
-const __crawlPages = async (tab, call, act, given) => {
+// After these a person has to act, and the same page can be read then. After any other error it is left out, or the next call would meet it again.
+const __CRAWL_WAITS = ['user_in_control', 'auth_wall', 'bot_challenge', 'blocked_host', 'call_limit', 'cell_deadline'];
+const __crawlWhyStop = (state, options) => {
+  if (state.pages.length >= options.maxPages) return 'max_pages';
+  if (__crawlSize(state.pages) > 36000) return 'max_size';
+  if (__callsRunOut()) return 'max_calls';
+  return __goatBudgetState()[4] < options.waitMs + 6000 ? 'time' : undefined;
+};
+const __crawlPages = async (tab, ask, act, given) => {
+  // The host has the list of requests at hand, so that call needs no limit and takes none.
+  const call = (method, args) => ask(method, method === 'tab_network' ? args : { ...args, limitMs: __crawlLimit() });
   const options = __crawlOptions(tab, given);
   const state = __crawlState(options);
-  const before = state.pages.length;
-  let stopped;
   let open = options.from === undefined && options.starts.length === 0;
   if (open) {
-    const { url } = await __crawlLook(call, { ...options, waitMs: 0 });
-    state.hosts.push(__crawlUrl(url).host);
-    state.add(url, 0);
+    const here = __crawlUrl(((await call('tab_status')) ?? {}).url);
+    if (!here) throw __locatorProblem('No web page is open in this tab, so pass urls');
+    state.hosts.push(here.host);
+    state.add(here.url, 0);
   }
+  let stopped;
   while (stopped === undefined && state.queue.length > 0) {
-    if (state.pages.length - before >= options.maxPages) stopped = 'max_pages';
-    else if (__callsRunOut()) stopped = 'max_calls';
-    else if (__goatBudgetState()[4] < options.waitMs + 3000) stopped = 'time';
+    stopped = __crawlWhyStop(state, options);
     if (stopped !== undefined) break;
     const [next] = state.queue;
+    const had = __goatBudgetState()[4];
+    let result;
     try {
-      if (!open) await act('goto', 'navigate_tab', { url: next.url }, false, true);
-      open = false;
-      stopped = await __crawlPage(call, state, options, next);
+      result = await __crawlVisit(call, act, options, state.hosts, next, open);
     } catch (error) {
       if (!(error instanceof ScreenError) || error.code === 'invalid_argument') throw error;
-      const ofPage = __CRAWL_ONE_PAGE.includes(error.code);
-      if (!ofPage && state.pages.length === 0) throw error;
-      if (!ofPage) stopped = error.code;
-      // After this one the cell sends no more, and the next call would meet the same page again.
-      if (ofPage || stopped === 'unknown_outcome') {
-        state.skip(next.url, error.code);
-        state.queue.shift();
-        continue;
-      }
+      if (state.pages.length + state.read.length === 0 && state.queue.length === 1) throw error;
+      result = { stop: error.code, ...(__CRAWL_WAITS.includes(error.code) ? {} : { skip: error.code }) };
+      // Too little time was left for this page, so it gets another try.
+      if (result.skip && had < 15000 && __goatBudgetState()[4] < 3500) result = { stop: 'time' };
     }
-    // The page that ended the crawl stays first, for the next call.
-    if (stopped === undefined) state.queue.shift();
+    open = false;
+    stopped = result.stop;
+    if (result.page && !__crawlKeep(state, options, result)) {
+      stopped = 'max_size';
+      break;
+    }
+    if (result.skip) state.skip(next.url, result.skip);
+    // The page a person has to look at stays first, for the next call.
+    if (result.page || result.skip) state.queue.splice(state.queue.indexOf(next), 1);
   }
-  const { pages, queue, skipped, hosts } = state;
-  return { pages, stopped: stopped ?? 'done', queue, skipped, hosts };
+  const { pages, queue, skipped, hosts, read, left } = state;
+  return { pages, stopped: stopped ?? 'done', queue, skipped, hosts, ...(read.length > 0 ? { read } : {}), ...(left > 0 ? { left } : {}) };
 };
