@@ -1,5 +1,3 @@
-import type { DesktopPreviewTabState } from "./previewContracts.ts";
-import type { AppPageGuests } from "../appPages/appPageGuests.ts";
 import { redactAxTreePasswords } from "@goat2/browser-core";
 import { createAgentTabIdleThrottle } from "./AgentTabIdleThrottle.ts";
 import { createAnnotationCapture } from "./AnnotationCapture.ts";
@@ -72,6 +70,8 @@ export const createPreviewManager = (
     readonly onBeforeUnload?: BeforeUnloadPrompt;
     readonly onGuestPromptReset?: (webContentsId: number) => void;
     readonly onGuestRegistered?: (webContentsId: number) => void;
+    /** The one of another manager of this desktop: the host knows one epoch for both. */
+    readonly epoch?: string;
     readonly egress?: AgentEgressOptions;
     readonly browserPartitions?: { readonly partitionOf: (session: unknown) => string | undefined; readonly has: (partition: string) => boolean };
     readonly downloads?: () => ReadonlyArray<DesktopPreviewDownloadRecord>;
@@ -79,14 +79,8 @@ export const createPreviewManager = (
       ensureReady(input: { readonly requestId: string; readonly deadlineAt?: number }): Promise<AgentTabRendererReadyResult>;
       hasReadyRenderer(): boolean;
     };
-    readonly onForwardedShortcuts?: (shortcuts: ReadonlyArray<PreviewForwardedShortcut>) => void;
-    /** That of the pages of apps: the host knows one epoch of this desktop. */
-    readonly epoch?: string | undefined;
-    /** This manager holds the pages of apps, and no browser tab. */
-    readonly appPages?: AppPageGuests;
   },
 ) => {
-  const appPages = options?.appPages;
   const egress: AgentEgressOptions = { dnsCheck: true, failClosedOnDnsError: true, ...options?.egress };
   let currentMainWindow: Electron.BrowserWindow | undefined;
   const store = createTabStore(port);
@@ -163,13 +157,12 @@ export const createPreviewManager = (
   };
   const mustStayAwake = (tabId: string): boolean =>
     automation.isAgentTab(tabId) || input.isAgentInjectingInput(tabId) || tabs.hasOpenDialog(tabId);
-  const control = createControlSessions({ port, store, mustStayAwake, appPages });
+  const control = createControlSessions({ port, store, mustStayAwake });
   let recording: Recording | undefined;
   const keyboardShield = createAgentKeyboardShield({ store, now: port.now, isHeldByAgent: (id) => automation.agentHoldsTab(id), isTakenOver: (id) => input.isExplicitHumanTakeover(id), isPersonActive: (id) => input.isHumanControlling(id) });
   const input = createGuestInput({
     port,
     store, keyboardShield,
-    appPages,
     onRecordingInput: (tabId, wc, raw) => recording?.handleGuestInput(tabId, wc, raw),
     resolvePopup: (tabId) => tabs.getPopup(tabId),
     wakeForAgentInput: async (_tabId, wc) => {
@@ -224,7 +217,6 @@ export const createPreviewManager = (
     input,
     screencast,
     mainWindow: () => currentMainWindow,
-    appPages,
     popupPreload: options?.popupPreload,
     popupRegistry: createManagedPopupRegistry({
       onRegister: (record) => recordPopupWebContents(record.openerTabId, record.webContents.id),
@@ -324,12 +316,12 @@ export const createPreviewManager = (
   const agentTabListeners = new Set<(request: DesktopPreviewAgentTabRequest) => void>();
   const lifecycleEnabled = new WeakSet<object>();
   const MAX_OBSERVE_NODES = 250_000;
-  const sessionFor = async (tabId: string) => {
+  const contentsOf = (tabId: string) => {
     const webContentsId = store.get().get(tabId)?.webContentsId;
-    const wc =
-      webContentsId != null
-        ? port.fromId(webContentsId)
-        : tabs.getPopup(tabId)?.webContents;
+    return webContentsId != null ? port.fromId(webContentsId) : tabs.getPopup(tabId)?.webContents;
+  };
+  const sessionFor = async (tabId: string) => {
+    const wc = contentsOf(tabId);
     if (!wc || wc.isDestroyed()) return null;
     if (wc.isDevToolsOpened()) return "devtools_open" as const;
     try {
@@ -353,26 +345,20 @@ export const createPreviewManager = (
     const found = await sessionFor(tabId);
     if (found === null || typeof found === "string") return found;
     const flattened = found.session.debugger as unknown as FlattenedDebugger;
-    const marked = <T>(method: string, send: () => Promise<T>): Promise<T> => (method === "Input.dispatchKeyEvent" ? input.sendKeyOverCdp(tabId, send) : send());
     const whileHeld = <T>(send: () => Promise<T>): Promise<T> => (held() ? send() : Promise.reject(new Error("The agent no longer holds this tab.")));
     return {
       isDestroyed: () => found.wc.isDestroyed(), isDevToolsOpened: () => found.wc.isDevToolsOpened(),
-      send: (method, params) => whileHeld(() => marked(method, () => oopifRouter.sendForFrame(tabId, flattened, method, params, frameId))),
+      send: (method, params) => whileHeld(() => oopifRouter.sendForFrame(tabId, flattened, method, params, frameId)),
       chooserSessionId: () => frameId && oopifRouter.sessionForFrame(tabId, frameId), withFrames: (work) => oopifRouter.withFrames(tabId, flattened, whileHeld, work),
-      sendMain: (method, params) => whileHeld(() => marked(method, () => found.session.debugger.sendCommand(method, params))),
+      sendMain: (method, params) => whileHeld(() => found.session.debugger.sendCommand(method, params)),
       letGo: {
-        send: (method, params) => marked(method, () => oopifRouter.sendForFrame(tabId, flattened, method, params, frameId)),
-        sendMain: (method, params) => marked(method, () => found.session.debugger.sendCommand(method, params)),
+        send: (method, params) => oopifRouter.sendForFrame(tabId, flattened, method, params, frameId),
+        sendMain: (method, params) => found.session.debugger.sendCommand(method, params),
       },
       onMessage: (listener) => flattened.on("message", listener),
       offMessage: (listener) => flattened.off("message", listener),
       runAsAgentInput: (opts, fn) => input.withAgentInputInjection(tabId, fn, opts),
     };
-  };
-  /** An agent reads the name of an app, and not the address at which the host serves it. */
-  const shownToAgents = (state: DesktopPreviewTabState): DesktopPreviewTabState => {
-    const shown = appPages?.shownAs(state.tabId);
-    return shown && state.navStatus.kind !== "Idle" ? { ...state, navStatus: { ...state.navStatus, ...shown } } : state;
   };
   const domHelpers = createAutomationDomHelpers(domSession);
   const inPage = createInPageRunner(domSession);
@@ -383,7 +369,7 @@ export const createPreviewManager = (
     tabs: {
       state: (tabId) => {
         const stored = store.get().get(tabId);
-        if (stored) return shownToAgents(stored);
+        if (stored) return stored;
         const popup = tabs.getPopup(tabId);
         return popup ? syntheticPopupTabState(popup, input.isHumanControlling(tabId) ? "human" : "agent") : null;
       },
@@ -421,7 +407,6 @@ export const createPreviewManager = (
           return (options.downloads?.() ?? []).filter((record) => record.webContentsId !== null && ids.has(record.webContentsId));
         },
       } : {}),
-      ...(appPages ? { appPage: (tabId: string) => appPages.shownAs(tabId)?.url ?? null } : {}),
       getPopup: tabs.getPopup,
       adoptPopup: tabs.adoptPopup,
       zoomControl: (runtimeTabId) => {
@@ -430,7 +415,7 @@ export const createPreviewManager = (
         return wc && !wc.isDestroyed() ? { getZoomFactor: () => wc.getZoomFactor(), setZoomFactor: (f) => wc.setZoomFactor(f) } : null;
       },
       subscribe: (listener) => {
-        const unsubStore = store.subscribe((tabId, state) => listener(tabId, shownToAgents(state)));
+        const unsubStore = store.subscribe(listener);
         const unsubPopup = input.subscribePopupController((popupTabId, controller) => {
           const popup = tabs.getPopup(popupTabId);
           const state = popup ? syntheticPopupTabState(popup, controller === "human" ? "human" : "none") : null;
@@ -473,8 +458,7 @@ export const createPreviewManager = (
       observedDialog: (tabId) => tabs.observedDialog(tabId),
       recentAlerts: (tabId) => tabs.recentAlerts(tabId),
       readCookies: async (tabId) => {
-        const webContentsId = store.get().get(tabId)?.webContentsId;
-        const wc = webContentsId != null ? port.fromId(webContentsId) : tabs.getPopup(tabId)?.webContents;
+        const wc = contentsOf(tabId);
         if (!wc || wc.isDestroyed()) return [];
         const url = wc.getURL();
         if (!/^https?:\/\//i.test(url)) return [];
@@ -687,7 +671,7 @@ export const createPreviewManager = (
             snapshot,
             ax: [...mainAxNodes, ...childAxNodes],
             frameTree,
-            title: appPages?.shownAs(tabId)?.title ?? wc.getTitle(),
+            title: wc.getTitle(),
             cookies: mergedCookies,
             cookiesComplete,
             metadataSourcesComplete: hasCompleteMetadataSources(snapshot, ax, frames, metrics),
@@ -730,7 +714,6 @@ export const createPreviewManager = (
         return true;
       },
       wake: ({ deadlineAt, ...request }) => {
-        if (appPages) return true; // the window opens it already, and the claim waits until it is there
         const deadline = rendererDeadline(deadlineAt);
         if (deadline === null) return false;
         emitAgentTab({ action: "wake", ...request, ...deadline });
@@ -819,10 +802,8 @@ export const createPreviewManager = (
       currentMainWindow === undefined || currentMainWindow.isDestroyed()
         ? undefined
         : currentMainWindow.webContents,
-    setForwardedShortcuts: (shortcuts: ReadonlyArray<PreviewForwardedShortcut>): void => {
-      input.setForwardedShortcuts(shortcuts);
-      options?.onForwardedShortcuts?.(shortcuts);
-    },
+    setForwardedShortcuts: (shortcuts: ReadonlyArray<PreviewForwardedShortcut>): void =>
+      input.setForwardedShortcuts(shortcuts),
     createTab: (tabId: string, defaults?: DesktopPreviewTabDefaults) => tabs.createTab(tabId, defaults),
     recordPageNotice: tabs.recordPageNotice,
     closeTab,

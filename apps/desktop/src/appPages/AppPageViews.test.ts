@@ -2,9 +2,14 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { beforeEach, describe, it, mock } from "node:test";
-import { clipToWindow, createAppPageViews, FREE_FOR_MS, isAppPageUrl } from "./AppPageViews.ts";
+import type { AutomationPort } from "../preview/automation/AutomationPort.ts";
+import { clipToWindow, createAppPageViews, FREE_FOR_MS } from "./AppPageViews.ts";
+import { addressMask, appAddress } from "./appPageAddress.ts";
+import { appPageContents } from "./appPageContents.ts";
+import { isAppPageUrl } from "./appPageRules.ts";
 import { APP_PAGE_EDGE, APP_PAGE_EVENT, APP_PAGE_HELLO, APP_PAGE_OPEN, APP_PAGE_PLACE, APP_PAGE_TAB_IN } from "./channels.ts";
-import { isForAppPage, mayUseInAppPage } from "./appPageRelay.ts";
+import { servedOp, tabNamed } from "./appPageRelay.ts";
+import { joinAutomation } from "./joinAutomation.ts";
 
 const URL_OF_APP = "http://127.0.0.1:4100/api/artifacts/render/abc";
 const REQUEST = { page: "goat-app:goat2-local:thr_1:notes", app: "notes", name: "Notes", thread: "goat2-local:thr_1", url: URL_OF_APP, allowForms: false };
@@ -147,15 +152,58 @@ describe("the pages of apps", () => {
   });
 });
 
-describe("what an agent may do in the page of an app", () => {
+describe("what an agent gets of the page of an app", () => {
+  const inApp = { tabRef: { tabId: JSON.stringify(["env", "thr_1", null, "app:notes"]) } };
+
   it("is to look and to use the mouse and the keyboard", () => {
-    for (const op of ["observe", "click", "drag", "type_text", "press_key", "screenshot"]) assert.equal(mayUseInAppPage(op), true, op);
-    for (const op of ["navigate_tab", "reload_tab", "close_tab", "tab_evaluate", "read_network", "some_later_op", undefined]) assert.equal(mayUseInAppPage(op), false, String(op));
+    const allowed = ["observe", "click", "drag", "type_text", "press_key", "screenshot"];
+    const refused = ["navigate", "reload_tab", "close", "tab_evaluate", "fill_secret", "some_later_op"];
+    const known = new Set([...allowed, ...refused]);
+    for (const op of allowed) assert.equal(servedOp({ op, ...inApp }, known), op);
+    for (const op of refused) {
+      assert.equal(servedOp({ op, ...inApp }, known), null, op);
+      assert.equal(servedOp({ op, tabId: "app:notes" }, known), null, op);
+      assert.equal(servedOp({ op, tabId: "tab_1" }, known), op, op + " in a browser tab");
+    }
+    assert.equal(servedOp({ op: "unknown", tabId: "tab_1" }, known), null);
+    assert.deepEqual([tabNamed(inApp), tabNamed({}), tabNamed("app:notes"), tabNamed({ tabId: "[broken" })], ["app:notes", null, null, null]);
   });
-  it("is asked about by the id of the tab, with and without its thread", () => {
-    assert.equal(isForAppPage({ tabId: "app:notes" }), true);
-    assert.equal(isForAppPage({ tabRef: { tabId: JSON.stringify(["t", "e", "thr_1", "app:notes"]) } }), true);
-    assert.equal(isForAppPage({ tabId: "tab_1" }), false);
-    assert.equal(isForAppPage({}), false);
+
+  it("is the app's name in place of the host's address, and nothing that loosens its rules", async () => {
+    const loads = mock.fn(), opens = mock.fn();
+    const secret = "http://127.0.0.1:4100/api/artifacts/render/secret";
+    const frames = { frameTree: { frame: { url: "goat2://app/app-page?key" }, childFrames: [{ frame: { url: secret } }] } };
+    const real = { id: 7, getURL: () => "goat2://app/app-page?key", getTitle: () => "", session: { cookies: {} }, loadURL: loads, reload: loads, reloadIgnoringCache: loads, setWindowOpenHandler: opens, isFocused() { return this === real; }, debugger: { sendCommand: async () => structuredClone(frames), on: () => {}, isAttached: () => true } };
+    const url = appAddress("notes");
+    const owner = new Contents(1) as unknown as Electron.WebContents;
+    const shown = appPageContents(real as unknown as Electron.WebContents, { owner, url, title: "Notes", mask: addressMask(["goat2://app/app-page", "http://127.0.0.1:4100/"], url) });
+    assert.deepEqual([shown.id, shown.getURL(), shown.getTitle(), shown.hostWebContents === owner, shown.isFocused()], [7, url, "Notes", true, true]);
+    const said = JSON.stringify(await shown.debugger.sendCommand("Page.getFrameTree"));
+    assert.ok(!said.includes("127.0.0.1") && !said.includes("app-page"), said);
+    await shown.loadURL("https://example.com/");
+    shown.reload();
+    shown.reloadIgnoringCache();
+    shown.setWindowOpenHandler(() => ({ action: "allow" }));
+    assert.deepEqual([loads.mock.callCount(), opens.mock.callCount(), "cookies" in shown.session], [0, 0, false]);
+  });
+
+  it("goes to the port of the pages only when a call names one", async () => {
+    const source = (name: string) => {
+      const calls: string[] = [];
+      const note = (what: string, answer?: unknown) => (...args: unknown[]) => { calls.push(what); void args; return answer; };
+      const port = { epoch: "e", observe: note("observe", name), claimPersonTab: note("claim", name), listTabs: note("list", name), receipt: (id: string) => ({ kind: id === name ? "ok" : "unknown" }), subscribe: () => note("off"), dispose: note("dispose"), releaseClaimedTabs: note("release", name === "apps") };
+      return { calls, epoch: "e", portFor: () => port as unknown as AutomationPort };
+    };
+    const browser = source("browser"), apps = source("apps");
+    const port = joinAutomation(browser, apps).portFor("thr_1") as unknown as Record<string, (...args: unknown[]) => unknown>;
+    assert.equal(port["observe"]!({ tabId: inApp.tabRef.tabId }), "apps");
+    assert.equal(port["observe"]!({ tabId: "tab_1" }), "browser");
+    assert.equal(port["claimPersonTab"]!("request", { tabId: "app:notes" }), "apps");
+    assert.equal(port["listTabs"]!(), "browser");
+    assert.deepEqual([port["receipt"]!("apps"), port["receipt"]!("browser"), port["receipt"]!("else")], [{ kind: "ok" }, { kind: "ok" }, { kind: "unknown" }]);
+    assert.equal(port["releaseClaimedTabs"]!("run"), true);
+    (port["subscribe"]!(() => {}) as () => void)();
+    port["dispose"]!();
+    for (const { calls } of [browser, apps]) assert.deepEqual(calls.slice(-3), ["release", "off", "dispose"]);
   });
 });

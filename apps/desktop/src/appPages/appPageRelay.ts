@@ -1,5 +1,8 @@
 // The requests of agents that are about the page of an app, among those about browser tabs.
-import { isAppTab } from "./appPageGuests.ts";
+
+/** The id that an agent names the page of an app by, in its own thread. */
+export const APP_TAB_PREFIX = "app:";
+export const isAppTab = (tabId: string): boolean => tabId.startsWith(APP_TAB_PREFIX);
 
 /**
  * What an agent may do in the page of an app: look at it, and use the mouse and the keyboard. Nothing that leaves the page,
@@ -13,9 +16,11 @@ const APP_PAGE_OPS: ReadonlySet<string> = new Set([
 
 const named = (value: unknown): string | null => (typeof value === "string" ? value : null);
 
-/** The id of the tab that a request names, without its thread. */
-function tabOf(request: Readonly<Record<string, unknown>>): string | null {
-  const id = named(request["tabId"]) ?? named((request["tabRef"] as { readonly tabId?: unknown } | null | undefined)?.tabId);
+/** The id of the tab that a request or a reference names, without its thread. */
+export function tabNamed(value: unknown): string | null {
+  if (typeof value !== "object" || value === null) return null;
+  const { tabId, tabRef } = value as { readonly tabId?: unknown; readonly tabRef?: unknown };
+  const id = named(tabId) ?? named((tabRef as { readonly tabId?: unknown } | null | undefined)?.tabId);
   if (id === null || !id.startsWith("[")) return id;
   try {
     const parts: unknown = JSON.parse(id);
@@ -25,5 +30,9 @@ function tabOf(request: Readonly<Record<string, unknown>>): string | null {
   }
 }
 
-export const isForAppPage = (request: Readonly<Record<string, unknown>>): boolean => isAppTab(tabOf(request) ?? "");
-export const mayUseInAppPage = (op: unknown): boolean => typeof op === "string" && APP_PAGE_OPS.has(op);
+/** The operation of a request that this desktop may carry out, or null. */
+export function servedOp(request: Readonly<Record<string, unknown>>, known: ReadonlySet<string>): string | null {
+  const op = named(request["op"]);
+  if (op === null || !known.has(op)) return null;
+  return isAppTab(tabNamed(request) ?? "") && !APP_PAGE_OPS.has(op) ? null : op;
+}

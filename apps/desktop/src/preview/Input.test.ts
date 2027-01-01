@@ -14,6 +14,7 @@ import {
   HUMAN_INPUT_CHANNEL,
 } from "./GuestProtocol.ts";
 import type { AgentKeyboardShield } from "./AgentKeyboardShield.ts";
+import { debuggerThatMarksKeys } from "./cdpKeys.ts";
 import { createTabStore } from "./TabLife.ts";
 import {
   makeListenedWebContents,
@@ -181,31 +182,30 @@ describe("agent key typing echoes through direct widget input", () => {
 });
 
 describe("keys sent over CDP to a page that is no webview", () => {
-  it("reach the page while the keyboard shield holds back the keys of the person", async () => {
-    const TAB = "tab_app_page";
+  it("reach the page while the keyboard shield holds back the keys of the person", () => {
     const kit = makeTestPort("linux");
-    const forwardsNothing = { shields: () => true, agentActed: () => {}, pressLanded: () => {}, isHeldByAgent: () => true, forget: () => {}, sync: () => {} };
-    const input = createGuestInput({ port: kit.port, store: createTabStore(kit.port), keyboardShield: forwardsNothing as unknown as AgentKeyboardShield });
-    const page = makeListenedWebContents(43);
-    kit.setFromId(() => page.webContents);
-    input.attach(TAB, page.webContents as unknown as Electron.WebContents);
-    const reaches = (type: "keyDown" | "keyUp"): boolean => {
+    const holdsBack = { shields: () => true, agentActed: () => {}, pressLanded: () => {}, isHeldByAgent: () => true, forget: () => {}, sync: () => {} };
+    const input = createGuestInput({ port: kit.port, store: createTabStore(kit.port), keyboardShield: holdsBack as unknown as AgentKeyboardShield });
+    const page = makeListenedWebContents(43), contents = page.webContents as unknown as Electron.WebContents;
+    input.attach("tab_popup", contents);
+    const reaches = (type: string): boolean => {
       let stopped = false;
-      page.listeners.get("before-input-event")!({ preventDefault: () => (stopped = true) } as never, makeKeyInput({ type, control: true }) as never);
+      page.listeners.get("before-input-event")!({ preventDefault: () => (stopped = true) } as never, makeKeyInput({ type: type as "keyDown", control: true }) as never);
       return !stopped;
     };
+    // Electron calls the listener before sendCommand returns.
+    const sendCommand = (_method: string, { type }: { readonly type: string }) => {
+      if (type === "broken") throw new Error("gone");
+      return Promise.resolve(reaches(type));
+    };
+    const debuggee = debuggerThatMarksKeys({ id: 43, getType: () => "window", debugger: { sendCommand } as unknown as Electron.Debugger });
+    const key = (type: string): Promise<unknown> => debuggee.sendCommand("Input.dispatchKeyEvent", { type });
 
     assert.equal(reaches("keyDown"), false, "a key of the person is held back");
-    await input.withAgentInputInjection(TAB, async () => {
-      // Electron calls the listener before sendCommand returns.
-      const sent = input.sendKeyOverCdp(TAB, () => Promise.resolve([reaches("keyDown"), reaches("keyUp")]));
-      assert.equal(reaches("keyDown"), false, "a key of the person during the step is held back, before the answer came");
-      assert.deepEqual(await sent, [true, true]);
-      assert.equal(reaches("keyDown"), false);
-    });
-    // A held key is let go of after the step.
-    assert.equal(input.sendKeyOverCdp(TAB, () => reaches("keyUp")), true);
-    assert.throws(() => input.sendKeyOverCdp(TAB, () => { throw new Error("gone"); }));
+    const [down, up] = [key("keyDown"), key("keyUp")];
+    assert.equal(reaches("keyDown"), false, "also before the answer to the agent's key came");
+    assert.throws(() => key("broken"));
     assert.equal(reaches("keyDown"), false);
+    return Promise.all([down, up]).then((sent) => assert.deepEqual(sent, [true, true]));
   });
 });

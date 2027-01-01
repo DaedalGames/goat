@@ -7,7 +7,9 @@ import { APP_PAGE_CLOSE, APP_PAGE_EDGE, APP_PAGE_EVENT, APP_PAGE_HELLO, APP_PAGE
 import type { PreviewManager } from "../preview/Manager.ts";
 import { runtimeTabIdFor } from "../preview/automation/AutomationPortsContract.ts";
 import { addressMask, appAddress } from "./appPageAddress.ts";
-import { APP_TAB_PREFIX, type AppPageGuests } from "./appPageGuests.ts";
+import { appPageContents } from "./appPageContents.ts";
+import { APP_TAB_PREFIX } from "./appPageRelay.ts";
+import { guardContents, guardSession, isAppPageUrl } from "./appPageRules.ts";
 import type { AppPageEvent, AppPagePlace, AppPageRequest } from "./appPagesPreload.ts";
 
 /** Memory only, and shared with no browser tab and not with GOAT's window. */
@@ -21,6 +23,8 @@ interface Page {
   readonly request: AppPageRequest;
   readonly owner: WebContents;
   readonly view: WebContentsView;
+  /** What the code for agents gets to see of its contents. */
+  readonly guest: WebContents;
   readonly shell: string;
   /** The id an agent of its thread reaches it by. */
   readonly tabId: string | null;
@@ -38,18 +42,8 @@ export interface AppPageViewsDeps {
   readonly windowOf: (contents: WebContents) => BrowserWindow | null;
   readonly trustedInvoke: (event: { readonly sender: WebContents; readonly senderFrame: Electron.WebFrameMain | null }) => boolean;
   /** Makes what lets an agent work in the pages. */
-  readonly manage: (guests: AppPageGuests) => Pick<PreviewManager, "setMainWindow" | "createTab" | "registerWebview" | "closeTab" | "setZoomFactor">;
+  readonly manage: (guestOf: (webContentsId: number) => WebContents | undefined) => Pick<PreviewManager, "setMainWindow" | "createTab" | "registerWebview" | "closeTab" | "setZoomFactor">;
   readonly log: (line: string) => void;
-}
-
-/** A page of an app on this computer's host, and nothing else. */
-export function isAppPageUrl(value: string): boolean {
-  try {
-    const url = new URL(value);
-    return url.protocol === "http:" && url.hostname === "127.0.0.1" && url.pathname.startsWith("/api/artifacts/render/") && url.username === "" && url.password === "";
-  } catch {
-    return false;
-  }
 }
 
 /** Only whole pixels inside both rectangles, so that no edge of a page reaches beside its panel. */
@@ -59,58 +53,77 @@ export function clipToWindow(rect: AppPagePlace["rect"], zoom: number, size: { r
   return right > left && bottom > top ? { x: left, y: top, width: right - left, height: bottom - top } : null;
 }
 
-const shellPage = ({ url, allowForms }: AppPageRequest) =>
-  '<!doctype html><meta charset="utf-8"><style>html,body,iframe{margin:0;border:0;width:100%;height:100%;display:block}body{overflow:hidden}i{position:fixed;outline:0}</style><i id="start" tabindex="0"></i><iframe sandbox="allow-scripts' + (allowForms ? " allow-forms" : "") + '" referrerpolicy="no-referrer" src="' + url.replaceAll("&", "&amp;").replaceAll('"', "&quot;") + '"></iframe><i id="end" tabindex="0"></i>';
-
 /** From where the focus is to the next place of that document, as the person's own Tab goes. */
 function pressTab(contents: WebContents, backward: boolean) {
   for (const type of ["keyDown", "keyUp"] as const) contents.sendInputEvent({ type, keyCode: "Tab", modifiers: backward ? ["shift"] : [] });
 }
 
+interface Pages {
+  readonly open: (owner: WebContents, request: AppPageRequest) => Promise<boolean>;
+  readonly end: (page: Page) => void;
+  readonly place: (owner: WebContents, to: AppPagePlace) => void;
+  readonly tell: (page: Page, event: AppPageEvent) => void;
+  readonly pageOf: (owner: WebContents, id: string) => Page | undefined;
+  /** By the contents that the page itself runs in. */
+  readonly pageAround: (contents: WebContents) => Page | undefined;
+}
+
+/** GOAT's window speaks for its own pages only, and the document around an app for that app only. */
+function listen({ ipcMain, trustedInvoke }: AppPageViewsDeps, pages: Pages) {
+  ipcMain.handle(APP_PAGE_OPEN, (event, request: AppPageRequest) => (trustedInvoke(event) ? pages.open(event.sender, request) : false));
+  ipcMain.on(APP_PAGE_CLOSE, (event: IpcMainEvent, id: string) => {
+    const page = trustedInvoke(event) ? pages.pageOf(event.sender, id) : undefined;
+    if (page) pages.end(page);
+  });
+  ipcMain.on(APP_PAGE_PLACE, (event: IpcMainEvent, to: AppPagePlace) => {
+    if (trustedInvoke(event)) pages.place(event.sender, to);
+  });
+  /** The page that a message came from, if GOAT's own document around the app sent it. */
+  const shellOf = (event: IpcMainEvent): Page | undefined => {
+    const page = pages.pageAround(event.sender);
+    const isShell = page !== undefined && event.senderFrame === event.sender.mainFrame && event.senderFrame?.url === page.shell;
+    return isShell && !page.owner.isDestroyed() ? page : undefined;
+  };
+  ipcMain.on(APP_PAGE_TAB_IN, (event: IpcMainEvent, id: string, backward: boolean) => {
+    const page = trustedInvoke(event) ? pages.pageOf(event.sender, id) : undefined;
+    if (!page?.shown || !page.owner.isFocused()) return;
+    page.view.webContents.focus();
+    page.view.webContents.send(APP_PAGE_TAB_IN, backward === true);
+  });
+  ipcMain.on(APP_PAGE_TAB_ON, (event: IpcMainEvent, id: string, backward: boolean) => {
+    if (trustedInvoke(event) && pages.pageOf(event.sender, id) && event.sender.isFocused()) pressTab(event.sender, backward === true);
+  });
+  ipcMain.on(APP_PAGE_EDGE, (event: IpcMainEvent, at: { readonly way: "in" | "out"; readonly backward: boolean }) => {
+    const page = shellOf(event);
+    // An agent's Tab gets here too. It has no real focus, and must not move that of the person.
+    if (!page?.shown || !event.sender.isFocused()) return;
+    if (at.way === "in") return pressTab(event.sender, at.backward);
+    page.owner.focus();
+    pages.tell(page, { page: page.request.page, type: "tabOut", backward: at.backward });
+  });
+  ipcMain.on(APP_PAGE_HELLO, (event: IpcMainEvent, hello: { readonly bridges: readonly string[] }) => {
+    const page = shellOf(event);
+    if (!page) return event.ports.forEach((port) => port.close());
+    page.owner.postMessage(APP_PAGE_PORT, { page: page.request.page, bridges: hello.bridges }, event.ports);
+  });
+}
+
 export function createAppPageViews(deps: AppPageViewsDeps) {
-  const { session, ipcMain } = deps;
+  const { session } = deps;
   // Not URL.origin, which Node gives as "null" for a scheme of our own. This session serves nothing else there.
   const { protocol, host } = new URL(deps.applicationUrl);
   const shellOrigin = protocol + "//" + host;
   const pages = new Map<string, Page>();
   const byContents = new Map<number, Page>();
   const byTab = new Map<string, Page>();
-  const agents = deps.manage({
-    ownerOf: (contents) => byContents.get(contents.id)?.owner ?? null,
-    shownAs: (tabId) => {
-      const request = byTab.get(tabId)?.request;
-      return request ? { url: appAddress(request.app), title: request.name } : null;
-    },
-    maskOf: (contents) => {
-      const request = byContents.get(contents.id)?.request;
-      return request ? addressMask([shellOrigin + "/app-page", new URL(request.url).origin + "/"], appAddress(request.app)) : null;
-    },
-  });
+  const agents = deps.manage((id) => byContents.get(id)?.guest);
   const failed = (what: string) => (error: unknown) => deps.log("app page: " + what + " failed: " + String(error));
   const keyOf = (owner: WebContents, page: string) => owner.id + ":" + page;
   const tell = (page: Page, event: AppPageEvent) => {
     if (!page.owner.isDestroyed()) page.owner.send(APP_PAGE_EVENT, event);
   };
 
-  session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
-  session.setPermissionCheckHandler(() => false);
-  session.setDevicePermissionHandler(() => false);
-  session.on("will-download", (event) => event.preventDefault());
-  session.webRequest.onBeforeRequest((details, callback) => {
-    const page = details.webContentsId === undefined ? undefined : byContents.get(details.webContentsId);
-    const isOwn = (details.resourceType === "mainFrame" && details.url === page?.shell) || (details.resourceType === "subFrame" && details.url === page?.request.url);
-    callback({ cancel: !isOwn });
-  });
-  session.protocol.handle(protocol.slice(0, -1), (request) => {
-    const page = [...byContents.values()].find((each) => each.shell === request.url);
-    if (!page) return new Response(null, { status: 404 });
-    return new Response(shellPage(page.request), {
-      headers: {
-        "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff",
-        "content-security-policy": "default-src 'none'; base-uri 'none'; form-action 'none'; style-src 'unsafe-inline'; frame-src " + new URL(page.request.url).origin,
-      },
-    });
-  });
+  guardSession(session, protocol.slice(0, -1), (id) => byContents.get(id), () => byContents.values());
 
   const hide = (page: Page) => {
     clearTimeout(page.lease);
@@ -144,17 +157,13 @@ export function createAppPageViews(deps: AppPageViewsDeps) {
     if (old) end(old);
     const view = deps.makeView({ webPreferences: { session, preload: deps.preload, sandbox: true, contextIsolation: true, nodeIntegration: false, nodeIntegrationInSubFrames: false, webSecurity: true, webviewTag: false, navigateOnDragDrop: false, focusOnNavigation: false, backgroundThrottling: false, spellcheck: false } });
     const contents = view.webContents;
-    const page: Page = { request, owner, view, shell: shellOrigin + "/app-page?" + randomBytes(16).toString("hex"), tabId: request.thread === null ? null : runtimeTabIdFor(request.thread, APP_TAB_PREFIX + request.app), shown: false, lease: undefined };
+    const url = appAddress(request.app);
+    const mask = addressMask([shellOrigin + "/app-page", new URL(request.url).origin + "/"], url);
+    const guest = appPageContents(contents, { owner, url, title: request.name, mask });
+    const page: Page = { request, owner, view, guest, shell: shellOrigin + "/app-page?" + randomBytes(16).toString("hex"), tabId: request.thread === null ? null : runtimeTabIdFor(request.thread, APP_TAB_PREFIX + request.app), shown: false, lease: undefined };
     pages.set(keyOf(owner, request.page), page);
     byContents.set(contents.id, page);
-    contents.setWebRTCIPHandlingPolicy("disable_non_proxied_udp");
-    contents.setWindowOpenHandler(() => ({ action: "deny" }));
-    let hasApp = false;
-    contents.on("will-frame-navigate", (event) => {
-      if (!hasApp && !event.isMainFrame && event.url === request.url) hasApp = true;
-      else event.preventDefault();
-    });
-    contents.on("will-redirect", (event) => event.preventDefault());
+    guardContents(contents, request.url);
     contents.on("did-frame-finish-load", (_event, _isMainFrame, process, routing) => {
       // The app's own document, and none of the frames that the app makes for itself.
       const isApp = contents.mainFrame.frames.some((frame) => frame.processId === process && frame.routingId === routing);
@@ -201,40 +210,12 @@ export function createAppPageViews(deps: AppPageViewsDeps) {
     page.view.setVisible(true);
   };
 
-  ipcMain.handle(APP_PAGE_OPEN, (event, request: AppPageRequest) => (deps.trustedInvoke(event) ? open(event.sender, request) : false));
-  ipcMain.on(APP_PAGE_CLOSE, (event: IpcMainEvent, id: string) => {
-    const page = deps.trustedInvoke(event) ? pages.get(keyOf(event.sender, id)) : undefined;
-    if (page) end(page);
-  });
-  ipcMain.on(APP_PAGE_PLACE, (event: IpcMainEvent, to: AppPagePlace) => {
-    if (deps.trustedInvoke(event)) place(event.sender, to);
-  });
-  /** The page that a message came from, if GOAT's own document around the app sent it. */
-  const shellOf = (event: IpcMainEvent): Page | undefined => {
-    const page = byContents.get(event.sender.id);
-    const isShell = page !== undefined && event.senderFrame === event.sender.mainFrame && event.senderFrame?.url === page.shell;
-    return isShell && !page.owner.isDestroyed() ? page : undefined;
-  };
-  ipcMain.on(APP_PAGE_TAB_IN, (event: IpcMainEvent, id: string, backward: boolean) => {
-    const page = deps.trustedInvoke(event) ? pages.get(keyOf(event.sender, id)) : undefined;
-    if (!page?.shown || !page.owner.isFocused()) return;
-    page.view.webContents.focus();
-    page.view.webContents.send(APP_PAGE_TAB_IN, backward === true);
-  });
-  ipcMain.on(APP_PAGE_TAB_ON, (event: IpcMainEvent, id: string, backward: boolean) => {
-    if (deps.trustedInvoke(event) && pages.has(keyOf(event.sender, id)) && event.sender.isFocused()) pressTab(event.sender, backward === true);
-  });
-  ipcMain.on(APP_PAGE_EDGE, (event: IpcMainEvent, at: { readonly way: "in" | "out"; readonly backward: boolean }) => {
-    const page = shellOf(event);
-    // An agent's Tab gets here too. It has no real focus, and must not move that of the person.
-    if (!page?.shown || !event.sender.isFocused()) return;
-    if (at.way === "in") return pressTab(event.sender, at.backward);
-    page.owner.focus();
-    tell(page, { page: page.request.page, type: "tabOut", backward: at.backward });
-  });
-  ipcMain.on(APP_PAGE_HELLO, (event: IpcMainEvent, hello: { readonly bridges: readonly string[] }) => {
-    const page = shellOf(event);
-    if (!page) return event.ports.forEach((port) => port.close());
-    page.owner.postMessage(APP_PAGE_PORT, { page: page.request.page, bridges: hello.bridges }, event.ports);
+  listen(deps, {
+    open,
+    end,
+    place,
+    tell,
+    pageOf: (owner, id) => pages.get(keyOf(owner, id)),
+    pageAround: (contents) => byContents.get(contents.id),
   });
 }

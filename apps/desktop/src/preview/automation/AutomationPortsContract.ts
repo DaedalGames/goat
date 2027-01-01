@@ -103,8 +103,6 @@ export interface AutomationTabSource {
   fillCardFields?(runtimeTabId: string, backendNodeId: number | undefined, card: { readonly number?: string; readonly expMonth?: string; readonly expYear?: string; readonly cvc?: string; readonly name?: string }, expectedOrigin: string, frameId?: string, mayType?: (gateway?: string) => Promise<boolean>): Promise<DomFillOutcome | FillRefusal>;
   listPopups?(openerTabId?: string): ReadonlyArray<ManagedPopupTabRecord>;
   guestPartition?(runtimeTabId: string): string | null;
-  /** The address of the page of an app, as an agent sees it. Null: a browser tab. */
-  appPage?(runtimeTabId: string): string | null;
   hasPartition?(partition: string): boolean;
   downloadsFor?(runtimeTabId: string): ReadonlyArray<DesktopPreviewDownloadRecord>;
   getPopup?(popupTabId: string): ManagedPopupTabRecord | undefined;

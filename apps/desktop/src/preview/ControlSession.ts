@@ -1,5 +1,4 @@
-import { maskDebugger } from "../appPages/appPageAddress.ts";
-import type { AppPageGuests } from "../appPages/appPageGuests.ts";
+import { debuggerThatMarksKeys } from "./cdpKeys.ts";
 import { mediaFeaturesFor } from "./EmulatedMedia.ts";
 import { AsyncLock } from "./asyncLock.ts";
 import { autoAttachCoordinatorFor, type AutoAttachCoordinator, type AutoAttachDebuggee } from "./AutoAttachCoordinator.ts";
@@ -36,7 +35,6 @@ export const createControlSessions = (deps: {
   readonly port: PreviewPort;
   readonly store: TabStore;
   readonly mustStayAwake?: (tabId: string) => boolean;
-  readonly appPages?: AppPageGuests | undefined;
 }) => {
   const { port, store } = deps;
   const mustStayAwake = (tabId: string | null): boolean => tabId !== null && deps.mustStayAwake?.(tabId) === true;
@@ -117,8 +115,7 @@ export const createControlSessions = (deps: {
         throw new PreviewAutomationDebuggerAttachedError({ webContentsId: wc.id });
       }
       const webContentsId = wc.id;
-      const mask = deps.appPages?.maskOf(wc);
-      const wcDebugger = mask ? maskDebugger(wc.debugger, mask) : wc.debugger;
+      const wcDebugger = debuggerThatMarksKeys(wc);
       let closed = false;
       // Console eviction retains strong debugger handles; coalesce releases to at most one in-flight + one queued.
       let releaseInFlight = false;

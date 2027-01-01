@@ -1,6 +1,7 @@
-import type { AppPageGuests } from "../appPages/appPageGuests.ts";
 import type { AgentKeyboardShield } from "./AgentKeyboardShield.ts";
 import { createBackgroundPointerGuard } from "./backgroundPointerGuard.ts";
+import { isKeyOverCdp } from "./cdpKeys.ts";
+import { popupMouseInput } from "./previewGuest.ts";
 import { matchesKeybindingShortcut } from "@goat2/client/keybinding-shortcut";
 import {
   HUMAN_INPUT_CHANNEL,
@@ -220,16 +221,13 @@ export const createGuestInput = (deps: {
   readonly wakeForAgentInput?: (tabId: string, wc: Electron.WebContents) => Promise<void>;
   readonly keyboardShield?: AgentKeyboardShield;
   readonly wallNow?: () => number;
-  readonly appPages?: AppPageGuests | undefined;
 }) => {
   const { port, store, keyboardShield } = deps;
-  const hostOf = (wc: Electron.WebContents): Electron.WebContents | null => (deps.appPages ? deps.appPages.ownerOf(wc) : wc.hostWebContents);
   const wallNow = deps.wallNow ?? (() => Date.now());
   const hostPlatform = port.platform;
   let forwardedShortcuts: ReadonlyArray<PreviewForwardedShortcut> = [];
   const ignoreMenuShortcutsByContents = new WeakMap<Electron.WebContents, boolean>();
   const remoteEchoesByTab = new Map<string, Array<{ readonly echo: RemoteInputEcho; expiresAt: number; readonly createdAt?: number }>>();
-  let cdpKeyTab: string | undefined;
   const agentInjectionDepthByTab = new Map<string, number>();
   const agentPointerDepthByTab = new Map<string, number>();
   const agentGraceByTab = new Map<string, { expiresAt: number; kind: AgentInputKind; readonly startedAt: number }>();
@@ -328,19 +326,6 @@ export const createGuestInput = (deps: {
   };
 
   const isAgentInjectingInput = (tabId: string): boolean => (agentInjectionDepthByTab.get(tabId) ?? 0) > 0;
-  /**
-   * Sends one key over CDP. The page of a popup or an app is no webview, so Electron shows its before-input-event some of
-   * these keys too, always before the send returns. No key of this computer's keyboard can arrive in between.
-   */
-  const sendKeyOverCdp = <T>(tabId: string, send: () => T): T => {
-    const outer = cdpKeyTab;
-    cdpKeyTab = tabId;
-    try {
-      return send();
-    } finally {
-      cdpKeyTab = outer;
-    }
-  };
 
   const mayPressForOthers = (tabId: string): boolean => {
     if ((agentPointerDepthByTab.get(tabId) ?? 0) > 0 || remotePointerDepthByTab.has(tabId)) return true;
@@ -604,12 +589,7 @@ export const createGuestInput = (deps: {
       if (agent) return;
       // Managed popups intentionally load without guestPreload; capture human pointer/wheel events in main.
       if (!store.get().get(tabId)) {
-        const rawMouse =
-          mouse.type === "mouseDown"
-            ? { kind: "pointer", x: mouse.x, y: mouse.y, button: mouse.button === "right" ? 2 : mouse.button === "middle" ? 1 : 0, sentAt: wallNow() }
-            : mouse.type === "mouseWheel"
-              ? { kind: "wheel", x: mouse.x, y: mouse.y, sentAt: wallNow() }
-              : null;
+        const rawMouse = popupMouseInput(mouse, wallNow());
         if (rawMouse && !isSuppressedByAgentInput(tabId, wc, rawMouse) && !consumeRemoteEcho(tabId, wc, rawMouse)) {
           handleHumanInput(rawMouse);
         }
@@ -636,10 +616,10 @@ export const createGuestInput = (deps: {
       }
     };
     const beforeInput = (event: Electron.Event, input: Electron.Input): void => {
-      if (cdpKeyTab === tabId) return;
+      if (isKeyOverCdp(wc)) return;
       if (keyboardShield?.shields(tabId)) {
         event.preventDefault();
-        const host = hostOf(wc);
+        const host = wc.hostWebContents;
         const forwarded = input.type === "keyDown" && !input.isAutoRepeat && forwardedCommandOf(input);
         if (forwarded && host && !host.isDestroyed()) forwardPreviewCommand(host, forwarded.command);
         return;
@@ -661,7 +641,7 @@ export const createGuestInput = (deps: {
       const imeComposing = isImeComposingInput(input);
       if (!input.meta && !input.control && imeComposing) return;
       syncMenuShortcuts(wc, input);
-      const host = hostOf(wc);
+      const host = wc.hostWebContents;
       const forwarded =
         input.type === "keyDown" &&
         host &&
@@ -674,8 +654,6 @@ export const createGuestInput = (deps: {
         if (!input.isAutoRepeat) forwardPreviewCommand(host, forwarded.command);
         return;
       }
-      // An app that loads again would lose what it has open. GOAT has a button for it.
-      if (deps.appPages) return;
       if (isPreviewHardReloadShortcut(input, hostPlatform)) {
         event.preventDefault();
         if (input.isAutoRepeat) return;
@@ -695,7 +673,7 @@ export const createGuestInput = (deps: {
       }
     };
     const unhandledShortcut = (event: Electron.IpcMainEvent, input: unknown) => {
-      const host = hostOf(wc);
+      const host = wc.hostWebContents;
       if (event.senderFrame !== wc.mainFrame || !host || host.isDestroyed() || !holdsKeyboardFocus(wc))
         return;
       const keys = decodePageShortcut(input);
@@ -749,7 +727,6 @@ export const createGuestInput = (deps: {
     withRemotePointerInput,
     withAgentInputInjection,
     isAgentInjectingInput,
-    sendKeyOverCdp,
     isIncidentalHumanInput: (tabId: string): boolean =>
       incidentalHumanTabs.has(tabId) && !explicitHumanTakeoverTabs.has(tabId),
     isExplicitHumanTakeover: (tabId: string): boolean => explicitHumanTakeoverTabs.has(tabId),

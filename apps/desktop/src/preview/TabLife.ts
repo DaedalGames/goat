@@ -1,4 +1,4 @@
-import type { AppPageGuests } from "../appPages/appPageGuests.ts";
+import { isGuestOf } from "./previewGuest.ts";
 import { AsyncLock } from "./asyncLock.ts";
 import { alignUserAgentWithRequests } from "./BrowserClientHints.ts";
 import { createBrowserJavaScriptDialogs, type BeforeUnloadPrompt, type JavaScriptDialogAnswer, type JavaScriptDialogPresentation } from "./BrowserJavaScriptDialogs.ts";
@@ -98,8 +98,6 @@ export const createTabStore = (port: PreviewPort) => {
 };
 
 export const createTabLife = (deps: {
-  /** Set for the pages of apps, which no browser tab is. */
-  readonly appPages?: AppPageGuests | undefined;
   readonly port: PreviewPort;
   readonly store: TabStore;
   readonly control: ControlSessions;
@@ -468,15 +466,15 @@ export const createTabLife = (deps: {
     };
     try {
       attempt({ operation: "attachListeners", tabId, webContentsId: wc.id }, () => {
-        if (!deps.appPages && !egressRegistry.has(wc.id)) egressRegistry.install(wc as never);
-        // The page of an app keeps the stricter rules that it was made with (appPages/AppPageViews.ts): one address, no popups.
-        if (!deps.appPages) detachSchemeGuard = installGuestNavigationSchemeGuard(wc, { allowLocalPreview: true, onBlocked: (kind) => port.log(`Blocked guest ${kind} to disallowed scheme. tabId=${tabId}`) });
+        if (!egressRegistry.has(wc.id)) egressRegistry.install(wc as never);
+        detachSchemeGuard = installGuestNavigationSchemeGuard(wc, { allowLocalPreview: true, onBlocked: (kind) => port.log(`Blocked guest ${kind} to disallowed scheme. tabId=${tabId}`) });
         const isAgentOrBackground = (): boolean => isAgentOrBackgroundFor(tabId, wc);
-        const popupLifecycle = deps.appPages ? null : createPreviewPopupLifecycle(wc, input.syncMenuShortcuts, {
+        const popupLifecycle = createPreviewPopupLifecycle(wc, input.syncMenuShortcuts, {
           openerTabId: tabId, isAgentOrBackground, isAgent: (id) => isAgentOwnedTab(tabId) && deps.isPrivatePopup?.(id) !== true, getAllowedLoopbackOrigin: () => allowedLoopbackOriginFor(tabId, wc), ...(deps.egress ? { egress: deps.egress } : {}), onEgressBlocked: (_u, reason) => port.log(`Blocked agent popup egress. openerTabId=${tabId} reason=${reason}`), registry: popupRegistry, popupPreload: deps.popupPreload, ...(createManagedHost ? { createManagedHost } : {}), isAgentDriven: (sourceTabId) => input.isHumanControlling?.(sourceTabId) !== true && deps.isPrivatePopup?.(sourceTabId) !== true && isAgentDrivenFor(tabId) === true,
           onLimitRefused: noticePopupLimit((sourceTabId) => dialogWcId(sourceTabId), jsDialogs, port.log), onAttachWebContents: (popupWc, meta) => { alignUserAgentWithRequests(popupWc); return composePopupAttachCleanup(jsDialogs.install(popupWc, { tabId: meta.tabId, isAgentOrBackground: () => (input.isHumanControlling?.(meta.tabId) === true || deps.isPrivatePopup?.(meta.tabId) === true ? false : isAgentOrBackgroundFor(tabId, popupWc)), isAgentDriven: () => input.isHumanControlling?.(meta.tabId) !== true && deps.isPrivatePopup?.(meta.tabId) !== true && isAgentDrivenFor(tabId) === true, ...(deps.onPersonDialog ? { onPersonDialog: deps.onPersonDialog } : {}) }), control, popupWc.id, input.attach(meta.tabId, popupWc)); },
         });
-        if (popupLifecycle) { popups = popupLifecycle; popupLifecycles.set(tabId, popupLifecycle); }
+        popups = popupLifecycle;
+        popupLifecycles.set(tabId, popupLifecycle);
         jsDialogs.install(wc, { tabId, isAgentOrBackground, isAgentDriven: () => isAgentDrivenFor(tabId) === true, ...(deps.onPersonDialog ? { onPersonDialog: deps.onPersonDialog } : {}) });
         wc.setIgnoreMenuShortcuts(true);
         wc.on("did-start-navigation", navigationStarted);
@@ -491,7 +489,7 @@ export const createTabLife = (deps: {
         wc.on("dom-ready", restoreRecordingCursor);
         wc.on("did-fail-load", failed as never);
         wc.on("audio-state-changed", audioStateChanged);
-        if (popupLifecycle) wc.setWindowOpenHandler((details) => {
+        wc.setWindowOpenHandler((details) => {
           if (isAgentOwnedTab(tabId) && !isBlankPopupUrl(details.url)) {
             const verdict = checkAgentPopupOpenUrl(details.url, { sourceUrl: wc.isDestroyed() ? "" : wc.getURL(), allowedLoopbackOrigin: allowedLoopbackOriginFor(tabId, wc) });
             if (!verdict.allowed) { port.log(`Blocked agent window.open egress. tabId=${tabId} reason=${verdict.reason}`); return { action: "deny" }; }
@@ -634,16 +632,10 @@ export const createTabLife = (deps: {
     const tab = store.get().get(tabId);
     if (!tab || isStale(tabId, expectedGeneration)) throw new PreviewTabNotFoundError({ tabId });
     const wc = port.fromId(webContentsId);
-    const mainWindow = deps.mainWindow();
     if (
       !wc ||
       wc.isDestroyed() ||
-      (deps.appPages
-        ? deps.appPages.ownerOf(wc) === null
-        : wc.getType() !== "webview" ||
-          (mainWindow !== undefined &&
-            !mainWindow.isDestroyed() &&
-            wc.hostWebContents !== mainWindow.webContents))
+      !isGuestOf(wc, deps.mainWindow())
     ) {
       throw new PreviewWebContentsNotFoundError({ tabId, webContentsId });
     }
