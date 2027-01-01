@@ -41,10 +41,14 @@ In the real GOAT window (Electron on Linux, Xvfb) with a real host and goat-canv
 - The person's click into the app ended the agent's batch with `user_in_control`. The app's switch for agents ended a running batch.
 - Tab and Shift+Tab went in, through and out. Ctrl+B worked from inside the app. Two attempts at a download left no file.
 
-`apps/web/e2e/goat-apps-view.real.spec.ts` repeats all of this but the downloads, which the unit tests of the session cover.
+`apps/web/e2e/goat-apps-view.real.spec.ts` repeats all of this. `goat-apps-threads.real.spec.ts` runs its nine cases with the views as
+well (`GOAT2_E2E_VIEWS=1`), with real keys and presses. The results on the last head are in the PR.
 
 NOT RUN: macOS. NOT RUN: Windows. NOT RUN: composition with a Korean or Japanese input method, a screen reader, zoom, full screen,
-two displays, sleep. NOT RUN: two agents on one page.
+two displays, sleep.
+
+Two agents never work on one page. A worker has a thread of its own, and so a page of its own. One thread runs one batch at a time, so
+two batches that an agent sends at once go one after the other.
 
 ## Independent review
 
@@ -58,13 +62,34 @@ The first round at `119815d7c1a` found no P0 and one P1. All eleven findings are
 - Pages now end when GOAT's window loads again, crashes or closes. Apps with the network permission stay in iframes, as intended.
 - An agent's Tab counted as the person's when the person had the focus in the app. Main asks for the person's own Tab.
 
+The last round, at `c4288d383d0`, found no P0 or P1, two P2 and nine P3. Fixed:
+
+- P2. A batch had two turns in one page, by the short and by the long id of its tab. Both now give the same one.
+- P2. Closing a window threw in the middle of ending its pages, because Electron does not even give the id of contents that are gone.
+  The pages went on unseen.
+- Each step is checked against the run that its batch belongs to, and an archived thread does nothing more in a page.
+- A page that main does not open, or whose process ends, says so and offers to load the app again. It stayed blank.
+- The cases check every answer of the agents, that one finishes while the other is still at work, and that the sandbox starts no download.
+
+Before that, agents of two threads in the same app had waited for each other, because their pages have the same short id.
+
+## Open before the switch is turned on
+
+- GOAT's shortcuts work only from a page that an agent can reach. The full tab of an app, and the older of two windows that show one
+  thread, do not pass them on.
+- When a shortcut opens a dialog of GOAT from inside an app, the first letters typed within about 0.4 seconds can still go to the app.
+- Touch and pen do not count as the person's input yet. Only the mouse and the keys do.
+- With a web server for development (`GOAT2_WEB_URL`) the views do not load.
+- Whether a select box or a file field that an agent presses opens a menu of the system, which could take the keyboard.
+
 ## Checks on macOS, for whoever runs them
 
 NOT RUN. The keys and presses for macOS (`apps/web/e2e/support/realInput.swift`) were written on Linux and never compiled or used on a Mac.
 
 Use a Mac that nobody works on, never the owner's. The screen has to be unlocked, and nobody may touch the keyboard or the mouse
 meanwhile, because the tests send real keys to the window in front. The program that starts them (the terminal, or GOAT) needs the
-Accessibility permission, which a person gives in System Settings. Without it the tests stop and say so.
+Accessibility permission, which a person gives in System Settings. Without it the tests stop and say so. Choose an English keyboard
+layout for the automatic cases.
 
 ### Build
 
@@ -94,7 +119,7 @@ GOAT2_E2E_WINDOW=electron pnpm exec playwright test -c playwright.goat-apps-real
 | A | A person types in the message box while two agents edit one design, each in the page of its own thread. No key is lost, the keyboard stays with the message box, and neither agent waits for the other. |
 | A | A press or a key of the person in the app ends the agent's work there. So does the app's switch for agents. |
 | A | Whatever GOAT draws over the app hides it. The person's typing goes on behind a notice, and a dialog gets the keyboard. |
-| A | Two batches that one agent sends at once do not mix. A download of the app leaves no file, while the same one without the rules of app pages does. |
+| A | Two batches that one agent sends at once do not mix. A download leaves no file, neither from a press in the app nor past its sandbox. A session without the rules of app pages writes one. |
 | B | An app that grabs the focus all the time gets no key that was meant for GOAT. The keys go where the person pressed last, also with Tab. |
 | B | A page keeps its unsaved text when the person goes elsewhere and when the window loses its connection twice. |
 | B | Two threads and the person change one design at once, and all pages and the stored design have every change. |
@@ -131,4 +156,4 @@ app and delete the scratch folder.
 
 ## Still to do
 
-Merge #8267 and the pointer fix for #8237 when they are on goat2, and repeat the runs above.
+The checks on macOS and Windows, and what is open above.
