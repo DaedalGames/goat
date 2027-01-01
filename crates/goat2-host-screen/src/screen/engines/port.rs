@@ -216,6 +216,10 @@ impl RoutingTabPort {
         }
     }
 
+    pub fn has_app_pages(&self) -> bool {
+        self.app_pages.get().is_some()
+    }
+
     /// Lets agents into the pages of apps. Without it there are none for them.
     pub fn set_app_pages(&self, authorizer: impl FnOnce() -> Arc<dyn AppPageAuthorizer>) {
         self.app_pages.get_or_init(authorizer);

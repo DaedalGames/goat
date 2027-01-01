@@ -7,8 +7,11 @@ use async_trait::async_trait;
 use goat2_contracts::ThreadId;
 use goat2_host_core::core::{Host, Inner};
 use goat2_host_core::screen::engines::app_pages::AppPageAuthorizer;
+use goat2_host_ports::apps::AppsHub;
+use goat2_host_ports::screen::app_port::AppImage;
+use serde_json::Value;
 
-use crate::api::Caller;
+use crate::api::{Caller, SurfaceError};
 use crate::goat_apps;
 
 /// Off until all of it is proven on every system. The desktop that starts this host reads the same switch.
@@ -68,4 +71,58 @@ impl AppPageAuthorizer for AppPages {
             .await
             .map_err(|e| e.reason.clone())
     }
+}
+
+type Done = Result<(Value, Vec<AppImage>), Box<SurfaceError>>;
+
+/// Names the way into the page itself where the tools of an app end: beside a tool that failed, and beside what an app
+/// offers when that is no tool. Only to a caller whom the page is open to.
+pub(crate) async fn or_directly(
+    host: &Host,
+    apps: &Arc<AppsHub>,
+    caller: &Caller,
+    slug: Option<String>,
+    mut done: Done,
+) -> Done {
+    if !host.screen_state().engine_router().has_app_pages() {
+        return done;
+    }
+    match &mut done {
+        Err(refused) if refused.reason.starts_with("app_tool_") => {
+            if let Some(slug) = slug
+                && let Some(id) = apps.id_of(slug).await
+                && may_use(host, apps, caller, &id).await
+            {
+                let way = directly(&id);
+                refused.message.push_str(&format!(" If it stays so, {way}"));
+            }
+        }
+        // A call that names one tool gets that tool or none.
+        Ok((value, _)) if slug.is_none() => {
+            for app in value["apps"].as_array_mut().into_iter().flatten() {
+                let has_tools = app["tools"]
+                    .as_array()
+                    .is_none_or(|tools| !tools.is_empty());
+                let Some(id) = app["id"].as_str().filter(|_| !has_tools) else {
+                    continue;
+                };
+                if may_use(host, apps, caller, id).await {
+                    app["note"] = format!("It has no tools. To use it, {}", directly(id)).into();
+                }
+            }
+        }
+        _ => {}
+    }
+    done
+}
+
+fn directly(app_id: &str) -> String {
+    format!(
+        "work in its page yourself: in screen.run, const page = await screen.openTab({{ app: \"{app_id}\" }}), then observe, click, drag and type there."
+    )
+}
+
+async fn may_use(host: &Host, apps: &Arc<AppsHub>, caller: &Caller, app_id: &str) -> bool {
+    let user = goat_apps::user_of_page(host, apps, caller, app_id).await;
+    apps.may_control(user, app_id).await.is_ok()
 }

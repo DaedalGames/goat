@@ -523,6 +523,58 @@ async fn an_agent_reaches_a_web_app_through_its_open_frame() {
     assert_eq!(call().await, Err("app_not_open".into()));
 }
 
+struct OpenToAll;
+
+#[async_trait]
+impl goat2_host_core::screen::engines::app_pages::AppPageAuthorizer for OpenToAll {
+    async fn open(&self, _: &ThreadId, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+    async fn check(&self, _: &ThreadId, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// An agent whose tool fails hears that it can work in the page itself, and only where it can.
+#[tokio::test]
+async fn a_tool_that_fails_names_the_way_into_the_page() {
+    let r = rig().await;
+    r.install().await;
+    let shell = json!({"kind": "desktop", "origin": "goat2://app"});
+    let open = json!({"appId": "canvas", "shell": shell, "threadId": r.grant.thread_id});
+    let frame = r.rpc("open", open).await;
+    let handle = frame["bridgeHandle"].as_str().unwrap();
+    let events = async |since: Value| {
+        let body = json!({"frameGeneration": frame["frameGeneration"], "since": since});
+        r.post("/api/artifacts/storage/events", handle, body)
+            .await
+            .1["value"]
+            .clone()
+    };
+    let fails = async || {
+        let since = events(Value::Null).await["seq"].clone();
+        let page = async {
+            let asked = events(since).await["events"][0].clone();
+            let answer = json!({"callId": asked["callId"], "ok": false, "code": "broken", "message": "no canvas"});
+            r.rpc("tool_result", answer).await;
+        };
+        let (answer, ()) = tokio::join!(r.ask(&r.grant, TOOL, json!({})), page);
+        let SurfaceResult::Error { error, .. } = answer else {
+            panic!("{answer:?}");
+        };
+        assert_eq!(error.reason, "app_tool_failed");
+        error.message
+    };
+    assert!(!fails().await.contains("openTab"));
+    let pages = || Arc::new(OpenToAll) as Arc<_>;
+    r.host.screen_state().engine_router().set_app_pages(pages);
+    let told = fails().await;
+    assert!(
+        told.contains("screen.openTab({ app: \"canvas\" })"),
+        "{told}"
+    );
+}
+
 /// The main bot of this host asks as itself: the host knows its thread, whatever the call says. It has the rights of its
 /// owner's agents (CTRL-1) until the owner takes them away.
 #[tokio::test]

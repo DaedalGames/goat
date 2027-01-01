@@ -13,7 +13,7 @@ use goat2_contracts::{
 use goat2_host_core::core::Host;
 use goat2_host_mcp::goat_app_servers::GoatAppServers;
 use goat2_host_mcp::goat_app_sidecars::GoatAppSidecars;
-use goat2_host_ports::apps::secrets::AppVault;
+use goat2_host_ports::apps::secrets::{AppVault, slug_in};
 use goat2_host_ports::apps::source::GitHub;
 use goat2_host_ports::apps::webhooks::AppWaker;
 use goat2_host_ports::apps::{AppParts, AppsHub, ONE_MORE_MESSAGE, caller_of};
@@ -24,6 +24,7 @@ use serde_json::Value;
 use tokio::sync::{OwnedMutexGuard, oneshot};
 
 use crate::api::{Caller, ErrorCode, SurfaceError, SurfaceResult, WsHost as _};
+use crate::app_page_control;
 use crate::bot::capabilities::{
     authorize_local_owner, effective_bot_capabilities, effective_thread_capabilities,
     is_external_boundary, lineage_owned, remote_launch_personal_capabilities,
@@ -184,7 +185,9 @@ async fn call(
     if apps.prepare(user, thread, path, &args).await? {
         user = user_of(host, apps, caller, path, &args).await;
     }
-    let (value, images) = apps.dispatch(user, thread, path, args).await?;
+    let slug = slug_in(path, &args);
+    let done = apps.dispatch(user, thread, path, args).await;
+    let (value, images) = app_page_control::or_directly(host, apps, caller, slug, done).await?;
     Ok(SurfaceResult::Ok {
         value,
         meta: None,

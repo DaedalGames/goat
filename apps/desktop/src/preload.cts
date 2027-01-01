@@ -44,8 +44,6 @@ const info = ipcRenderer.sendSync("goat2:host-info") as {
   build: Goat2Build | null;
   /** The window's native full screen when the page loads (a reload in full screen paints without the traffic lights). */
   windowFullscreen?: unknown;
-  /** The pages of apps are shown in views of their own (appPages/installAppPages.ts). */
-  appPageViews?: unknown;
 };
 type DesktopNotificationShow = { id: string; title: string; body?: string; silent?: boolean; requireInteraction?: boolean; threadId: string; ask?: boolean };
 
@@ -927,6 +925,6 @@ contextBridge.exposeInMainWorld(
       return () => ipcRenderer.removeListener("goat2:notification-click", wrapped);
     },
     openExternal: (url: string): Promise<boolean> => ipcRenderer.invoke("goat2:open-external", url),
-    ...(info.build === null ? {} : { ...trustedDesktopApi, ...(require("./window/panelZoomPreload.ts") as typeof import("./window/panelZoomPreload.ts")).panelZoomBridge(ipcRenderer), ...(require("./updates/readySnoozePreload.ts") as typeof import("./updates/readySnoozePreload.ts")).readySnoozeBridge(ipcRenderer), ...(require("./window/savedDownloadsPreload.ts") as typeof import("./window/savedDownloadsPreload.ts")).savedDownloadsBridge(ipcRenderer), ...(require("./cua/autoStagePreload.ts") as typeof import("./cua/autoStagePreload.ts")).autoStageBridge(ipcRenderer), loginOffers: (require("./preview/loginOfferPreload.ts") as typeof import("./preview/loginOfferPreload.ts")).loginOfferBridge(ipcRenderer), docViewer: (require("./security/docViewerPreload.ts") as typeof import("./security/docViewerPreload.ts")).docViewerBridge(ipcRenderer), ...(info.appPageViews === true ? (require("./appPages/appPagesPreload.ts") as typeof import("./appPages/appPagesPreload.ts")).appPagesBridge(ipcRenderer) : {}) }),
+    ...(info.build === null ? {} : { ...trustedDesktopApi, ...(require("./window/panelZoomPreload.ts") as typeof import("./window/panelZoomPreload.ts")).panelZoomBridge(ipcRenderer), ...(require("./updates/readySnoozePreload.ts") as typeof import("./updates/readySnoozePreload.ts")).readySnoozeBridge(ipcRenderer), ...(require("./window/savedDownloadsPreload.ts") as typeof import("./window/savedDownloadsPreload.ts")).savedDownloadsBridge(ipcRenderer), ...(require("./cua/autoStagePreload.ts") as typeof import("./cua/autoStagePreload.ts")).autoStageBridge(ipcRenderer), loginOffers: (require("./preview/loginOfferPreload.ts") as typeof import("./preview/loginOfferPreload.ts")).loginOfferBridge(ipcRenderer), docViewer: (require("./security/docViewerPreload.ts") as typeof import("./security/docViewerPreload.ts")).docViewerBridge(ipcRenderer), ...((require("./appPages/appPageGuests.ts") as typeof import("./appPages/appPageGuests.ts")).appPageViewsEnabled(process.env) ? (require("./appPages/appPagesPreload.ts") as typeof import("./appPages/appPagesPreload.ts")).appPagesBridge(ipcRenderer) : {}) }),
   }),
 );
