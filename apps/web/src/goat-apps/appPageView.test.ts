@@ -65,6 +65,26 @@ it("is free only when the browser is certain that nothing lies over it", () => {
   expect(views.place.mock.calls.length).toBe(quiet);
 });
 
+it("asks for the keyboard when GOAT waits for it, once, and not for a notice", () => {
+  const asks = () => views.place.mock.calls.filter(([place]) => place.keyboard === true).length;
+  const [message, dialog] = [document.createElement("input"), document.createElement("input")];
+  document.body.append(message, dialog);
+  message.focus();
+  hears({ page: "p", type: "focus" });
+  sees({ isVisible: true, intersectionRatio: 1 });
+  sees({ isVisible: false, intersectionRatio: 1 });
+  vi.advanceTimersByTime(900);
+  expect(asks(), "a notice").toBe(0);
+  sees({ isVisible: true, intersectionRatio: 1 });
+  // The dialog has the focus of the document before the browser tells that it lies over the page.
+  dialog.focus();
+  vi.advanceTimersByTime(900);
+  sees({ isVisible: false, intersectionRatio: 1 });
+  vi.advanceTimersByTime(3_000);
+  expect(asks()).toBe(1);
+  for (const field of [message, dialog]) field.remove();
+});
+
 it("takes the person into the page by Tab, and by nothing else", () => {
   const tab = (shiftKey = false) => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey }));
   tab();

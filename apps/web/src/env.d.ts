@@ -435,7 +435,7 @@ export interface Goat2DesktopBridge {
     readonly place: (place: { readonly page: string; readonly rect: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }; readonly free: boolean; readonly keyboard: boolean }) => void;
     readonly tabIn: (page: string, backward: boolean) => void;
     readonly tabOn: (page: string, backward: boolean) => void;
-    readonly onEvent: (listener: (event: { readonly page: string; readonly type: "load" | "gone" } | { readonly page: string; readonly type: "tabOut"; readonly backward: boolean } | { readonly page: string; readonly type: "picture"; readonly picture: string | null }) => void) => () => void;
+    readonly onEvent: (listener: (event: { readonly page: string; readonly type: "load" | "gone" | "focus" } | { readonly page: string; readonly type: "tabOut"; readonly backward: boolean } | { readonly page: string; readonly type: "picture"; readonly picture: string | null }) => void) => () => void;
   };
   readonly platform: string;
   openPermissionGuide?(pane: "screen-recording" | "accessibility", target?: DesktopPermissionGuideTarget): Promise<boolean>;

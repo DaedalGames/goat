@@ -32,15 +32,17 @@ export function attachAppPageView(views: AppPageViews, slot: HTMLElement, reques
   const detach = attachFrame(frame);
   let free = false;
   // The window has no focus while the person types in the page, so no event tells that a dialog of GOAT waits for the keyboard.
+  // It does when something else became active since the page got the keyboard. Asked once, until the page is free again.
   let activeBefore = document.activeElement;
+  let asked = false;
   const wantsKeyboard = () => {
     const active = document.activeElement;
     return slot.closest("[inert]") !== null || (active !== activeBefore && active !== document.body && active !== slot);
   };
   const place = () => {
     const { x, y, width, height } = slot.getBoundingClientRect();
-    if (free) activeBefore = document.activeElement;
-    views.place({ page, rect: { x, y, width, height }, free, keyboard: !free && wantsKeyboard() });
+    asked = !free && wantsKeyboard();
+    views.place({ page, rect: { x, y, width, height }, free, keyboard: asked });
   };
   const onPort = (event: MessageEvent) => {
     const data = event.data as { readonly type?: unknown; readonly page?: unknown; readonly bridges?: unknown } | null;
@@ -60,6 +62,7 @@ export function attachAppPageView(views: AppPageViews, slot: HTMLElement, reques
   };
   const stopEvents = views.onEvent((event) => {
     if (event.page !== page) return;
+    if (event.type === "focus") activeBefore = document.activeElement;
     if (event.type === "load") frame.dispatchEvent(new Event("load"));
     if (event.type === "tabOut") {
       leaving = true;
@@ -84,7 +87,7 @@ export function attachAppPageView(views: AppPageViews, slot: HTMLElement, reques
   const body = slot.closest(".goat-app-page");
   if (body) moved.observe(body, { attributeFilter: ["style"] });
   let ended = false;
-  const stopSaying = visibleInterval(() => { if (free || wantsKeyboard()) place(); }, SAY_AGAIN_MS);
+  const stopSaying = visibleInterval(() => { if (free || (!asked && wantsKeyboard())) place(); }, SAY_AGAIN_MS);
   window.addEventListener("message", onPort);
   window.addEventListener("keydown", onKey, true);
   slot.addEventListener("focus", onFocus);

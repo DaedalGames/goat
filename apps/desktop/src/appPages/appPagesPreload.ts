@@ -19,7 +19,7 @@ export interface AppPagePlace {
   /** Something of GOAT waits for the keyboard, or the page is no longer on screen: whoever types there types in GOAT now. */
   readonly keyboard: boolean;
 }
-export type AppPageEvent = { readonly page: string } & ({ readonly type: "load" } | { readonly type: "tabOut"; readonly backward: boolean } | { readonly type: "gone" } | { readonly type: "picture"; readonly picture: string | null });
+export type AppPageEvent = { readonly page: string } & ({ readonly type: "load" } | { readonly type: "focus" } | { readonly type: "tabOut"; readonly backward: boolean } | { readonly type: "gone" } | { readonly type: "picture"; readonly picture: string | null });
 export interface AppPagesBridge {
   readonly open: (request: AppPageRequest) => Promise<boolean>;
   readonly close: (page: string) => void;

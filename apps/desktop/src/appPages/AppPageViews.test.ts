@@ -47,8 +47,8 @@ async function setup() {
   const owner = new Contents(1), page = new Contents(7);
   owner.focused = true;
   const view = { webContents: page, visible: false, setVisible(on: boolean) { this.visible = on; if (!on) page.focused = false; }, setBounds: mock.fn() };
-  const win = { contentView: { addChildView: () => {}, removeChildView: () => {}, getBounds: () => ({ x: 0, y: 0, width: 800, height: 600 }) } };
-  const manage = { setMainWindow: () => {}, createTab: async () => {}, registerWebview: mock.fn(async (_tab: string, _contents: number) => {}), closeTab: mock.fn(async () => {}), setZoomFactor: async () => {} };
+  const win = { isFocused: () => win.focused, focused: true, contentView: { addChildView: () => {}, removeChildView: () => {}, getBounds: () => ({ x: 0, y: 0, width: 800, height: 600 }) } };
+  const manage = { setMainWindow: mock.fn(), createTab: async () => {}, registerWebview: mock.fn(async (_tab: string, _contents: number) => {}), closeTab: mock.fn(async () => {}), setZoomFactor: async () => {} };
   createAppPageViews({
     session, ipcMain, applicationUrl: "goat2://app/", preload: "/preload.cjs", makeView: () => view, windowOf: () => win,
     trustedInvoke: (event: { sender: unknown }) => event.sender === owner, manage: () => manage, log: () => {},
@@ -60,7 +60,7 @@ async function setup() {
     session.webRequest.onBeforeRequest.mock.calls[0]!.arguments[0]({ webContentsId: page.id, ...details }, (answer: { cancel: boolean }) => { cancelled = answer.cancel; });
     return !cancelled;
   };
-  return { session, ipcMain, owner, page, view, manage, open, place, loads, shellFrame: page.mainFrame };
+  return { session, ipcMain, owner, page, view, win, manage, open, place, loads, shellFrame: page.mainFrame };
 }
 
 describe("the pages of apps", () => {
@@ -168,7 +168,21 @@ describe("the pages of apps", () => {
     now.place(false);
     assert.deepEqual([now.view.visible, now.page.focused], [false, true], "Electron takes the focus from a view that it hides");
     assert.equal(now.owner.focus.mock.callCount(), 0);
+    now.win.focused = false;
     now.place(false, now.owner, true);
+    assert.equal(now.owner.focus.mock.callCount(), 0, "not while the person is in another program");
+    now.win.focused = true;
+    now.ipcMain.emit(APP_PAGE_EDGE, { sender: now.page, senderFrame: now.shellFrame }, { way: "out", backward: false });
+    assert.equal(now.owner.focus.mock.callCount(), 0);
+    now.place(false, now.owner, true);
+    assert.equal(now.owner.focus.mock.callCount(), 1);
+  });
+
+  it("let the person out by Tab also while a notice covers them", async () => {
+    await now.open(now.owner);
+    now.page.focused = true;
+    now.page.emit("before-input-event", {}, { type: "keyDown", key: "Tab" });
+    now.ipcMain.emit(APP_PAGE_EDGE, { sender: now.page, senderFrame: now.shellFrame }, { way: "out", backward: false });
     assert.equal(now.owner.focus.mock.callCount(), 1);
   });
 
@@ -180,9 +194,9 @@ describe("the pages of apps", () => {
     now.ipcMain.emit(APP_PAGE_CLOSE, { sender: now.owner }, REQUEST.page + ":second");
     await new Promise(setImmediate);
     assert.equal(bound(), 3, "the first one is back");
-    now.owner.emit("did-start-navigation", { isMainFrame: true, isSameDocument: true });
     assert.equal(now.page.close.mock.callCount(), 1);
-    now.owner.emit("did-start-navigation", { isMainFrame: true, isSameDocument: false });
+    assert.equal(now.manage.setMainWindow.mock.callCount(), 1);
+    now.owner.emit("did-navigate");
     await new Promise(setImmediate);
     assert.equal(now.page.close.mock.callCount(), 2);
     assert.equal(bound(), 3);
