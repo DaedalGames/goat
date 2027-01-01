@@ -7,7 +7,6 @@ import { BROWSER_REQUEST_GRACE_MS } from "../browser/browserWarmSet.ts";
 import { useBrowserSurfaceStore } from "../browser/browserSurfaceStore.ts";
 import type { HostClient } from "../host/client.ts";
 import { cardsSettled } from "../host/store.ts";
-import { threadKeyParts } from "../host/threadIdentity.ts";
 import { cardsSubscribeOf } from "../lib/cardsSubscribe.ts";
 import { goatAppSurfaceId } from "../rightPanelContentTabs.ts";
 import { useRightPanelStore } from "../rightPanelStore.ts";
@@ -38,7 +37,7 @@ interface AppPagesState {
   /** Pages that GOAT ended by itself, until their thread said so. */
   readonly ended: Readonly<Record<string, AppPage & { readonly unsaved: Unsaved }>>;
   /** Pages that the person left just now. They are not drawn for a moment, so that they cannot take the focus back. */
-  readonly left: Readonly<Record<string, true>>;
+  readonly left: Readonly<Record<string, number>>;
 }
 
 export const useAppPages = create<AppPagesState>()(() => ({ pages: {}, ended: {}, left: {} }));
@@ -57,10 +56,11 @@ export const pageKey = (app: InstalledGoatApp) => JSON.stringify([app.manifest.i
 const MAY_FOCUS_MS = 5_500;
 
 function leave(id: string, pressedAt: number): void {
-  const rest = pressedAt + MAY_FOCUS_MS - Date.now();
-  if (rest <= 0) return;
-  useAppPages.setState(({ left }) => ({ left: { ...left, [id]: true } }));
-  setTimeout(() => useAppPages.setState(({ left }) => ({ left: without(left, id) })), rest);
+  const until = pressedAt + MAY_FOCUS_MS;
+  if (until <= Date.now()) return;
+  useAppPages.setState(({ left }) => ({ left: { ...left, [id]: until } }));
+  // The person can have pressed and left it once more by then.
+  setTimeout(() => useAppPages.setState(({ left }) => (left[id] === until ? { left: without(left, id) } : {})), until - Date.now());
 }
 
 /** What is known of a page beside what is drawn of it. */
@@ -94,7 +94,8 @@ export function askForAppPage(place: string, appId: string): void {
   if (!app?.manifest.ui) return;
   // The host knows whether the thread is there. This window may not have heard of it yet.
   const shown = threadOf(place);
-  const own = shown !== null && shown !== GOAT2_NEW_THREAD_DRAFT_ID && !threadKeyParts(shown) ? shown : null;
+  // ":" is in the key of a job, a cloud session and a thread of another machine, and never in the id of a thread here.
+  const own = shown !== null && shown !== GOAT2_NEW_THREAD_DRAFT_ID && !shown.includes(":") ? shown : null;
   uses.set(id, newUse());
   const page = { id, place, threadId: own, app, load: ++loads };
   useAppPages.setState(({ pages }) => ({ pages: { ...pages, [id]: page } }));
@@ -122,9 +123,12 @@ let isHeld = false;
  */
 export function appPageOpened(id: string, load: number, app: InstalledGoatApp): void {
   isHeld = true;
-  useAppPages.setState(({ pages }) => (pages[id]?.load === load ? { pages: { ...pages, [id]: { ...pages[id], app } } } : {}));
-  goatAppsStore.show(app);
-  isHeld = false;
+  try {
+    useAppPages.setState(({ pages }) => (pages[id]?.load === load ? { pages: { ...pages, [id]: { ...pages[id], app } } } : {}));
+    goatAppsStore.show(app);
+  } finally {
+    isHeld = false;
+  }
   settle();
 }
 
@@ -237,11 +241,12 @@ function settle(): void {
     const app = installed.find((each) => each.manifest.id === id);
     const unsaved = unsavedInputOf(page.id);
     const isGone = isThreadGone(page, now);
-    const next = app && hasTab(page) && !isGone ? afterChange(page, app, agreed.get(id) ?? 0) : null;
+    const hasPlace = app !== undefined && hasTab(page) && !isGone;
+    const next = hasPlace ? afterChange(page, app, agreed.get(id) ?? 0) : null;
     if (next !== page) pages = next ? { ...pages, [page.id]: next } : without(pages, page.id);
     // Nobody was asked, so the thread has to say it.
     const wasAsked = (page.app.revision ?? Infinity) < (agreed.get(id) ?? 0);
-    if (isGone || (next !== null && next.load !== page.load && unsaved === "yes" && !wasAsked)) ended = { ...ended, [page.id]: { ...page, unsaved } };
+    if (isGone || (hasPlace && next?.load !== page.load && unsaved === "yes" && !wasAsked)) ended = { ...ended, [page.id]: { ...page, unsaved } };
   }
   const limits = appPageLimits(browserMemoryToneStore(client).getSnapshot());
   const inUse = Object.values(pages).map(useOf);
@@ -287,7 +292,7 @@ export function startAppPages(host: HostClient | null): () => void {
     // The window draws everything again when its host started again. What was not stored is gone then, and the thread says so.
     const lost = Object.values(useAppPages.getState().pages).filter(({ id }) => unsavedInputOf(id) === "yes");
     uses.clear();
-    useAppPages.setState({ pages: {}, ended: Object.fromEntries(lost.map((page) => [page.id, { ...page, unsaved: "yes" as const }])) });
+    useAppPages.setState(({ ended }) => ({ pages: {}, left: {}, ended: { ...ended, ...Object.fromEntries(lost.map((page) => [page.id, { ...page, unsaved: "yes" as const }])) } }));
     if (client === host) client = null;
   };
 }

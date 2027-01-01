@@ -2,8 +2,8 @@
 // other thread, the view and the focus as they are.
 import { scopedThreadKey } from "@goat2/client/scoped-refs";
 import { rightPanelThreadRef } from "../rightPanel/rightPanelControls.ts";
-import { goatAppSurfaceId } from "../rightPanelContentTabs.ts";
-import { useRightPanelStore } from "../rightPanelStore.ts";
+import { goatAppSurface, goatAppSurfaceId } from "../rightPanelContentTabs.ts";
+import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore.ts";
 import { appPageId, APPS_PAGE, askForAppPage, isAppPageOutdated, reloadAppPage, unsavedInputOf, useAppPages } from "./appPages.ts";
 import { answerPageRequest } from "./appsApi.ts";
 import { goatAppsStore, type AppPageRequest } from "./GoatAppsStore.ts";
@@ -23,6 +23,18 @@ function turnOf(ui: AppsUi, id: string, threadId: string | null): number {
 
 /** Whether the person is busy in the panel of the thread on screen, which then keeps what it shows. */
 const isPersonInPanel = () => document.activeElement?.closest("[data-right-panel], [data-goat-app-pages], [data-browser-host-root]") != null;
+
+/** `shows`: the panel of the thread opens with the app. Otherwise the app only gets a tab there. */
+function givePage(threadId: string, tab: { readonly appId: string; readonly title: string }, shows: boolean): void {
+  const ref = rightPanelThreadRef(threadId);
+  if (shows) return useRightPanelStore.getState().openGoatApp(ref, tab);
+  const surface = goatAppSurface(tab);
+  useRightPanelStore.setState(({ byThreadKey }) => {
+    const panel = selectThreadRightPanelState(byThreadKey, ref);
+    if (panel.surfaces.some((entry) => entry.id === surface.id)) return {};
+    return { byThreadKey: { ...byThreadKey, [scopedThreadKey(ref)]: { ...panel, surfaces: [...panel.surfaces, surface], activeSurfaceId: panel.activeSurfaceId ?? surface.id } } };
+  });
+}
 
 function closePage(appId: string, threadId: string | null): void {
   if (threadId === null) goatAppsStore.closeTab(appId);
@@ -49,7 +61,7 @@ export async function answerAppPageRequest(ui: AppsUi, { request, app, threadId,
   else {
     const isOnScreen = ui.get().threadId === threadId && ui.get().mode === "threads";
     const shows = show && !(isOnScreen && (isPersonInPanel() || matchMedia(SHEET).matches));
-    useRightPanelStore.getState().addGoatApp(rightPanelThreadRef(threadId), { appId, title: name }, shows);
+    givePage(threadId, { appId, title: name }, shows);
   }
   askForAppPage(place, appId);
 }

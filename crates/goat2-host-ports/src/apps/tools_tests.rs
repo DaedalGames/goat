@@ -2,6 +2,7 @@ use goat2_contracts::goat_app::GoatAppCaller::{Bot, ExternalAcp, LocalAgent, Per
 use goat2_contracts::{RunId, ThreadKind};
 
 use super::super::manage::tests::*;
+use super::super::page::tests::{asked, opens};
 use super::*;
 
 #[test]
@@ -121,13 +122,12 @@ async fn an_app_is_there_only_for_the_callers_a_person_let_in() {
         let revoke = async {
             let asked = asked(&mut window).await;
             r.rpc("set_permissions", set(false)).await.unwrap();
-            let page = r.opens(&asked).await;
-            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-            let close = json!({"appId": "goat-canvas", "frameGeneration": page["frameGeneration"]});
-            r.rpc("close", close).await.unwrap();
+            opens(&r, &asked).await
         };
-        let (called, ()) = tokio::join!(r.call(who, TOOL), revoke);
+        let (called, page) = tokio::join!(r.call(who, TOOL), revoke);
         assert_eq!(called, Err("app_not_available".into()), "{grant}");
+        let close = json!({"appId": "goat-canvas", "frameGeneration": page["frameGeneration"]});
+        r.rpc("close", close).await.unwrap();
         r.rpc("set_permissions", set(false)).await.unwrap();
     }
     let network = json!({"appId": "goat-canvas", "permissions": {"network": true}});

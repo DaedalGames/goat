@@ -126,23 +126,20 @@ describe("pinned apps on the rail", () => {
 
     // An agent of another thread asks for the app. It opens in that thread, and the person's thread and view stay.
     const panel = (thread: string) => selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, rightPanelThreadRef(thread));
-    const ask = (event: object) => act(async () => { goatAppsStore.hostEvent({ type: "goat_apps.page", request: "r", appId: "notes", open: true, show: false, ...event }); await new Promise((done) => setTimeout(done, 700)); });
-    let taken = false;
-    setAppsHttpTransportForTest({ base: "http://127.0.0.1:4567", token: "t", fetcher: (async () => Response.json({ taken })) as unknown as typeof fetch });
-    await ask({ threadId: "thr-2" });
-    expect(panel("thr-2").surfaces, "another window was faster").toEqual([]);
-    taken = true;
-    await ask({ threadId: "thr-2" });
-    expect(panel("thr-2")).toMatchObject({ isOpen: false, surfaces: [{ id: "goat-app:notes" }] });
-    await ask({ threadId: "thr-2", show: true });
-    expect(panel("thr-2")).toMatchObject({ isOpen: true, activeSurfaceId: "goat-app:notes" });
-    await ask({});
-    expect(goatAppsStore.getSnapshot()).toMatchObject({ openTabIds: ["notes"], activeTabId: null });
-    expect(panel("thr-1").surfaces).toEqual([]);
-    await ask({ open: false });
-    expect(goatAppsStore.getSnapshot().openTabIds).toEqual([]);
-    await ask({ threadId: "thr-2", open: false });
-    expect(panel("thr-2").surfaces).toEqual([]);
+    setAppsHttpTransportForTest({ base: "http://127.0.0.1:4567", token: "t", fetcher: (async (_url: string, init: RequestInit) => Response.json({ taken: !String(init.body).includes("lost") })) as unknown as typeof fetch });
+    const ask = (event: object, then: () => void) => act(async () => {
+      goatAppsStore.hostEvent({ type: "goat_apps.page", request: "r", appId: "notes", open: true, show: false, ...event });
+      await vi.waitFor(then);
+    });
+    const tabs = (thread: string) => panel(thread).surfaces.map(({ id }) => id);
+    await ask({ threadId: "thr-3", request: "lost" }, () => undefined);
+    await ask({ threadId: "thr-2" }, () => expect(tabs("thr-2")).toEqual(["goat-app:notes"]));
+    expect(panel("thr-2").isOpen).toBe(false);
+    await ask({ threadId: "thr-2", show: true }, () => expect(panel("thr-2")).toMatchObject({ isOpen: true, activeSurfaceId: "goat-app:notes" }));
+    await ask({}, () => expect(goatAppsStore.getSnapshot()).toMatchObject({ openTabIds: ["notes"], activeTabId: null }));
+    await ask({ open: false }, () => expect(goatAppsStore.getSnapshot().openTabIds).toEqual([]));
+    await ask({ threadId: "thr-2", open: false }, () => expect(tabs("thr-2")).toEqual([]));
+    expect([tabs("thr-1"), tabs("thr-3")], "another window was faster for thr-3").toEqual([[], []]);
     expect(ui.set).not.toHaveBeenCalled();
 
     act(stop);

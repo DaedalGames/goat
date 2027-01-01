@@ -230,3 +230,7 @@ impl AppsHub {
         Ok(json!({ "pages": render.app_events(&pages).await }))
     }
 }
+
+#[cfg(test)]
+#[path = "page_tests.rs"]
+pub(super) mod tests;

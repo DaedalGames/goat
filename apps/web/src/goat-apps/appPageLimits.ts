@@ -1,6 +1,6 @@
 // How long the pages of apps live in a window that does not show them. The tabs of the browser have the same rules with
 // shorter times (browserWarmSet.ts): a sleeping browser tab gets its place on the page back, and an app does not.
-import { selectWarmBrowserTabIds, type BrowserMemoryTone } from "../browser/browserWarmSet.ts";
+import { BROWSER_REQUEST_GRACE_MS, selectWarmBrowserTabIds, type BrowserMemoryTone } from "../browser/browserWarmSet.ts";
 import type { Unsaved } from "./unsavedInput.ts";
 
 export const MAX_APP_PAGES = 12;
@@ -48,8 +48,11 @@ export function appPagesToEnd(uses: readonly AppPageUse[], now: number, limits: 
   });
   const ended = new Set(uses.filter((use) => !kept.has(use.id)).map((use) => use.id));
   const worth = (use: AppPageUse) => (use.unsaved === "yes" ? 3 : use.unsaved === "maybe" ? 2 : use.isThreadRunning && use.isUsedInTurn ? 1 : 0);
-  const rest = uses.filter((use) => kept.has(use.id) && !use.isBusy).toSorted((a, b) => worth(a) - worth(b) || a.usedAt - b.usedAt);
-  let left = kept.size;
+  // A page that was asked for just now is about to get its call. It never ends for the pages of other threads, which would
+  // refuse that call, and no other page ends for it. So for a minute there can be more pages than [total].
+  const isAwaited = (use: AppPageUse) => now - use.askedAt < BROWSER_REQUEST_GRACE_MS;
+  const rest = uses.filter((use) => kept.has(use.id) && !use.isBusy && !isAwaited(use)).toSorted((a, b) => worth(a) - worth(b) || a.usedAt - b.usedAt);
+  let left = uses.filter((use) => kept.has(use.id) && !isAwaited(use)).length;
   for (const use of rest) {
     if (left <= (use.unsaved === "yes" ? most : Math.min(most, limits.total))) break;
     ended.add(use.id);

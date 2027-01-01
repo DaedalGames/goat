@@ -1,31 +1,32 @@
 // Keeps the keyboard where the person has it. Chromium lets a page focus itself by script for five seconds after the person
 // pressed it, also when it is hidden or inert by then, and the next keys of the person would go into the app. The script of
 // the page (bootstrap.rs) and appPages.ts prevent that. What still gets through, and an older host's page, loses it here.
-const TAB_MS = 1_000;
+const TYPING_MS = 500;
 
 /** `root` holds the pages of all apps. */
 export function keepTypingFocus(root: HTMLElement): () => void {
   const controller = new AbortController();
   const listening = { capture: true, signal: controller.signal };
   let last: HTMLElement | null = null;
-  let tabbedAt = -Infinity;
+  let typedAt = -Infinity;
   const check = () => {
     const page = document.activeElement;
     if (!(page instanceof HTMLIFrameElement) || !root.contains(page)) return;
-    // The pointer rests on a page that the person presses, and nobody can press or reach one that is not on screen.
-    const isGiven = !page.closest("[inert]") && (page.matches(":hover") || performance.now() - tabbedAt < TAB_MS);
-    if (isGiven) return;
+    // Nobody can give the focus to a page that is not on screen. One beside the person can have it, by a press, by Tab or
+    // from a screen reader, but not between two keys that they type elsewhere.
+    if (!page.closest("[inert]") && performance.now() - typedAt > TYPING_MS) return;
     page.blur();
     if (last?.isConnected) last.focus({ preventScroll: true });
   };
   // Chromium tells of the change first and then names the page as the one with the focus.
   const soon = () => { setTimeout(check); };
+  const typed = (event: Event) => { typedAt = event instanceof KeyboardEvent && event.key === "Tab" ? -Infinity : performance.now(); };
   document.addEventListener("focusin", ({ target }) => {
     if (target instanceof HTMLElement && !root.contains(target)) last = target;
     else soon();
   }, listening);
   document.addEventListener("focusout", soon, listening);
-  document.addEventListener("keydown", (event) => { tabbedAt = event.key === "Tab" ? performance.now() : -Infinity; }, listening);
+  for (const type of ["keydown", "beforeinput", "compositionupdate"]) document.addEventListener(type, typed, listening);
   window.addEventListener("blur", soon, { signal: controller.signal });
   return () => controller.abort();
 }

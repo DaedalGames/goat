@@ -135,6 +135,38 @@ test.describe("threads", () => {
     }
   });
 
+  test("an app that the person left a moment ago answers its agent, with a picture too, and is whole when they come back at once", async ({ page, rig }) => {
+    await install(rig, CANVAS);
+    const { drawing } = await twoThreads(page, rig);
+    await rig.tell(drawing, [open(CANVAS.id)]);
+    await show(page, DRAWING);
+    const team = layer(await ready(await frameOf(page, CANVAS), CANVAS), "Choose Team").first();
+    /** The picture of a layer as the agent gets it. */
+    const picture = async () => {
+      const [answer] = await rig.tell(drawing, [{ path: "app.goat_canvas.screenshot", args: { id: "demo-46" } }]);
+      const { content } = JSON.parse(answer!.text) as { content: ReadonlyArray<{ type: string; data?: string }> };
+      const data = content.find((part) => part.type === "image")?.data;
+      expect(data, said(answer).slice(0, 600)).toBeTruthy();
+      return data;
+    };
+    const seen = await picture();
+    const place = await team.boundingBox();
+    expect(place?.width).toBeGreaterThan(0);
+    for (let n = 0; n < 3; n++) {
+      await page.locator(frameSelector(CANVAS)).click({ position: { x: 300, y: 400 } });
+      const before = await team.boundingBox();
+      await show(page, OTHER);
+      // After a press the page is not drawn for five seconds, so that it cannot take the focus. All of this is within them.
+      const left = Date.now();
+      await expect(page.locator('[data-goat-app-thread="' + drawing + '"]')).toHaveCSS("display", "none", { timeout: 1_000 });
+      expect(await picture() === seen, "the same picture as on screen").toBe(true);
+      await show(page, DRAWING);
+      await expect(team).toBeVisible({ timeout: 1_000 });
+      expect(await team.boundingBox()).toEqual(before);
+      expect(Date.now() - left).toBeLessThan(5_000);
+    }
+  });
+
   test("a tool call opens the page of its own thread by itself and uses no other", async ({ page, rig }) => {
     await install(rig, CANVAS);
     const { drawing, other } = await twoThreads(page, rig);
