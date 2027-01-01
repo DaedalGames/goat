@@ -1457,6 +1457,54 @@ async fn idle_process_stops() {
     assert!(matches!(next(&mut h).await, EngineEvent::Exited { reason } if reason == "idle"));
 }
 
+/// goat-si/goat#8154: what a command left running on its own outlives this driver's own stop for idleness too. A
+/// machine without memory scopes has nothing to show here.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_command_left_running_outlives_the_idle_stop() {
+    use goat2_engine_api::agent_memory_limit::{LimitState, status};
+    let state = tokio::task::spawn_blocking(status).await.unwrap().state;
+    let required = std::env::var_os("GOAT2_TEST_REQUIRE_MEMORY_SCOPES").is_some_and(|v| v == "1");
+    assert!(!required || state == LimitState::Available, "{state:?}");
+    if state != LimitState::Available {
+        return;
+    }
+    let scratch = GateScratch::new("idle");
+    let (codex, left) = (scratch.path("codex"), scratch.path("left"));
+    let t = load("codex-0.167.0/basic.json");
+    let mut h = start(&t, RuntimeMode::ApprovalRequired, None, |o| {
+        o.idle_timeout = Some(Duration::from_millis(300));
+        // Codex starts once it has its scope and something in there has left its tree.
+        let script = format!(
+            "#!/bin/sh\nn=0\nwhile ! grep -q goat2-agent- /proc/self/cgroup && [ $n -lt 500 ]; do n=$((n+1)); sleep 0.02; done\n\
+             (setsid sleep 60 </dev/null >/dev/null 2>&1 & echo \"$! $(cut -d: -f3 /proc/self/cgroup)\" >'{}')\nexec '{}' \"$@\"\n",
+            left.display(),
+            o.program.display(),
+        );
+        test_script::write_script(&codex, &script);
+        o.program = codex.clone();
+    })
+    .await;
+    start_basic(&h).await;
+    until(&mut h, is_finished).await;
+    assert!(matches!(next(&mut h).await, EngineEvent::Exited { reason } if reason == "idle"));
+
+    let line = std::fs::read_to_string(&left).unwrap();
+    let (pid, scope) = line.trim().split_once(' ').unwrap();
+    let exists = |path: String| std::path::Path::new(&path).exists();
+    let gone = async {
+        while exists(format!("/sys/fs/cgroup{scope}")) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let ended = tokio::time::timeout(Duration::from_secs(10), gone).await;
+    let runs = exists(format!("/proc/{pid}"));
+    // SAFETY: a plain signal to the process that the script started, which sleeps for a minute.
+    unsafe { libc::kill(pid.parse().unwrap(), libc::SIGKILL) };
+    assert!(scope.contains("/goat2-agent-") && ended.is_ok(), "{line}");
+    assert!(runs, "it ended with Codex");
+}
+
 fn terminals_list(id: u64, thread: &str, data: Value) -> [Entry; 2] {
     rpc(
         id,

@@ -51,9 +51,12 @@ Baseline `c51068e496c` (2026-12-31).
 8. Each signal is logged as a warning, because the host logs warnings only by default. The reaper outlives the host and
    had no log: its stderr is now `reaper.log` beside the launch records.
 9. On Linux the memory scope of an agent ends with it, for every engine. Before an idle stop the host therefore moves what
-   left the agent's tree into a scope of its own (`agent_memory_limit::keep_detached`). It keeps the same limits and still
-   ends with the host. If it cannot move, the agent stays too and the host looks again. A stop that is not for idleness
-   ends the whole scope as before. What an idle stop has spared is not ended later with its thread, as on a Mac.
+   left the agent's tree into a scope of its own with the same limits (`agent_memory_limit::keep_detached`). Codex does
+   the same before its own idle clock ends it. A process that a command put into another scope stays in that one. The
+   move gives an answer within ten seconds. If something could not move, the agent stays too and is looked at again.
+   The new scope goes with the host service it is bound to, and under a host that is no service the next host sweeps it.
+   Any other stop ends the whole scope of the agent as before. What was moved out earlier is beyond its reach, as on a
+   Mac.
 
 ## Active Branches/SHAs
 

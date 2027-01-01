@@ -7,6 +7,10 @@
 #![cfg(target_os = "linux")]
 
 use goat2_engine_api::agent_memory_limit::{self, LimitState, MemoryLimit};
+use goat2_engine_api::{
+    EngineError, EngineInput, EngineSession, RequestAnswer, SteerResult, TurnSettings,
+    TurnStartResult,
+};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
@@ -129,6 +133,29 @@ async fn agent_scope_applies_joins_and_stops_with_its_owner() {
     assert!(after.confined >= status.confined + 2, "{after:?}");
 }
 
+/// The session of an agent, which names its process as every engine does.
+struct Session(u32);
+
+#[async_trait::async_trait]
+impl EngineSession for Session {
+    async fn start_turn(&self, _: Vec<EngineInput>, _: &TurnSettings) -> TurnStartResult {
+        unreachable!()
+    }
+    async fn steer(&self, _: &str, _: Vec<EngineInput>) -> SteerResult {
+        unreachable!()
+    }
+    async fn interrupt(&self, _: &str) -> Result<(), EngineError> {
+        unreachable!()
+    }
+    async fn answer_request(&self, _: &str, _: RequestAnswer) -> Result<(), EngineError> {
+        unreachable!()
+    }
+    async fn shutdown(&self) {}
+    fn process_group_id(&self) -> Option<i32> {
+        i32::try_from(self.0).ok()
+    }
+}
+
 /// goat-si/goat#8154: an agent is stopped because it is idle. What one of its commands left running on its own goes
 /// on, with a limit as before. What still descends from the agent ends with it.
 #[tokio::test(flavor = "multi_thread")]
@@ -181,7 +208,7 @@ wait"#;
         assert_eq!(cgroup(pid), path);
     }
 
-    let kept = agent_memory_limit::keep_detached(id).await.unwrap();
+    let kept = Session(id).keep_detached().await.unwrap();
     let kept = kept.expect("a scope of its own");
     assert_ne!(kept, scope);
     let own = cgroup(left);

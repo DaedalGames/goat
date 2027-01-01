@@ -205,17 +205,18 @@ async fn a_non_resumable_engine_is_never_reclaimed() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_engine_with_background_work_is_never_reclaimed() {
-    let t = open(false, |_| {}).await;
+    let t = open(false, |o| o.idle_stop = o.idle_stop_unfocused).await;
     let id = start(&t, "background").await;
     until("running", || t.fake.active_turn(&id).is_some()).await;
     t.fake.set_background_work(&id, true);
     t.fake.finish_turn(&id, "done");
     // Three checks: the first two found the background work and looked again.
     kept_through_an_idle_check(&t, &id, 3).await;
-    // goat-si/goat#8154: nor is one whose stop would end what its commands left running on their own.
+    // goat-si/goat#8154: nor is one whose stop would end what its commands left running on their own. It is looked
+    // at again as well.
     t.fake.set_background_work(&id, false);
     t.fake.set_ends_detached(&id, true);
-    let next = t.fake.resumable_queries(&id) + 1;
+    let next = t.fake.resumable_queries(&id) + 2;
     t.fake.finish_turn(&id, "done again");
     kept_through_an_idle_check(&t, &id, next).await;
     t.fake.set_ends_detached(&id, false);

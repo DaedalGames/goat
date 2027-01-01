@@ -269,10 +269,10 @@ pub fn place(pid: u32, limit: &MemoryLimit) -> Placement {
 
 /// Before the idle agent `pid` is stopped to save memory (goat-si/goat#8154): what its commands left running on
 /// their own (`nohup`, `setsid`, a daemon) moves out of the agent's scope into one of its own, with
-/// the same limits. It outlives the agent then, as it does where there are no scopes, and still ends
-/// with the host. What descends from the agent stays and ends with it. Returns the new scope, when
-/// there was something to move. An error: some of it is still in the agent's scope, so a stop would
-/// end it.
+/// the same limits, which goes with the host as the agent's own does. From then on no stop of the agent
+/// reaches it, as where there are no scopes. What descends from the agent stays and ends with it.
+/// Returns the new scope, when there was something to move. An error, within ten seconds: some of it is
+/// still in the agent's scope, so a stop would end it.
 pub async fn keep_detached(pid: u32) -> Result<Option<AgentScope>, String> {
     let moved = tokio::task::spawn_blocking(move || imp::keep_detached(pid)).await;
     moved.unwrap_or_else(|error| Err(error.to_string()))

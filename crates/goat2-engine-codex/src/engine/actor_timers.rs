@@ -265,6 +265,24 @@ impl Actor {
                 self.spawn_turns_list();
                 return;
             }
+            // goat-si/goat#8154: what its commands left running on their own outlives this stop too, or there is none.
+            let pid = self.child.lock().await.as_ref().map(|child| child.pid());
+            if let Some(pid) = pid {
+                let moved = goat2_engine_api::agent_memory_limit::keep_detached(pid).await;
+                // The move took a moment. Work that Codex began by itself meanwhile keeps it.
+                while let Ok(inbound) = self.inbound.try_recv() {
+                    self.on_inbound_event(Some(inbound)).await;
+                }
+                if let Err(why) = &moved {
+                    eprintln!(
+                        "goat2: warning: an idle Codex stays, or its stop would end what its commands left running: {why}"
+                    );
+                }
+                if moved.is_err() || !self.is_quiet() {
+                    self.arm_idle();
+                    return;
+                }
+            }
             self.exit("idle", true).await;
             return;
         }
