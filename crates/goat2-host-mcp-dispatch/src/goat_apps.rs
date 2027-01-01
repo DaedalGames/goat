@@ -127,7 +127,14 @@ pub(crate) async fn dispatch(
                     Ok(false) => {}
                     Err(refused) => return (*refused).into(),
                 }
-                Ok(answer(apps.dispatch(who, thread, path, args).await))
+                Ok(match apps.dispatch(who, thread, path, args).await {
+                    Ok((value, images)) => SurfaceResult::Ok {
+                        value,
+                        meta: None,
+                        images,
+                    },
+                    Err(refused) => (*refused).into(),
+                })
             }
             Err(gone) => Err((*gone).into()),
         },

@@ -80,7 +80,7 @@ async fn an_agent_manages_apps_without_a_window() {
             json!({"query": "canvas"}),
         );
         assert_eq!(
-            apps.await.unwrap()["apps"][0]["open"],
+            apps.await.unwrap().0["apps"][0]["open"],
             is_open,
             "{thread:?}"
         );

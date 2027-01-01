@@ -184,13 +184,13 @@ impl Rig {
         path: &str,
     ) -> Result<Value, String> {
         let done = (self.hub.dispatch(who, Some("thr_1"), path, json!({}))).await;
-        done.map(|v| v["result"].clone()).map_err(|e| e.reason)
+        done.map(|(v, _)| v["result"].clone()).map_err(|e| e.reason)
     }
 
     pub(in crate::apps) async fn seen(&self, who: GoatAppCaller, query: &str) -> Value {
         let args = json!({ "query": query });
         let found = (self.hub).dispatch(who, Some("thr_1"), "goat_apps.discover", args);
-        found.await.unwrap()["apps"].clone()
+        found.await.unwrap().0["apps"].clone()
     }
 
     /// Takes the request for a page as a window does, and opens the page. However many windows hear it, one does this.
