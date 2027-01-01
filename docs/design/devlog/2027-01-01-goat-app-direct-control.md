@@ -85,13 +85,27 @@ Before that, agents of two threads in the same app had waited for each other, be
   is the time GOAT needs to open something, 70 to 170 ms. Taking the keyboard out of the app at every shortcut would close that, but
   would send letters meant for the app to GOAT after a shortcut that opens nothing.
 - **Shortcuts from every page.** The code for agents passed them on, so only from the page that it has. `passShortcut` in
-  `preview/Input.ts` now serves the full tab of an app and a second window as well. The command palette stays with the page, as in a
-  browser tab: GOAT Canvas has a Ctrl+K of its own.
+  `preview/Input.ts` now serves the full tab of an app and a second window as well. As in a browser tab since Batch #26, the command
+  palette, the file picker and the project search open from inside an app. GOAT Canvas does not hear its own Ctrl+K in a view.
+  The keys of a browser tab's address bar and search stay with the app.
+- **Zoom.** Electron on Linux does not show the menu a key that was pressed in a view of its own. Measured: from GOAT's window the key
+  reached the menu, from the app only the page. Such a key now asks GOAT's window to zoom, as the menu does. What only the menu has, such
+  as the reset of the appearance, does not work from inside an app on Linux.
 - **A crash of the app's process.** Killed in the real window, Electron told main nothing and the page stayed blank. The port of the
   app's bridge closes at once, so the page now says that it stopped and offers to load again. All open pages of the app shared one process
   in that run and ended together. The iframe was not tried.
 
+The review of these additions, at `eaa9122d148`, found no P0 or P1, four P2 and five P3. Fixed: a command that opens nothing took the
+keyboard when GOAT had moved its own focus long before, Ctrl+L left the app and opened nothing, zoom did not work from the full tab, this
+file was wrong about Ctrl+K, a shortcut could pass twice while an agent's code let go of a page, a window that was minimized could take
+the keyboard long after a command, and the host counted a page that had stopped as open. Open are the two points about hosts and
+processes below. These fixes were not reviewed again.
+
 ## Open before the switch is turned on
+
+- A desktop that joins a host which runs already can disagree with it about the switch. Agents are then refused, or hear of a way into
+  the page that does not work.
+- Whether pages of different apps share a process, so that the crash of one ends the other. Two apps with views were not open at once.
 
 - Touch and pen are untested. Main looks for the mouse and the keys of the person only.
 - With a web server for development (`GOAT2_WEB_URL`) the views do not load.
