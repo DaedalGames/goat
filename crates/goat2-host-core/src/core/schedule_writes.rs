@@ -7,12 +7,13 @@ use serde_json::json;
 use crate::api::{ErrorCode, SurfaceResult};
 use crate::core::Host;
 use crate::core::peer_exec::err;
+pub use goat2_host_ports::core::mcp_ops::{
+    ScheduleCreator, peer_schedule_webhook_refusal, schedule_create_refusal,
+    schedule_update_refusal,
+};
 use goat2_host_ports::core::mcp_ops::{
     convert_notification_policy, convert_schedule_trigger, normalize_runtime_mode,
     runtime_mode_rank, schedule_error_to_surface,
-};
-pub use goat2_host_ports::core::mcp_ops::{
-    peer_schedule_webhook_refusal, schedule_create_refusal, schedule_update_refusal,
 };
 use goat2_host_ports::core::mcp_ops::{schedule_update_trigger, webhook_routing_patch};
 use goat2_host_ports::scheduled_tasks::derive_schedule_title;
@@ -361,7 +362,7 @@ impl Host {
             );
         }
 
-        let window = args.window_change();
+        let window = args.window_change(is_outside);
         let title = match args.title {
             None => None,
             Some(Some(t)) => Some(t),
@@ -401,11 +402,6 @@ impl Host {
             None
         };
 
-        // A script alone may be somebody else's. Only a new prompt of the owner makes the task theirs again.
-        let is_outside = match is_outside {
-            true => (args.prompt.is_some() || args.gate_script.is_some()).then_some(true),
-            false => args.prompt.is_some().then_some(false),
-        };
         let trigger = schedule_update_trigger(args.schedule.as_ref(), &existing.schedule);
         let req = crate::scheduled_tasks::UpdateTaskRequest {
             id: args.scheduled_task_id,
@@ -425,7 +421,6 @@ impl Host {
             gate_script: args.gate_script,
             gate_timeout_ms: args.gate_timeout_ms,
             webhook_routing_patch: trigger.webhook_routing_patch,
-            is_outside,
             ..window
         };
         let protected = self.bot_binding(existing.bound_thread_id.as_deref())
@@ -477,16 +472,4 @@ pub fn bind_across_projects_refusal() -> SurfaceResult {
         "invalid_params",
         "bindToCurrentThread cannot be true when targeting another project",
     )
-}
-
-/// What a scheduled task keeps of who makes it: the model, runtime mode and folder of its runs
-/// (no folder: the project's), and the project it is made from.
-#[derive(Default)]
-pub struct ScheduleCreator {
-    pub model_selection: Option<goat2_contracts::ModelSelection>,
-    pub runtime_mode: Option<goat2_contracts::RuntimeMode>,
-    pub cwd: Option<String>,
-    pub project_id: Option<String>,
-    /// Not the owner nor an agent of theirs, or nobody can say.
-    pub is_outside: bool,
 }

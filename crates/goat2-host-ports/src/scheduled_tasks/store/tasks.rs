@@ -297,9 +297,14 @@ impl ScheduleStore {
         Ok(())
     }
 
-    /// A thread that this task begins has the origin of the task.
-    pub fn pass_on_origin(&mut self, task_id: &str, thread_id: &str) -> Result<(), ScheduleError> {
-        if self.has_outside_origin(task_id)? {
+    /// A thread that this task begins has the origin of the task, as it was when the run started or is now.
+    pub fn pass_on_origin(
+        &mut self,
+        task_id: &str,
+        was_outside: bool,
+        thread_id: &str,
+    ) -> Result<(), ScheduleError> {
+        if was_outside || self.has_outside_origin(task_id)? {
             self.set_outside_origin(thread_id, true)?;
         }
         Ok(())

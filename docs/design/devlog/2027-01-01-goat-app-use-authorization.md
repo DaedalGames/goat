@@ -34,11 +34,15 @@ then answered `app_not_available`. A thread launched from the owner's other mach
 - A run of a schedule uses apps when its prompt is the owner's or an agent's of theirs. A schedule that somebody from
   outside made, or gave a new prompt or script, is marked in the schedule store (`outside_origins`) in the same locked
   write, and so is each thread it begins, also after it is deleted. A new prompt of the owner's agent clears the mark.
+- An app that the owner bound a secret for keeps the old rule, `behind_run()`. Text from outside must not make it use the
+  secret. App secrets are off today, and this has to hold when they come on.
 - `goat_apps.open` and `goat_apps.close` keep the check that the run is live, not stopped and not in Plan mode.
 
 ## Limits
 
-- A schedule from before this change does not say who made it, so its runs count as the owner's.
+- A schedule from before this change does not say who made it, so its runs count as the owner's. The store has only the
+  model, the mode, the folder and the project of its maker. The log of the thread that made it can name it, but not for a
+  call from a code cell or from another machine, and the thread may be gone. So none is marked at the upgrade.
 - A schedule that an agent on another machine makes or rewrites here counts as one from outside, because that call does not say who
   stands behind it.
 - A launch that a bot, a worker, a fork or a launched thread made on another machine is still judged by its run.

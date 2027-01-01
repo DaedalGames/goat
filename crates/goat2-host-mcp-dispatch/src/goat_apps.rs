@@ -157,7 +157,11 @@ pub(crate) async fn dispatch(
         LIST | MANAGE => for_owner(host, caller, path, args).await,
         _ => match hub(host) {
             Ok(apps) => {
-                let who = who(host, caller).await;
+                // What somebody outside wrote must not make an app use a secret of the owner.
+                let who = match apps.touches_secrets(path, &args).await {
+                    true => behind_run(host, caller).await,
+                    false => who(host, caller).await,
+                };
                 Ok(answer(apps.dispatch(who, path, args).await))
             }
             Err(gone) => Err((*gone).into()),

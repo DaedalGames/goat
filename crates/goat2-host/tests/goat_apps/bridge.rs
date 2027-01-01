@@ -59,7 +59,8 @@ async fn bridge_server() -> (String, Arc<Mutex<Vec<String>>>) {
 /// The owner's agent sets a bridge up without a window: an app from a folder, its secrets from the Vault, its server and
 /// its webhook. A message wakes the owner's bot, which reads and answers through the server. A wrong signature, the
 /// Vault fence, a client from outside and its threads get nowhere. What such a client writes into the owner's own
-/// full-access run lets that run use the app, and change nothing. The secrets are in nothing GOAT says or keeps.
+/// full-access run lets that run use apps, but none with a secret, and change nothing. The secrets are in nothing GOAT
+/// says or keeps.
 #[tokio::test]
 async fn a_bridge_wakes_the_owners_bot_which_answers_through_it() {
     const READ: &str = "app.bridge.receive_messages";
@@ -265,8 +266,10 @@ async fn a_bridge_wakes_the_owners_bot_which_answers_through_it() {
     for rewritten_by in [&[][..], &[&at_theirs, &r.grant]] {
         let title = format!("own, rewritten {}", rewritten_by.len());
         let own = scheduled(&r.grant, &title, rewritten_by).await;
+        let opened = manage(&own, "open", remove()).await;
+        assert_eq!(opened, Err("app_has_no_page".into()), "{title}");
         let read = r.mcp(&own, READ, json!({})).await;
-        assert!(read.is_ok(), "{title}: {read:?}");
+        assert_eq!(read, Err("app_not_available".into()), "{title}");
         let removed = manage(&own, "uninstall", remove()).await;
         assert_eq!(removed, Err("not_allowed".into()), "{title}");
     }
@@ -289,8 +292,14 @@ async fn a_bridge_wakes_the_owners_bot_which_answers_through_it() {
         let steers = || r.codex.calls().iter().filter(|call| steered(call)).count();
         r.once(|| (steers() > n).then_some(())).await;
         assert_eq!(list(&agent).await, Err("not_allowed".into()));
+        // It can still use an app, but not one that has a secret of the owner.
+        let opened = manage(&agent, "open", remove()).await;
+        assert_eq!(opened, Err("app_has_no_page".into()));
         let read = r.mcp(&agent, READ, json!({})).await;
-        assert!(read.is_ok(), "using an app goes on: {read:?}");
+        assert_eq!(read, Err("app_not_available".into()));
+        let asked = json!({"query": READ});
+        let found = r.mcp(&agent, "goat_apps.discover", asked).await.unwrap();
+        assert_eq!(found["total"], 0, "{found}");
         let beside = side_chat(&format!("theirs-{n}")).await;
         assert_eq!(beside, Err("not_allowed".into()));
         // It may put its words into what the owner queued. Then that does not count as the owner's any more.
