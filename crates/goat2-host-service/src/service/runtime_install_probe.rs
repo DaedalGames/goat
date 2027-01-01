@@ -16,7 +16,8 @@ pub fn sh_quote(value: &str) -> String {
 ///
 /// `goat_within SECONDS COMMAND` runs a command without input. When the time is over it ends the command and everything that the
 /// command started, politely first, and answers 124. macOS has no timeout(1). `goat_version SECONDS PROGRAM` asks for a version
-/// that way, and never while another check of the same program runs, also one of another GOAT: 125 when that one does not end.
+/// that way, and never while this user runs another check of the same program, also through another GOAT: 125 when that one does not
+/// end.
 /// `goat_secs DEFAULT` is the limit. GOAT2_PROVIDER_PROBE_SECS (digits only) overrides it for tests, whose freshly written fake
 /// CLIs can wait on macOS's first-run scan under CI load (exit 124 in ci:full 49013330795).
 pub(crate) const WITHIN_SH: &str = r#"goat_secs() {
@@ -48,7 +49,7 @@ goat_within() {
 }
 goat_version() {
   gv_n=0
-  while pgrep -f "$2 --version" >/dev/null 2>&1; do
+  while pgrep -U "$(id -u)" -f "$2 --version" >/dev/null 2>&1; do
     [ "$gv_n" -lt "$1" ] || return 125
     sleep 1; gv_n=$((gv_n + 1))
   done

@@ -406,6 +406,9 @@ pub(crate) fn pen_identity_command(data_dir: &str) -> Result<String, String> {
 /// first as an application too, ahead of the .cmd when it is in an earlier PATH folder, and alone when the session has no
 /// PATHEXT (goat2-releases#3). An unset PATHEXT is Windows' default, as goat2-host reads it. Windows PowerShell adds .CPL
 /// to PATHEXT when it starts, so an unset one reads as .CPL alone.
+///
+/// `Ask` gives the exit code and the output of a version check. As in the POSIX diagnosis it has 5 seconds, tests set
+/// GOAT2_PROVIDER_PROBE_SECS, and one that does not answer is ended with everything it started.
 fn provider_diagnosis_command() -> Result<String, String> {
     let clis = PROVIDER_CLIS
         .iter()
@@ -415,13 +418,23 @@ fn provider_diagnosis_command() -> Result<String, String> {
     powershell_command(&format!(
         r#"$env:Path=(Join-Path $env:LOCALAPPDATA 'goat2-host\bin')+';'+$env:Path
 if($env:PATHEXT -in $null,'','.CPL'){{$env:PATHEXT='.COM;.EXE;.BAT;.CMD'}}
+$s=$env:GOAT2_PROVIDER_PROBE_SECS -as [int];if(-not $s){{$s=5}}
+function Ask($p){{
+$i=New-Object Diagnostics.ProcessStartInfo $p,'--version'
+$i.UseShellExecute=$false;$i.CreateNoWindow=$true
+$i.RedirectStandardInput=$true;$i.RedirectStandardOutput=$true;$i.RedirectStandardError=$true
+try{{$x=[Diagnostics.Process]::Start($i)}}catch{{return 1,"$_"}}
+$x.StandardInput.Close()
+$o=$x.StandardOutput.ReadToEndAsync(),$x.StandardError.ReadToEndAsync()
+if(-not $x.WaitForExit($s*1000)){{& "$env:SystemRoot\System32\taskkill.exe" /T /F /PID $x.Id 2>&1|Out-Null;return 124,"no answer within $s s"}}
+$x.ExitCode,(@($o|Where-Object{{$_.Wait(1000)}}|ForEach-Object{{$_.Result}}) -join "`n")
+}}
 foreach($n in @({clis})){{
 $c=Get-Command $n -CommandType Application -All -ErrorAction SilentlyContinue|Where-Object{{$_.Extension -in '.com','.exe','.bat','.cmd'}}|Select-Object -First 1
 if(-not $c){{"PROVIDER`t$n`t0`t`t0`tnot installed";continue}}
 $q=$c.Source -replace "[`t`r`n]",' '
-$global:LASTEXITCODE=0
-$l=[string](@(& $c.Source --version 2>&1|ForEach-Object{{"$_"}})|Select-Object -First 1) -replace "[`t`r`n]",' '
-$r=$LASTEXITCODE
+$r,$l=Ask $c.Source
+$l=[string]@($l -split '\r?\n'|Where-Object{{$_.Trim()}})[0] -replace "[`t`r`n]",' '
 if($r -eq 0){{"PROVIDER`t$n`t1`t$q`t1`t$l"}}else{{"PROVIDER`t$n`t1`t$q`t0`texit ${{r}}: $l"}}
 }}"#
     ))

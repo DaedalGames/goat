@@ -170,19 +170,15 @@ impl Machine {
             .login_path
     }
 
-    /// `script` as the fleet updater runs it here: `sh -c` with this HOME and a bare system PATH. A program gets `secs` for its
-    /// version.
-    fn sh(&self, script: &str, secs: &str) -> Command {
-        let mut sh = Command::new("sh");
-        sh.args(["-c", script])
+    /// Runs `script` as the fleet updater does here: `sh -c` with this HOME and a bare system PATH.
+    fn run(&self, script: &str) -> (i32, String, String) {
+        let out = Command::new("sh")
+            .arg("-c")
+            .arg(script)
             .env("HOME", &self.home)
             .env("PATH", "/usr/bin:/bin")
-            .env("GOAT2_PROVIDER_PROBE_SECS", secs);
-        sh
-    }
-
-    fn run(&self, script: &str) -> (i32, String, String) {
-        let out = self.sh(script, "60").output().unwrap();
+            .output()
+            .unwrap();
         (
             out.status.code().unwrap_or(-1),
             String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -190,37 +186,16 @@ impl Machine {
         )
     }
 
-    fn probe_text(&self) -> String {
-        probe_script(Some(&self.data.join(RECORD_FILE)), true, Some(&self.apps()))
+    /// The probe, in which every program has `secs` to answer.
+    fn probe_text(&self, secs: u8) -> String {
+        let script = probe_script(Some(&self.data.join(RECORD_FILE)), true, Some(&self.apps()));
+        format!("GOAT2_PROVIDER_PROBE_SECS={secs}\n{script}")
     }
 
     fn probe(&self) -> ProbeFacts {
-        let (code, stdout, stderr) = self.run(&self.probe_text());
+        let (code, stdout, stderr) = self.run(&self.probe_text(60));
         assert_eq!(code, 0, "probe failed: {stderr}");
         parse_probe(&stdout)
-    }
-
-    /// The rows of a probe in which every program has `secs` to say its version.
-    fn installs_within(&self, secs: &str) -> Vec<RuntimeInstall> {
-        let out = self.sh(&self.probe_text(), secs).output().unwrap();
-        installs(&parse_probe(&String::from_utf8_lossy(&out.stdout)))
-    }
-
-    /// A program that never says its version. It notes itself and a child, which stays as well. `first` comes first in both.
-    fn stuck(&self, program: &Path, first: &str) {
-        let log = self.log.display();
-        let stay = format!("{first}\necho $$ >> \"{log}\"\nwhile :; do sleep 1; done");
-        exe(
-            program,
-            &format!("#!/bin/sh\n[ \"$1\" = --version ] || exit 0\nsh -c '{stay}' &\n{stay}\n"),
-        );
-        // Its first run, which macOS can hold up to check the new file, is not the one with a limit.
-        assert!(Command::new(program).status().unwrap().success());
-    }
-
-    /// The processes that [Self::stuck] programs noted.
-    fn noted(&self) -> Vec<i32> {
-        self.log().lines().map(|pid| pid.parse().unwrap()).collect()
     }
 
     /// The fixture's own app folders: the probe never looks at the machine's /Applications
@@ -1621,12 +1596,9 @@ fn a_hanging_ocx_child_status_does_not_hold_the_probe() {
     );
     m.record(&[], &[]);
     let started = std::time::Instant::now();
-    let rows = m.installs_within("2");
-    assert!(
-        started.elapsed() < std::time::Duration::from_secs(30),
-        "the probe waited {:?}",
-        started.elapsed()
-    );
+    let rows = installs(&parse_probe(&m.run(&m.probe_text(2)).1));
+    let waited = started.elapsed();
+    assert!(waited.as_secs() < 30, "the probe waited {waited:?}");
     assert_eq!(
         row(&rows, OPENCODEX).kind,
         InstallKind::OpenCodexLinkChild(LinkChildStatus::default())
@@ -1971,79 +1943,6 @@ fn opencode_exit_zero_empty_stdout_is_flagged_by_probe() {
     assert_eq!(opencode.no_version, NoVersion::Empty);
 }
 
-/// Waits up to 10 s until `done`.
-#[cfg(unix)]
-fn wait_until(what: &str, done: impl Fn() -> bool) {
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while !done() {
-        assert!(std::time::Instant::now() < until, "{what}");
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-}
-
-#[cfg(unix)]
-fn all_ended(pids: &[i32]) -> bool {
-    // SAFETY: signal 0 only asks whether the process exists.
-    pids.iter().all(|pid| unsafe { libc::kill(*pid, 0) } != 0)
-}
-
-/// A program that never says its version costs nobody else's row: the probe ends it with everything it started, also when they
-/// ignore SIGTERM, and asks it once although it is recorded and on the PATH.
-#[cfg(unix)]
-#[test]
-fn a_program_that_never_says_its_version_is_ended_with_all_it_started() {
-    let m = Machine::new();
-    let bin = m.home.join(".local/bin");
-    m.stuck(&bin.join("codex"), ":");
-    m.stuck(&bin.join("claude"), "trap \"\" TERM");
-    exe(&bin.join("grok"), &cli("grok", "1.2.3", &m.log));
-    Command::new(bin.join("grok"))
-        .arg("--version")
-        .output()
-        .unwrap();
-    m.record(&[&bin], &[("codex", &bin.join("codex"))]);
-    let rows = m.installs_within("2");
-    for late in ["codex", "claude"] {
-        let row = row(&rows, late);
-        assert_eq!(
-            (&*row.version_text, row.no_version),
-            ("", NoVersion::Late),
-            "{row:?}"
-        );
-    }
-    assert_eq!(row(&rows, "grok").version_text, "1.2.3");
-    assert_eq!(m.noted().len(), 4, "each was asked once");
-    wait_until("one of them still runs", || all_ended(&m.noted()));
-}
-
-/// A second check does not join one that does not end. On another machine a script ends itself and what it started when the
-/// connection breaks: nobody reads it any more, and nobody there ends it.
-#[cfg(unix)]
-#[test]
-fn a_version_check_waits_for_an_earlier_one_and_ends_without_its_connection() {
-    use std::os::unix::process::CommandExt;
-    let m = Machine::new();
-    let bin = m.home.join(".local/bin");
-    m.stuck(&bin.join("codex"), ":");
-    m.record(&[&bin], &[]);
-    let script = ends_itself(&m.probe_text(), std::time::Duration::from_secs(6));
-    let mut remote = m.sh(&script, "60");
-    let mut remote = (remote.process_group(0).stdout(std::process::Stdio::piped()))
-        .spawn()
-        .unwrap();
-    wait_until("the check did not start", || m.noted().len() == 2);
-    drop(remote.stdout.take());
-    assert_eq!(
-        row(&m.installs_within("1"), "codex").no_version,
-        NoVersion::Busy
-    );
-    assert_eq!(m.noted().len(), 2, "a second check was started");
-    wait_until("the check outlived its connection", || {
-        all_ended(&m.noted())
-    });
-    assert!(!remote.wait().unwrap().success());
-}
-
 /// Anthropic's native macOS Claude Code installer unpacks releases into
 /// `~/.local/share/claude/versions/bundles/<ver>@<hash>/claude.app/Contents/MacOS/claude`.
 /// That bundle is owned by Claude Code's native updater, never a standalone GUI app bundle.
@@ -2237,3 +2136,7 @@ fn standalone_opencodex_classifies_writable_and_refuses_unwritable_honestly() {
         "source checkout",
     );
 }
+
+#[cfg(unix)]
+#[path = "runtime_install_probe_tests.rs"]
+mod version_limits;
