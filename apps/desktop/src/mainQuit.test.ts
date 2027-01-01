@@ -36,7 +36,14 @@ function createHarness(overrides: {
   readonly attached?: { readonly stop: "stopped" | "busy" | "refused" | "none" };
   readonly installOnQuitVersion?: string;
   readonly executeJavaScript?: () => Promise<unknown>;
+  readonly detaches?: boolean;
 } = {}) {
+  let isShown = true;
+  const window = {
+    isDestroyed: () => false, isVisible: () => isShown, isFullScreen: () => false, once() {},
+    hide() { isShown = false; }, show() { isShown = true; },
+    webContents: { isDestroyed: () => false, once() {}, setBackgroundThrottling() {}, executeJavaScript: overrides.executeJavaScript },
+  } as unknown as Electron.BrowserWindow;
   const listeners = new Map<string, Array<(event: Electron.Event) => void>>();
   const logs: string[] = [];
   let dialogCalls = 0;
@@ -88,7 +95,7 @@ function createHarness(overrides: {
       return { kind };
     },
     workStatus: async () => ({ busyThreads: overrides.busyThreads ?? 2 }),
-    detachAndRelease: async () => true,
+    detachAndRelease: async () => overrides.detaches ?? true,
     stop: async () => {
       hostStopCalls += 1;
     },
@@ -115,7 +122,7 @@ function createHarness(overrides: {
     isInstalled: () => true,
     abandonSubsystems: () => {},
     supervisor: supervisor as unknown as HostSupervisor,
-    appWindows: () => (overrides.executeJavaScript ? [{ webContents: { isDestroyed: () => false, executeJavaScript: overrides.executeJavaScript } } as unknown as Electron.BrowserWindow] : []),
+    appWindows: () => (overrides.executeJavaScript ? [window] : []),
     powerGuard,
     backgroundThrottling: { releaseAll() {} },
     updater: () => ({
@@ -158,6 +165,7 @@ function createHarness(overrides: {
   return {
     mainQuit,
     emitBeforeQuit,
+    isShown: () => isShown,
     logs,
     hostUpdateStops,
     counts: () => ({
@@ -178,15 +186,25 @@ async function flushMicrotasks(): Promise<void> {
   }
 }
 
-it("stops the host only once the apps in the windows stored their last change", async () => {
+it("takes the windows away after the question, and stops the host once the apps in them are done", async () => {
   const stored = Promise.withResolvers<void>();
-  const quit = createHarness({ busyThreads: 0, executeJavaScript: () => stored.promise });
+  const answer = Promise.withResolvers<{ readonly response: number }>();
+  const quit = createHarness({ dialogHandler: () => answer.promise, executeJavaScript: () => stored.promise });
   quit.emitBeforeQuit(makeQuitEvent());
   await flushMicrotasks();
-  assert.equal(quit.counts().hostStopCalls, 0);
+  assert.equal(quit.isShown(), true);
+  answer.resolve({ response: 1 });
+  await flushMicrotasks();
+  assert.deepEqual([quit.isShown(), quit.counts().hostStopCalls], [false, 0]);
   stored.resolve();
   await flushMicrotasks();
   assert.equal(quit.counts().hostStopCalls, 1);
+  // A host that cannot go on without GOAT keeps it, and the windows come back before the warning.
+  const shown: boolean[] = [];
+  const stays = createHarness({ detaches: false, dialogHandler: async () => { shown.push(stays.isShown()); return { response: 0 }; }, executeJavaScript: async () => undefined });
+  stays.emitBeforeQuit(makeQuitEvent());
+  await flushMicrotasks();
+  assert.deepEqual([shown, stays.isShown(), stays.counts().hostStopCalls], [[true, true], true, 0]);
 });
 
 describe("macTccQuitFilter", () => {

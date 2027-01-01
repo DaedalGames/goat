@@ -98,7 +98,7 @@ import { appOwnerId } from "./app/appOwnerId.ts";
 import { readBuildInfo, versionLabelOf } from "./app/readBuildInfo.ts";
 import { hostReady, windowTitle } from "./app/hostWindowTitle.ts";
 import { createScreenRelayTargetLookup } from "./app/screenRelayTarget.ts";
-import { attachMacSwipe, attachMainWindowBounds, attachMainWindowLifecycleLogs, attachPreviewWebviews, createHiddenWindowTracker, displayBounds, reveal as revealWindow, createInitialWindowReveal } from "./window/attachMainWindow.ts";
+import { attachMacSwipe, attachMainWindowBounds, attachMainWindowLifecycle, attachPreviewWebviews, createHiddenWindowTracker, displayBounds, reveal as revealWindow, createInitialWindowReveal } from "./window/attachMainWindow.ts";
 import { createFullscreenExitController } from "./window/fullscreenExit.ts";
 import { attachAppWindowLifecycle, requestAppZoom, zoomAppWindow } from "./window/appWindowLifecycle.ts";
 import { createDevelopmentLoadController, createRendererRecovery } from "./window/rendererLoadPolicy.ts";
@@ -530,12 +530,12 @@ function createWindow(): BrowserWindow {
   mainIpc.threadPopoutsMainWindowChanged();
   idleReclaim.attach(win);
   const contentsId = win.webContents.id;
-  attachMainWindowLifecycleLogs(win, {
+  attachMainWindowLifecycle(win, {
     stayHidden, liveWindowCount: () => liveAppWindows().length, log,
     onClosed: () => {
       appWindows.delete(win); hiddenWindows.clear(win); backgroundThrottling.detachWindow(win); powerGuard.releaseOwner(contentsId);
-      mainIpc.closeThreadPopouts();
     },
+    isQuitting: () => mainQuit.isQuitting() || isQuittingForUpdate(), onAway: () => mainIpc.closeThreadPopouts(), onShown: () => backgroundThrottling.reconcile(win),
   });
   attachPreviewWebviews(win, {
     guestPreload: GUEST_PRELOAD,

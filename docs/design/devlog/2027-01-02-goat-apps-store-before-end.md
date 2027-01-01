@@ -35,16 +35,41 @@ On the development build before the fix, closing by the person lost 3 of 3, clos
 - A refused write of an agent is not taken for words of the person. Until now GOAT refused an agent's close then, and gave the wrong reason.
 - A write that lost against a newer one is not a refusal. The app gets what is stored and writes again when its own change is missing. Before
   this, such a key counted as unsaved for good, and GOAT refused an agent's close with words that nobody had typed.
-- Before GOAT quits or updates, its windows wait for the same time (`finishWindows.ts`). Without anything under way they answer at once. After
-  0.3 seconds the window says that GOAT is saving. A window that does not answer holds the quit for 4.5 seconds once.
-- A press counts when a page is closed, and not at a quit. GOAT cannot see whether it changed anything, and a quit would be slower for nothing.
+- A window that is closed is hidden at once, and really ends when its apps are done, after at most the same time. A quit and an update do the
+  same with every window, after the last question to the person (`finishWindows.ts`). If a quit fails after that, the windows come back.
+- A window that is shown again before it ended goes on with the same pages. Until then they get no calls, and an agent that asks for an app
+  gets no answer from this window. The host asks again after 3 seconds, and then finds the window on screen or none.
+- Before an update asks about drafts, the windows wait on screen, because the person can still stay. Only there GOAT says that it is saving.
+- A window that does not answer holds the quit for 4.5 seconds once.
+- A press in the last 2.5 seconds counts at a quit too. Nobody sees the windows any more, so waiting for it costs only the end of the process.
 - An older host does not know `finish`. The page still stores its change there, but can get a call until it ends.
+
+## An open text field
+
+GOAT Canvas from `5af92bf2` on stores an open text field once its page is hidden. Hiding the window does not make the page hidden in every case.
+With the screen locked, macOS reports no change of visibility: after `hide`, after `minimize` and after hiding the content of the window, the page
+and its frames still said visible, in a plain Electron window without GOAT. An update that GOAT installs by itself can quit behind a locked
+screen. Playwright keeps its pages visible as well, so no case in the desktop window could show it. There a quit lost the words 4 of 4, although
+the window was hidden and GOAT waited 2.6 seconds.
+
+- The window therefore tells its pages itself, on the port of the bridge: `{type: "goat.page.visibility", hidden}`. The script that the host puts
+  ahead of every app then lets `document.visibilityState` and `document.hidden` say hidden, and sends `visibilitychange`.
+- The page has one state, its own or the one that it was told. Only the first event after a change reaches the app, so a change that the system
+  reports as well does not come twice, and a message that comes late still ends in the right state.
+- The page confirms with `goat.page.visibility.heard`. It then has 0.3 seconds to begin a write, and a write under way keeps it as before. A page
+  that never confirms, as with an older host, is given 1 second for it.
+- Only a page that is about to end hears this, or one whose window goes. A page that the person left for another thread does not, because its
+  agents go on, and an app may stop working when it believes that it is hidden.
+- Frames that an app makes itself do not hear it. They keep the state of the window.
 
 ## Open Gaps
 
 - A reload of the whole window and a crash end the page whatever GOAT does. Two cases are marked as waiting for a GOAT Canvas that answers
   only once its change is stored.
-- Closing a window does not wait. On Windows and Linux closing the last window quits GOAT, so a change of the last two seconds can be lost there.
+- What an app could not store before its window ended is not said anywhere, because no thread is on screen then.
+- A browser tab that an agent opens in a window that was just closed ends with it, as one that it opened right before does.
+- An agent hears `app_not_open` while GOAT runs without a window. GOAT already opens a hidden window for browser tabs of agents, and the page of an
+  app could open there too.
 - The restart that macOS makes after a permission change does not wait either.
 - Two pages that open Canvas on an empty storage at the same moment both store its example, and one change is then only in a conflict copy.
 - Words that an app never stores are still dropped at a quit without a question. That is the next step.

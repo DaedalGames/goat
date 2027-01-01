@@ -26,6 +26,10 @@ export const ARCHIVE_GRACE_MS = 60_000;
 const FINISH_MS = 4_000;
 /** The host waits as long for a page that an agent closes (CLOSED in page.rs). */
 const CLOSED_MS = 5_000;
+/** How long an app may take to begin to store something, once it knows that nobody sees it any more. */
+const BEGINS_MS = 300;
+/** The page of an older host never confirms that it knows, and one that is stuck does not either. */
+const HEARS_MS = 1_000;
 /** A wait that nobody notices needs no word. */
 const UNNOTICED_MS = 300;
 
@@ -95,6 +99,10 @@ interface Use {
   endingAt: number | null;
   /** Tells the host whether the page only finishes, which then gives it no more calls. */
   tellHost: ((finishing: boolean) => Promise<boolean>) | null;
+  /** Tells the page whether anybody sees it. Many apps store an open text field only once nobody does. */
+  tellPage: ((hidden: boolean) => void) | null;
+  /** Until when it may begin to store something because of that. */
+  beginsBy: number;
   /** Tells the agent that closes the page that something was not stored. The page waits for it. */
   tellLost: (() => Promise<unknown>) | null;
   isTelling: boolean;
@@ -102,7 +110,7 @@ interface Use {
   wasShown: boolean;
 }
 const uses = new Map<string, Use>();
-const newUse = (): Use => ({ pressedAt: 0, askedAt: Date.now(), usedAt: Date.now(), run: null, unsaved: "no", hadCard: false, archivedAt: null, isDead: false, isGone: false, settlesAt: 0, lastChange: "stored", endingAt: null, tellHost: null, tellLost: null, isTelling: false, wasShown: false });
+const newUse = (): Use => ({ pressedAt: 0, askedAt: Date.now(), usedAt: Date.now(), run: null, unsaved: "no", hadCard: false, archivedAt: null, isDead: false, isGone: false, settlesAt: 0, lastChange: "stored", endingAt: null, tellHost: null, tellPage: null, beginsBy: 0, tellLost: null, isTelling: false, wasShown: false });
 let loads = 0;
 
 type Cards = Readonly<Record<string, { readonly activeRunId?: unknown; readonly status?: string; readonly archivedAt?: string | null; readonly machine?: unknown } | undefined>>;
@@ -190,6 +198,20 @@ export function noteAppPageHost(id: string, load: number, tellHost: (finishing: 
   if (use && isLoaded(id, load)) use.tellHost = tellHost;
 }
 
+export function noteAppPageVisibility(id: string, load: number, tellPage: (hidden: boolean) => void): void {
+  const use = uses.get(id);
+  if (!use || !isLoaded(id, load)) return;
+  use.tellPage = tellPage;
+  if (use.endingAt !== null) hides(use);
+}
+
+export function noteAppPageHeard(id: string, load: number): void {
+  const use = uses.get(id);
+  if (!use || use.endingAt === null || !isLoaded(id, load)) return;
+  use.beginsBy = Math.min(use.beginsBy, Date.now() + BEGINS_MS);
+  settle();
+}
+
 /** An agent closes the page, and wants to hear when something was not stored. */
 export function whenAppPageLoses(id: string, tellLost: () => Promise<unknown>): void {
   const use = uses.get(id);
@@ -198,16 +220,31 @@ export function whenAppPageLoses(id: string, tellLost: () => Promise<unknown>): 
 
 /** A press may have changed something too. GOAT cannot see it, and nobody notices that a closed page waits for it. */
 const PRESS_MS = 2_500;
-const finishedAt = ({ isDead, settlesAt, pressedAt, endingAt }: Use, now: number) =>
-  (isDead ? 0 : Math.min(Math.max(settlesAt, pressedAt + PRESS_MS), (endingAt ?? now) + FINISH_MS));
+function finishedAt({ isDead, settlesAt, pressedAt, beginsBy, endingAt, unsaved }: Use, now: number): number {
+  if (isDead) return 0;
+  // Words that are not stored yet may only wait for the page to hear that it is out of sight.
+  const isToHear = endingAt === null && unsaved === "yes";
+  return Math.min(Math.max(settlesAt, pressedAt + PRESS_MS, beginsBy, isToHear ? now + BEGINS_MS : 0), (endingAt ?? now) + FINISH_MS);
+}
+
+function hides(use: Use): void {
+  use.beginsBy = Date.now() + (use.tellPage ? HEARS_MS : 0) + BEGINS_MS;
+  use.tellPage?.(true);
+}
+
+function onlyFinishes(use: Use, now: number): void {
+  if (use.endingAt !== null) return;
+  use.endingAt = now;
+  void use.tellHost?.(true);
+  hides(use);
+}
 
 /** What a page that nothing keeps any more still does. It is out of sight then. */
 function finishOf(id: string, now: number): "runs" | "stored" | "lost" {
   const use = uses.get(id);
   if (!use) return "stored";
   if (now < finishedAt(use, now)) {
-    if (use.endingAt === null) void use.tellHost?.(true);
-    use.endingAt ??= now;
+    onlyFinishes(use, now);
     return "runs";
   }
   // Quiet means stored, or that there was nothing to store. An app that stores all the time is never quiet.
@@ -223,9 +260,31 @@ function finishOf(id: string, now: number): "runs" | "stored" | "lost" {
 
 /** Somebody wants the page again before it ended. */
 function goesOn(id: string, use: Use): void {
-  Object.assign(use, { endingAt: null, tellLost: null, isTelling: false, wasShown: false });
+  Object.assign(use, { endingAt: null, beginsBy: 0, tellLost: null, isTelling: false, wasShown: false });
+  use.tellPage?.(false);
   void use.tellHost?.(false).then((isThere) => { if (!isThere && uses.get(id) === use) use.isDead = true; });
 }
+
+/** The window was closed or quits. It is out of sight then, and can be shown again before it ends. */
+let isAway = false;
+export const isWindowAway = () => isAway;
+
+/** The pages only store what was done in them last, and get no more calls, until the window ends or is shown again. */
+async function finishWindow(): Promise<void> {
+  isAway = true;
+  settle();
+  while (isAway && uses.size > 0) {
+    const now = Date.now();
+    const left = Math.max(...[...uses.values()].map((use) => finishedAt(use, now))) - now;
+    if (left <= 0) return;
+    await new Promise((resolve) => setTimeout(resolve, Math.min(left, 50)));
+  }
+}
+const beforeClose = (event: Event) => (event as CustomEvent<{ waits: Promise<void>[] }>).detail.waits.push(finishWindow());
+const shownAgain = () => {
+  isAway = false;
+  settle();
+};
 
 /** Waits until every page stored what was done in it last. */
 async function finishPages(): Promise<void> {
@@ -239,7 +298,7 @@ async function finishPages(): Promise<void> {
   }
 }
 
-/** The desktop app asks before it quits (finishWindows.ts). */
+/** The desktop app asks before an update (finishWindows.ts), which the person may still stop. */
 const beforeQuit = (event: Event) => (event as CustomEvent<{ waits: Promise<void>[] }>).detail.waits.push(finishPages());
 
 /** The page is gone from the screen, because its document did not come or went. The thread says so when words went with it. */
@@ -365,6 +424,11 @@ function lookAtPlace(look: Look, page: AppPage): void {
   if (end === "runs") return void look.finishing.add(page.id);
   if (end === "lost") look.lost.push({ page, wasShown: uses.get(page.id)?.wasShown === true });
   const next = hasPlace ? afterChange(page, app, agreed.get(id) ?? 0) : null;
+  const use = uses.get(page.id);
+  if (isAway && next && use) {
+    onlyFinishes(use, look.now);
+    look.finishing.add(page.id);
+  }
   if (next !== page) look.pages = next ? { ...look.pages, [page.id]: next } : without(look.pages, page.id);
   // Nobody was asked, so the thread has to say it.
   const wasAsked = (page.app.revision ?? Infinity) < (agreed.get(id) ?? 0);
@@ -454,10 +518,11 @@ export function startAppPages(host: HostClient | null): () => void {
     memory.subscribe(settle),
     host ? cardsSubscribeOf(host)(settle) : () => undefined,
   ];
-  window.addEventListener("goat2:before-quit", beforeQuit);
+  const asked = { "goat2:before-quit": beforeQuit, "goat2:before-close": beforeClose, "goat2:shown-again": shownAgain };
+  for (const [name, listener] of Object.entries(asked)) window.addEventListener(name, listener);
   settle();
   return () => {
-    window.removeEventListener("goat2:before-quit", beforeQuit);
+    for (const [name, listener] of Object.entries(asked)) window.removeEventListener(name, listener);
     for (const stop of stops) stop();
     clearTimeout(timer);
     // The window draws everything again when its host started again. What was not stored is gone then, and the thread says so.

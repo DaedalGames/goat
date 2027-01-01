@@ -1,21 +1,22 @@
-// discipline-allow: test-bloat-ratio The rig of the real-host suite. It starts, kills and quits crates/goat2-host, apps/web and apps/desktop together, so no one production file is beside it.
+// discipline-allow: test-bloat-ratio The rig of the real-host suite. It starts, kills and quits crates/goat2-host, apps/web and apps/desktop together and ends what they leave behind, so no one production file is beside it.
 // A real goat2-host on a scratch data folder for the GOAT Apps suite, the built web app in front of it, and an agent whose
 // every tool call the test names. Nothing here is a mock of the host, of an app or of its bridge.
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { closeSync, cpSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, cpSync, existsSync, mkdirSync, openSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { createRequire } from "node:module";
 import { createServer as createTcpServer, type AddressInfo } from "node:net";
 import { homedir } from "node:os";
-import { extname, join, normalize, resolve } from "node:path";
+import { dirname, extname, join, normalize, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
 import { _electron, expect, type ElectronApplication } from "@playwright/test";
 import { HostSocket } from "../../../../scripts/lib/mobile-e2e/host-client.ts";
 import { assertIsolatedDataDir, hostEnv, replayProviderInstance, scratchProviderInstances } from "../../../../scripts/mobile-paired-e2e.ts";
 
 const root = resolve(import.meta.dirname, "../../../..");
+const hostBin = process.env.GOAT2_REAL_HOST_BIN ?? join(root, "target/debug/goat2-host");
 const scratch = join(homedir(), ".cache/goat2/scratch");
 const TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".json": "application/json",
@@ -38,6 +39,14 @@ async function freePort(): Promise<number> {
   return port;
 }
 
+function programOf(pid: number): string {
+  try {
+    return process.platform === "linux" ? readlinkSync("/proc/" + pid + "/exe") : execFileSync("/bin/ps", ["-o", "comm=", "-p", String(pid)], { encoding: "utf8", windowsHide: true }).trim();
+  } catch {
+    return "";
+  }
+}
+
 export class AppsRig {
   readonly dir: string;
   readonly dataDir: string;
@@ -54,14 +63,32 @@ export class AppsRig {
   /** The desktop app, when its window is the one under test. */
   desktop: ElectronApplication | undefined;
 
+  /** The hosts of this run and their network helpers, which go on when their host is killed. */
+  private readonly started = new Set<number>();
+  private readonly endStarted = () => {
+    this.noteStarted();
+    // A number can belong to another program by now.
+    for (const pid of this.started) if (programOf(pid).startsWith(dirname(hostBin) + sep)) process.kill(pid, "SIGKILL");
+    this.started.clear();
+  };
+
   constructor(name: string) {
     this.dir = join(scratch, "goat-apps-e2e", name);
     this.dataDir = assertIsolatedDataDir(join(this.dir, ".goat2-dev"), { home: homedir(), scratchRoots: [scratch] });
     this.log = join(this.dir, "host.log");
   }
 
+  private noteStarted() {
+    for (const file of ["host.json", "pen/daemon.json"]) {
+      const path = join(this.dataDir, file);
+      if (existsSync(path)) this.started.add((JSON.parse(readFileSync(path, "utf8")) as { pid: number }).pid);
+    }
+  }
+
   /** An empty data folder with the agent of this suite. */
   async prepare() {
+    // Also for a run that is stopped, where no test gets to its end.
+    process.once("exit", this.endStarted);
     rmSync(this.dir, { recursive: true, force: true });
     mkdirSync(this.dataDir, { recursive: true, mode: 0o700 });
     const agent = replayProviderInstance(process.execPath, join(import.meta.dirname, "toolCallAgent.ts"), "none");
@@ -99,6 +126,7 @@ export class AppsRig {
 
   /** Ends the host of the desktop app, which then starts another one. */
   killDesktopHost() {
+    this.noteStarted();
     const { pid } = JSON.parse(readFileSync(join(this.dataDir, "host.json"), "utf8")) as { pid: number };
     process.kill(pid, "SIGKILL");
   }
@@ -113,7 +141,7 @@ export class AppsRig {
       GOAT2_WEBHOOK_LISTEN_ADDR: "127.0.0.1:" + this.webhookPort,
     };
     const err = openSync(this.log, "a");
-    const host = spawn(process.env.GOAT2_REAL_HOST_BIN ?? join(root, "target/debug/goat2-host"), ["serve"], { env, stdio: ["ignore", "pipe", err], windowsHide: true });
+    const host = spawn(hostBin, ["serve"], { env, stdio: ["ignore", "pipe", err], windowsHide: true });
     closeSync(err);
     this.host = host;
     // The host writes its addresses in one line once it listens.
@@ -128,6 +156,7 @@ export class AppsRig {
   async stopHost(signal: "SIGTERM" | "SIGKILL" = "SIGTERM") {
     const host = this.host;
     if (!host || host.exitCode !== null || host.signalCode !== null) return;
+    this.noteStarted();
     const gone = once(host, "exit");
     if (signal === "SIGTERM") this.ws.close();
     host.kill(signal);
@@ -148,10 +177,15 @@ export class AppsRig {
   }
 
   async stop() {
-    if (this.desktop) await this.quitDesktop();
-    await this.stopHost();
-    this.web?.closeAllConnections();
-    await new Promise<void>(done => this.web ? this.web.close(() => done()) : done());
+    try {
+      if (this.desktop) await this.quitDesktop();
+      await this.stopHost();
+    } finally {
+      this.endStarted();
+      process.off("exit", this.endStarted);
+      this.web?.closeAllConnections();
+      await new Promise<void>(done => this.web ? this.web.close(() => done()) : done());
+    }
   }
 
   /** What the desktop preload tells a window about its host. */
