@@ -220,18 +220,13 @@ describe("the pages of apps", () => {
     assert.equal(now.page.close.mock.callCount(), 3);
   });
 
-  it("pass the shortcuts of GOAT once, from the page of an agent and from any other", async () => {
+  it("pass the shortcuts of GOAT, also from a page that no agent can reach", async () => {
     const press = () => now.page.emit("before-input-event", { preventDefault() {} }, { type: "keyDown", key: "b", control: true, meta: false });
     const passed = () => now.manage.passShortcut.mock.callCount();
     await now.open(now.owner, { ...REQUEST, page: "goat-app:apps-page:notes", thread: null });
     press();
     assert.equal(passed(), 1, "the full tab of an app");
-    now.ipcMain.emit(APP_PAGE_CLOSE, { sender: now.owner }, "goat-app:apps-page:notes");
-    now.page.removeAllListeners();
-    await now.open(now.owner);
-    await new Promise(setImmediate);
-    press();
-    assert.equal(passed(), 1, "the code for agents does it in its own page");
+    assert.equal(now.manage.registerWebview.mock.callCount(), 0);
   });
 
   it("give the port of an app to GOAT's window only from the document around the app", async () => {

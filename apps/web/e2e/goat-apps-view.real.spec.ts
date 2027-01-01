@@ -191,6 +191,14 @@ test("agents work in the page of an app while the person types, and the person g
     await page.keyboard.press("Escape");
     await expect.poll(async () => (await drawn(app)).length).toBe(1);
 
+    // An agent's key never reaches GOAT's menu, also right after the person typed there.
+    await page.evaluate(() => { Object.assign(window, { isSameWindow: true }); });
+    await intoField();
+    await typeText("x", 28);
+    await expect.poll(() => cell(a, 'return "let in";'), { intervals: [500] }).toContain("let in");
+    expect(await cell(a, 'await t.press("Ctrl+r"); return "pressed";')).toContain("pressed");
+    expect(await page.evaluate(() => "isSameWindow" in window), "the window did not load again").toBe(true);
+
     // No file of the app reaches the disk, whoever presses and also when something gets past its sandbox. Every session here
     // would write what it is given, and a session without the rules of app pages does.
     const files = join(rig.dir, "downloads");
@@ -255,6 +263,14 @@ test("the full tab of an app passes GOAT's shortcuts, and says when the app stop
     const [view] = await drawn(app);
     await pressAt(app, view!.x + view!.width / 2, view!.y + view!.height - 30);
     await expect.poll(() => keyboardAt(app)).toContain("/app-page?");
+    // The key of a browser tab's address bar is the app's, and GOAT's menu works, such as its zoom.
+    const zoom = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((win) => win.isVisible())!.webContents.getZoomFactor());
+    await pressKey("ControlOrMeta+l");
+    await pressKey("ControlOrMeta+=");
+    await expect.poll(zoom).toBeGreaterThan(1);
+    await pressKey("ControlOrMeta+0");
+    await expect.poll(zoom).toBe(1);
+    expect(await keyboardAt(app), "none of them takes the person out").toContain("/app-page?");
     await pressKey("ControlOrMeta+Shift+/");
     await expect(page.getByRole("dialog")).toHaveCount(1);
     await expect.poll(() => keyboardAt(app)).toBe(page.url());

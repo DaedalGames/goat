@@ -14,6 +14,7 @@ import {
   HUMAN_INPUT_CHANNEL,
 } from "./GuestProtocol.ts";
 import type { AgentKeyboardShield } from "./AgentKeyboardShield.ts";
+import { appPageContents } from "../appPages/appPageContents.ts";
 import { debuggerThatMarksInput } from "./cdpInput.ts";
 import { createTabStore } from "./TabLife.ts";
 import {
@@ -207,5 +208,46 @@ describe("keys sent over CDP to a page that is no webview", () => {
     assert.throws(() => key("broken"));
     assert.equal(reaches("keyDown"), false);
     return Promise.all([down, up]).then((sent) => assert.deepEqual(sent, [true, true]));
+  });
+});
+
+describe("the keys of a person in the page of an app", () => {
+  const MOD = { metaKey: false, ctrlKey: false, shiftKey: false, altKey: false, modKey: true };
+  const setup = () => {
+    const kit = makeTestPort("linux"), page = makeListenedWebContents(44), sent = mock.fn(), ignore = mock.fn();
+    const owner = { isDestroyed: () => false, focus: mock.fn(), send: sent } as unknown as Electron.WebContents;
+    const real = Object.assign(page.webContents, { isFocused: () => true, focusedFrame: {}, setIgnoreMenuShortcuts: ignore, debugger: { sendCommand: async () => ({}) }, getType: () => "window" }) as unknown as Electron.WebContents;
+    const contents = appPageContents(real, { owner, url: "goat-app://notes/", title: "Notes", mask: { hide: (value: unknown) => value, show: (value: unknown) => value } as never });
+    const input = createGuestInput({ port: kit.port, store: createTabStore(kit.port) });
+    input.setForwardedShortcuts([{ command: "preview.focusUrl", shortcut: { ...MOD, key: "l" } }, { command: "preview.zoomIn", shortcut: { ...MOD, key: "=" } }, { command: "sidebar.toggle", shortcut: { ...MOD, key: "b" } }]);
+    /** Whether the page gets the key, whether the menu does, and what GOAT's window hears. */
+    const press = (key: string, control = true) => {
+      let toPage = true;
+      const before = sent.mock.callCount();
+      input.passShortcut({ preventDefault: () => { toPage = false; } } as Electron.Event, makeKeyInput({ key, code: "", control }), contents);
+      return { toPage, toMenu: ignore.mock.calls.at(-1)?.arguments[0] === false, heard: sent.mock.calls.slice(before).map((call) => call.arguments[1]) };
+    };
+    return { input, contents, press, sent, ignore };
+  };
+
+  it("go to GOAT's menu, except what GOAT forwards and a reload, and a shortcut for browser tabs is the app's", () => {
+    const { press } = setup();
+    assert.deepEqual(press("b"), { toPage: false, toMenu: false, heard: ["sidebar.toggle"] });
+    assert.deepEqual(press("="), { toPage: true, toMenu: true, heard: [] }, "zoom");
+    assert.deepEqual(press("l"), { toPage: true, toMenu: true, heard: [] }, "the address bar of a browser tab");
+    assert.deepEqual(press("r"), { toPage: true, toMenu: false, heard: [] }, "a reload would cost the person what is open");
+  });
+
+  it("pass once, also while the code for agents has the page, whose keys never reach the menu", () => {
+    const { input, contents, press, sent, ignore } = setup();
+    press("a", false);
+    const detach = input.attach("tab_app", contents);
+    press("b");
+    assert.equal(sent.mock.callCount(), 0, "the listener of that code passes it");
+    detach();
+    press("b");
+    assert.equal(sent.mock.callCount(), 1);
+    press("a", false);
+    assert.equal(ignore.mock.calls.at(-1)?.arguments[0], false);
   });
 });

@@ -4,6 +4,12 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { attachAppPageView, type AppPageViews } from "./appPageView.ts";
 
+const desktop = vi.hoisted(() => {
+  const heard = new Set<() => void>();
+  Object.assign(window, { goat2Desktop: { onMenuAction: (listener: () => void) => { heard.add(listener); return () => heard.delete(listener); } } });
+  return { heard };
+});
+
 const PAGE = { page: "p", app: "notes", name: "Notes", thread: null, url: "http://127.0.0.1:1/api/artifacts/render/a", allowForms: false };
 type Seen = { readonly isVisible?: boolean; readonly intersectionRatio: number };
 type Event = Parameters<Parameters<AppPageViews["onEvent"]>[0]>[0];
@@ -134,9 +140,8 @@ it("takes the person into the page by Tab, and by nothing else", () => {
 });
 
 it("gives the keyboard away as soon as a command of GOAT wants it, and not before", () => {
-  let command = () => {};
-  const stop = vi.fn();
-  vi.stubGlobal("goat2Desktop", { onMenuAction: (listener: () => void) => { command = listener; return stop; } });
+  const command = () => desktop.heard.forEach((listener) => listener());
+  const listening = desktop.heard.size;
   detach();
   detach = attachAppPageView(views as unknown as AppPageViews, slot, PAGE, () => undefined);
   const box = document.createElement("input");
@@ -146,7 +151,7 @@ it("gives the keyboard away as soon as a command of GOAT wants it, and not befor
   box.focus();
   vi.advanceTimersByTime(100);
   expect(asked(), "what moves the focus by itself does not").toBe(0);
-  hears({ page: PAGE.page, type: "focus" } as Event);
+  // GOAT moved its own focus long ago, for example to the message box when a terminal ended.
   command();
   vi.advanceTimersByTime(50);
   expect(asked(), "a command that wants nothing leaves the person in the app").toBe(0);
@@ -159,8 +164,16 @@ it("gives the keyboard away as soon as a command of GOAT wants it, and not befor
   expect(asked()).toBe(1);
   vi.advanceTimersByTime(200);
   expect(asked(), "once").toBe(1);
+  // A window that was minimized right after a command draws no frame until somebody comes back.
+  command();
+  vi.setSystemTime(Date.now() + 5_000);
+  vi.spyOn(performance, "now").mockReturnValue(1e9);
+  box.focus();
+  vi.advanceTimersByTime(50);
+  expect(asked(), "too late").toBe(1);
+  vi.restoreAllMocks();
   box.remove();
   other.remove();
   detach();
-  expect(stop).toHaveBeenCalledTimes(1);
+  expect(desktop.heard.size).toBe(listening - 1);
 });

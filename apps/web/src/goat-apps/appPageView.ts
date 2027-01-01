@@ -12,6 +12,10 @@ const SAY_AGAIN_MS = 300;
 const COMMAND_TAKES_MS = 1_000;
 const PORT = "goat2:app-page-port";
 
+/** What had the focus in GOAT when the last command came. Heard here before anything else of GOAT acts on the command. */
+let activeAtCommand: Element | null = null;
+window.goat2Desktop?.onMenuAction?.(() => { activeAtCommand = document.activeElement; });
+
 interface Request {
   readonly page: string;
   readonly app: string;
@@ -38,9 +42,9 @@ export function attachAppPageView(views: AppPageViews, slot: HTMLElement, reques
   // It does when something else became active since the page got the keyboard. Asked once, until the page is free again.
   let activeBefore = document.activeElement;
   let asked = false;
-  const wantsKeyboard = () => {
+  const wantsKeyboard = (since = activeBefore) => {
     const active = document.activeElement;
-    return slot.closest("[inert]") !== null || (active !== activeBefore && active !== document.body && active !== slot);
+    return slot.closest("[inert]") !== null || (active !== since && active !== document.body && active !== slot);
   };
   const place = () => {
     const { x, y, width, height } = slot.getBoundingClientRect();
@@ -53,11 +57,13 @@ export function attachAppPageView(views: AppPageViews, slot: HTMLElement, reques
   const onCommand = () => {
     const until = performance.now() + COMMAND_TAKES_MS;
     const look = () => {
-      if (wantsKeyboard()) {
+      // No frame is drawn while the window is minimized, and the next one can come much later.
+      if (performance.now() > until) return;
+      if (wantsKeyboard(activeAtCommand)) {
         asked = true;
         const { x, y, width, height } = slot.getBoundingClientRect();
         views.place({ page, rect: { x, y, width, height }, free, keyboard: true });
-      } else if (performance.now() < until) looking = requestAnimationFrame(look);
+      } else looking = requestAnimationFrame(look);
     };
     cancelAnimationFrame(looking);
     look();

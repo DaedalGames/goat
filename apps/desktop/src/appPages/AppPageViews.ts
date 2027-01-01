@@ -85,11 +85,11 @@ function watchPerson(page: Page) {
   });
 }
 
-/** The code for agents passes the shortcuts of GOAT from the page that it has. They work in the others as well, such as the full tab. */
-function passShortcuts({ guest, view: { webContents } }: Page, agents: Pick<PreviewManager, "passShortcut">, isBound: () => boolean) {
+/** GOAT's shortcuts work in every page, also where no agent can be, such as the full tab. */
+function passShortcuts({ guest, view: { webContents } }: Page, agents: Pick<PreviewManager, "passShortcut">) {
   webContents.on("before-input-event", (event, input) => {
     const isText = !input.meta && !input.control && isImeComposingInput(input);
-    if (!isText && !isBound() && !isInputOverCdp(webContents)) agents.passShortcut(event, input, guest);
+    if (!isText && !isInputOverCdp(webContents)) agents.passShortcut(event, input, guest);
   });
 }
 
@@ -246,7 +246,7 @@ export function createAppPageViews(deps: AppPageViewsDeps) {
     byContents.set(contents.id, page);
     guardContents(contents, request.url);
     watchPerson(page);
-    passShortcuts(page, agents, () => page.tabId !== null && byTab.get(page.tabId) === page);
+    passShortcuts(page, agents);
     endWithWindow(owner);
     contents.on("did-frame-finish-load", (_event, _isMainFrame, process, routing) => {
       // The app's own document, and none of the frames that the app makes for itself.
