@@ -51,9 +51,9 @@ impl CdpTransport for Scripted {
         params: Value,
         _deadline: Instant,
     ) -> Result<Value, CdpError> {
-        // An input waits for room, and it alone is answered while an op still holds the state.
+        // An input (or witness read) waits for room; only an input answers under the state lock.
         let input = method.starts_with("Input.");
-        if input {
+        if input || params["functionDeclaration"] == super::scripts::PAGE_WITNESS_FN {
             self.waits.notify_one();
             tokio::task::yield_now().await;
         }
@@ -249,6 +249,7 @@ async fn a_document_that_takes_over_before_an_op_acts_gets_nothing() {
         (PAGE_WITNESS_FN, "press_key", &key, "unpainted_tab"),
         (PAGE_WITNESS_FN, "click", &point, "unpainted_tab"),
         ("", "press_key", &key, "unpainted_tab"),
+        ("before_witness", "press_key", &key, "unpainted_tab"),
     ];
     // What these answer depends on where they stop.
     let others = ["select", "select_text", "set_value", "paste", "upload"];
@@ -263,45 +264,108 @@ async fn a_document_that_takes_over_before_an_op_acts_gets_nothing() {
         })
         .await;
         let page = async {
-            if read.is_empty() {
+            if read.is_empty() || read == "before_witness" {
                 fixture.transport.waits.notified().await;
+                if read.is_empty() {
+                    fixture.transport.waits.notified().await;
+                }
                 fixture.handle.with_tab(|t| t.invalidate_document());
             }
         };
         let roots = [root.clone()];
-        // Polled in this order, so the page changes before a waiting input is tried again.
+        // Polled in this order, so the page changes before a waiting call is tried again.
         let ((), outcome) = futures_util::join!(page, fixture.op_with(op, args.clone(), &roots));
         assert!(outcome == refusal(reason) || reason.is_empty(), "{outcome}");
         assert_ne!(outcome["kind"], "ok", "{op}");
         assert_eq!(fixture.transport.inputs(), 0, "{op}");
         let all = fixture.transport.calls.lock().unwrap();
-        let look = all.iter().position(|c| c.1["functionDeclaration"] == read);
-        assert_eq!(look, (!read.is_empty()).then(|| all.len() - 1), "{op}");
+        if read == "before_witness" {
+            assert!(
+                !all.iter()
+                    .any(|c| c.1["functionDeclaration"] == PAGE_WITNESS_FN)
+            );
+        } else {
+            let look = all.iter().position(|c| c.1["functionDeclaration"] == read);
+            assert_eq!(look, (!read.is_empty()).then(|| all.len() - 1), "{op}");
+        }
     }
+    // A child frame whose loader moves while an input waits for room gets nothing.
+    let mut child = Fixture::new(|_, _, _| None).await;
+    let role = super::browser::SessionRole::Child {
+        tab: Some("tab-1".into()),
+        context: None,
+        worker_url: None,
+    };
+    {
+        let mut s = child.handle.browser.state.lock().unwrap();
+        s.sessions.insert("fs".into(), role);
+        s.frames
+            .loader
+            .insert("f1".into(), ("fs".into(), "L1".into()));
+    }
+    let scope = super::tab::FrameScope {
+        session_id: "fs".into(),
+        frame_id: "f1".into(),
+        loader_id: "L1".into(),
+        card_gateway: false,
+    };
+    child.handle.frame = Some(scope);
+    let swap = async {
+        child.transport.waits.notified().await;
+        let mut s = child.handle.browser.state.lock().unwrap();
+        s.frames
+            .loader
+            .insert("f1".into(), ("fs".into(), "L2".into()));
+    };
+    let send = child
+        .handle
+        .cdp_raw("Input.dispatchKeyEvent", key, child.handle.deadline);
+    assert!(futures_util::join!(swap, send).1.is_err() && child.transport.inputs() == 0);
 }
 
 /// Another session may show another page. An input whose session is gone is not sent again, and one that follows a read
 /// that lost its session is not sent at all. The page is compared and the input queued without a gap for an event.
 #[tokio::test]
 async fn an_input_does_not_follow_the_tab_to_a_new_session() {
+    let lost_err = || Some(Err(extension_refusal("Session with given id not found.")));
+    let attach = || Some(Ok(json!({"sessionId": "sess-2"})));
     for (op, lost, sent, reason) in [
         ("press_key", "Input.dispatchKeyEvent", 1, "lost_channel"),
         ("scroll", "Page.getLayoutMetrics", 0, "unpainted_tab"),
     ] {
-        let fixture = Fixture::new(move |browser, method, _| match method {
-            "Target.attachToTarget" => Some(Ok(json!({"sessionId": "sess-2"}))),
-            _ if method == lost => {
-                let locked = browser.state.try_lock().is_err();
-                assert_eq!(locked, method.starts_with("Input."));
-                Some(Err(extension_refusal("Session with given id not found.")))
+        let fixture = Fixture::new(move |b, m, _| match m {
+            "Target.attachToTarget" => attach(),
+            _ if m == lost => {
+                assert_eq!(b.state.try_lock().is_err(), m.starts_with("Input."));
+                lost_err()
             }
             _ => None,
         })
         .await;
-        let outcome = fixture.op(op, json!({"key": "Enter", "deltaY": 9}));
-        assert_eq!(outcome.await["reason"], reason, "{op}");
-        assert_eq!(fixture.transport.inputs(), sent, "{op}");
+        let out = fixture.op(op, json!({"key": "Enter", "deltaY": 9})).await;
+        assert_eq!(
+            (out["reason"].as_str(), fixture.transport.inputs()),
+            (Some(reason), sent),
+            "{op}"
+        );
     }
+    // Non-admitted input (e.g. live view) still retries on a newly attached session.
+    let tries = std::sync::atomic::AtomicUsize::new(0);
+    let live = Fixture::new(move |_, m, _| match m {
+        "Target.attachToTarget" => attach(),
+        "Input.dispatchKeyEvent"
+            if tries.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 =>
+        {
+            lost_err()
+        }
+        _ => None,
+    })
+    .await;
+    let sent = live
+        .handle
+        .cdp_raw("Input.dispatchKeyEvent", json!({}), live.handle.deadline)
+        .await;
+    assert!(sent.is_ok() && live.transport.inputs() == 2);
 }
 
 /// A screenshot pixel without a screenshot of the current page is refused before any input is sent.

@@ -26,6 +26,8 @@ pub use native::NativeMessagingCdpTransport;
 tokio::task_local! {
     /// Set by a transport whose [CdpTransport::says_when_queued] holds, in the poll that hands the command over.
     pub(crate) static QUEUED: Cell<bool>;
+    /// The main-frame `loaderId` of the admitted page, when an admitted op calls the browser (`None` if not yet seen).
+    pub(crate) static ADMITTED_LOADER: Option<String>;
 }
 
 /// Target address for a CDP command.

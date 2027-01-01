@@ -45,3 +45,32 @@ Code and tests at `14e3602df0ae2240076a581c82be02b8dccec014`, on top of `93bd363
   ignored, host-ws 859 passed and one ignored.
 - Net changes are +82 production lines and no test lines. Discipline has zero findings and the ratchets pass.
 - NOT RUN: an attached Chrome session, the packaged app and the workspace suite.
+
+## Round 2 review fixes (rebased/merged onto `51cca23a120e5f047f16d1ddd6d3f4793b9b5a64`)
+
+Round 1 review (`6dbcc681c6`) found three P1s and three P2s. All six are fixed here:
+
+- **NO_SCRIPT retry under lock (`chrome_bridge/broker.rs`, `direct_cdp/tab.rs`):** when `dispatch_cdp_call` re-enters
+  with `QUEUED == true`, it clears `QUEUED` and yields once so `tab.rs::send` re-acquires the tab state lock and
+  re-verifies page and child-frame scope before queuing the full-script retry.
+- **Admitted loader vs broker event lag (`direct_cdp/transport.rs`, `chrome_bridge/broker.rs`, `direct_cdp/tab.rs`):**
+  `ADMITTED_LOADER` carries the admitted page's main-frame `loaderId` (`Option<String>`). When scoped, `broker.rs`
+  refuses immediately (`stale_generation`, `nothing_sent: true`) if `session.documents` already moved to a different
+  loader, and never stamps a newer broker loader than the admitted page knew.
+- **Child-frame scope across queue waits (`direct_cdp/oopif.rs`, `direct_cdp/tab.rs`):** split `scope_is_open` into
+  `scope_is_open_in(&State, &[String], &FrameScope)` so `tab.rs::send` checks child-frame validity under the state lock
+  on every poll before queuing (with `blocked_hosts` read before taking the state lock).
+- **Dropped pending RPC cleanup (`chrome_bridge/broker.rs`):** `PendingGuard` removes `req_id` from `pending_map` on
+  any drop/cancel/error path unless already answered.
+- **Witness reads inside admission & live-view retry preserved (`direct_cdp/ops.rs`, `direct_cdp/tab.rs`):** `ADMITTED`
+  now uses `Admission::{Page((u64, u64)), Sent}`, wraps `with_action_witness` on the outside (so the `before` witness
+  read cannot reach a new page), and is scoped only when `page.is_some()` (so non-admitted `Input.*` calls like live
+  view keep their session-not-found retry behavior).
+
+### Round 2 checks
+
+- `cargo clippy --locked --all-targets -p goat2-host-screen -- -D warnings` (both default and `--features goat2-host-kit/test-support`): 0 warnings.
+- Focused tests: 41/41 passed (`chrome_bridge::broker::`, `chrome_bridge::tests::`, `direct_cdp::contract_tests::`, `direct_cdp::oopif::`), covering `NO_SCRIPT` `QUEUED` reset, stale/unseeded `ADMITTED_LOADER`, `PendingGuard` drop cleanup, child-frame loader change during queue wait, `before` witness guard, and live-view session-not-found retry.
+- Full `goat2-host-screen` lib suite: 1,431 passed, 1 ignored, 2 known env failures (`a_selector_does_not_reach_into_a_frame_an_observation_withholds` and `a_real_headless_page_draws_webgl_and_webgl2`).
+- `cargo fmt --check`: clean; `check-discipline.ts`: 0 findings; `check-ratchets.ts`: PASS (`test-lines-total` delta -5, `test-files-over-1000` delta 0).
+- NOT RUN: full workspace test suite, attached Chrome session, packaged app.

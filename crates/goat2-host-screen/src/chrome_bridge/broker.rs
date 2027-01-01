@@ -6,6 +6,7 @@
 //! multiplexes `lifecycle.req`/`cdp.call` RPCs with symmetric 768 KiB chunking, and tracks
 //! `30s`/`90s` heartbeats with `60s` sleep-wake `15s` grace.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -18,7 +19,7 @@ use tokio::sync::{Mutex as AsyncMutex, broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
-use crate::direct_cdp::transport::QUEUED;
+use crate::direct_cdp::transport::{ADMITTED_LOADER, QUEUED};
 
 use super::auth::{
     AuthError, AuthResponseFrame, BridgeSecret, HelloFrame, PairKeyStore, ShimAuthPreamble,
@@ -209,6 +210,12 @@ impl ChromeBridgeBrokerHandle {
             .await
     }
 
+    fn tab_document(&self, profile_key: &str, tab_id: i64) -> Option<String> {
+        let sessions = self.inner.sessions.lock().ok()?;
+        let documents = sessions.get(profile_key)?.documents.lock().ok()?;
+        documents.get(&tab_id).cloned()
+    }
+
     async fn dispatch_cdp_call(
         &self,
         profile_key: &str,
@@ -217,6 +224,12 @@ impl ChromeBridgeBrokerHandle {
         scripts_by_name: bool,
         deadline: Instant,
     ) -> Result<Value, ChromeBridgeError> {
+        // A NO_SCRIPT retry re-enters here after the first attempt already queued; yield with
+        // QUEUED cleared so the caller re-acquires the tab state lock before sending again.
+        if QUEUED.try_with(Cell::get) == Ok(true) {
+            let _ = QUEUED.try_with(|queued| queued.set(false));
+            tokio::task::yield_now().await;
+        }
         let checked_origin = self.precheck_cdp_call_grants(profile_key, tab_id, method, &params)?;
         allowlist::check_method(method)?;
         let is_read = is_cdp_read_method(method);
@@ -240,7 +253,29 @@ impl ChromeBridgeBrokerHandle {
         if let Some(effect) = effect.wire() {
             frame["effect"] = json!(effect);
         }
-        allowlist::name_document(&self.inner, profile_key, tab_id, &mut frame);
+        match ADMITTED_LOADER.try_with(Clone::clone) {
+            Err(_) => allowlist::name_document(&self.inner, profile_key, tab_id, &mut frame),
+            Ok(expected) => {
+                if let (Some(expected), Some(live)) =
+                    (&expected, self.tab_document(profile_key, tab_id))
+                    && *expected != live
+                {
+                    return Err(ChromeBridgeError::Remote {
+                        code: "stale_generation".to_owned(),
+                        cdp_code: Some(-32000),
+                        message: "the tab shows another page".to_owned(),
+                        nothing_sent: true,
+                        next_step: None,
+                    });
+                }
+                if let Some(loader) = expected
+                    && (method.starts_with("Input.") || method == "DOM.setFileInputFiles")
+                    && session_id.is_none()
+                {
+                    frame["loaderId"] = json!(loader);
+                }
+            }
+        }
         if scripts_by_name {
             allowlist::name_script(&mut frame, method);
         }
@@ -317,11 +352,12 @@ impl ChromeBridgeBrokerHandle {
             }
         }
 
+        let mut pending_guard = PendingGuard {
+            pending: pending_map,
+            req_id: Some(req_id),
+        };
         let queued = tokio::time::timeout_at(deadline, queue(&out_tx, wire_frames)).await;
         if !matches!(queued, Ok(true)) {
-            if let Ok(mut guard) = pending_map.lock() {
-                guard.remove(&req_id);
-            }
             return Err(match queued {
                 Ok(_) => ChromeBridgeError::Disconnected,
                 Err(_) => ChromeBridgeError::Timeout,
@@ -329,14 +365,27 @@ impl ChromeBridgeBrokerHandle {
         }
 
         match tokio::time::timeout_at(deadline, rx).await {
-            Ok(Ok(result)) => result,
-            Ok(Err(_)) => Err(ChromeBridgeError::Disconnected),
-            Err(_) => {
-                if let Ok(mut guard) = pending_map.lock() {
-                    guard.remove(&req_id);
-                }
-                Err(ChromeBridgeError::Timeout)
+            Ok(Ok(result)) => {
+                pending_guard.req_id = None;
+                result
             }
+            Ok(Err(_)) => Err(ChromeBridgeError::Disconnected),
+            Err(_) => Err(ChromeBridgeError::Timeout),
+        }
+    }
+}
+
+struct PendingGuard {
+    pending: Arc<StdMutex<HashMap<String, PendingRpc>>>,
+    req_id: Option<String>,
+}
+
+impl Drop for PendingGuard {
+    fn drop(&mut self) {
+        if let Some(req_id) = self.req_id.take()
+            && let Ok(mut guard) = self.pending.lock()
+        {
+            guard.remove(&req_id);
         }
     }
 }
@@ -355,7 +404,6 @@ async fn queue(out_tx: &mpsc::Sender<Vec<u8>>, chunks: Vec<Vec<u8>>) -> bool {
 #[cfg(test)]
 #[tokio::test]
 async fn a_command_waits_for_room_and_goes_out_whole() {
-    use std::cell::Cell;
     let (out_tx, mut out_rx) = mpsc::channel(2);
     out_tx.try_send(vec![0]).unwrap();
     let sent = QUEUED.scope(Cell::new(false), async {
@@ -368,6 +416,17 @@ async fn a_command_waits_for_room_and_goes_out_whole() {
     assert!(sent.await);
     assert_eq!(out_rx.recv().await, Some(vec![1]));
     assert_eq!(out_rx.recv().await, Some(vec![2]));
+    let rpc = PendingRpc {
+        tx: oneshot::channel().0,
+        tab_id: Some(1),
+        is_read: true,
+    };
+    let pending = Arc::new(StdMutex::new(HashMap::from([("r1".into(), rpc)])));
+    drop(PendingGuard {
+        pending: pending.clone(),
+        req_id: Some("r1".into()),
+    });
+    assert!(pending.lock().unwrap().is_empty());
 }
 
 /// Owned broker instance running the IPC accept loop in a background task.

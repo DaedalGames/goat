@@ -16,7 +16,7 @@ use super::dynamic_secrets::{DynamicSecrets, merge};
 use super::outcome::{fits_value_budget, ok_value, refused};
 use super::redact;
 use super::scripts;
-use super::tab::{ADMITTED, OpError, TabHandle, attach_dialog_location};
+use super::tab::{ADMITTED, Admission, OpError, TabHandle, attach_dialog_location};
 use crate::screen::handoff_lease::READING;
 use serde_json::{Map, Value, json};
 use std::cell::Cell;
@@ -174,18 +174,27 @@ pub(crate) async fn dispatch(
         Ok(script) => script,
         Err(refusal) => return refusal,
     };
-    let admitted = async {
-        let outcome = on_heap(|| dispatch_core(handle, op, request, upload_roots)).await;
-        // Without an element these only read before their input. Any other op may have scrolled or changed the page.
-        let only_read = matches!(op, "click" | "hover" | "press_key" | "type_text" | "scroll")
-            && request.get("target").is_none_or(|t| t["kind"] == "point");
-        if only_read && outcome["kind"] == "unknown" && !handle.still_admitted() {
-            return refused(super::paint_guard::UNPAINTED_TAB_CODE);
+    let core_fut = async {
+        let run = async {
+            let outcome = super::witness::with_action_witness(
+                handle,
+                op,
+                on_heap(|| dispatch_core(handle, op, request, upload_roots)),
+            )
+            .await;
+            // Without an element these only read before their input. Any other op may have scrolled or changed the page.
+            let only_read = matches!(op, "click" | "hover" | "press_key" | "type_text" | "scroll")
+                && request.get("target").is_none_or(|t| t["kind"] == "point");
+            if only_read && outcome["kind"] == "unknown" && !handle.still_admitted() {
+                return refused(super::paint_guard::UNPAINTED_TAB_CODE);
+            }
+            outcome
+        };
+        match page {
+            Some(page) => ADMITTED.scope(Cell::new(Admission::Page(page)), run).await,
+            None => run.await,
         }
-        outcome
     };
-    let core_fut =
-        super::witness::with_action_witness(handle, op, ADMITTED.scope(Cell::new(page), admitted));
     let outcome = if let Some((session, mut watcher)) = grant_context {
         let revoked_outcome = || {
             if super::outcome::is_effecting(op) {
