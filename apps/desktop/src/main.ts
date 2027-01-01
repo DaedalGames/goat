@@ -535,7 +535,7 @@ function createWindow(): BrowserWindow {
     onClosed: () => {
       appWindows.delete(win); hiddenWindows.clear(win); backgroundThrottling.detachWindow(win); powerGuard.releaseOwner(contentsId);
     },
-    isQuitting: () => mainQuit.isQuitting() || isQuittingForUpdate(), onAway: () => mainIpc.closeThreadPopouts(), onShown: () => backgroundThrottling.reconcile(win),
+    hasWaited: () => mainQuit.hasWaited(), onAway: () => { hiddenWindows.track(win, false); mainIpc.closeThreadPopouts(); }, onShown: () => backgroundThrottling.reconcile(win),
   });
   attachPreviewWebviews(win, {
     guestPreload: GUEST_PRELOAD,

@@ -37,9 +37,11 @@ On the development build before the fix, closing by the person lost 3 of 3, clos
   this, such a key counted as unsaved for good, and GOAT refused an agent's close with words that nobody had typed.
 - A window that is closed is hidden at once, and really ends when its apps are done, after at most the same time. A quit and an update do the
   same with every window, after the last question to the person (`finishWindows.ts`). If a quit fails after that, the windows come back.
-- A window that is shown again before it ended goes on with the same pages. Until then they get no calls, and an agent that asks for an app
-  gets no answer from this window. The host asks again after 3 seconds, and then finds the window on screen or none.
-- Before an update asks about drafts, the windows wait on screen, because the person can still stay. Only there GOAT says that it is saving.
+- A window that is shown again before it ended, in the Dock or by a link, goes on with the same pages. macOS does not always report this, so the
+  desktop app looks at the window itself. In a quit it changes nothing: the wait goes on, and then GOAT ends. Until then the pages get no calls, and
+  an agent that asks for an app gets no answer from this window. The host asks again after 3 seconds, and then finds the window on screen or none.
+- An update tells the apps once no draft can stop it any more, and before it stops the host. Its windows stay on screen until GOAT quits, so this is
+  the only place where GOAT says that it is saving. If the update does not come after all, the pages go on.
 - A window that does not answer holds the quit for 4.5 seconds once.
 - A press in the last 2.5 seconds counts at a quit too. Nobody sees the windows any more, so waiting for it costs only the end of the process.
 - An older host does not know `finish`. The page still stores its change there, but can get a call until it ends.
@@ -54,6 +56,7 @@ the window was hidden and GOAT waited 2.6 seconds.
 
 - The window therefore tells its pages itself, on the port of the bridge: `{type: "goat.page.visibility", hidden}`. The script that the host puts
   ahead of every app then lets `document.visibilityState` and `document.hidden` say hidden, and sends `visibilitychange`.
+- The same message serves a closed window, a quit, an update and a page that ends by itself.
 - The page has one state, its own or the one that it was told. Only the first event after a change reaches the app, so a change that the system
   reports as well does not come twice, and a message that comes late still ends in the right state.
 - The page confirms with `goat.page.visibility.heard`. It then has 0.3 seconds to begin a write, and a write under way keeps it as before. A page

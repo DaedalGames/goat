@@ -1,4 +1,4 @@
-// Before GOAT quits or a window closes, the apps in it store what was done in them last (appPages.ts).
+// A window that goes, closed or in a quit or an update, ends only when the apps in it stored what was done in them last (appPages.ts).
 import type { BrowserWindow, WebContents } from "electron";
 
 /** Longer than a window waits for its apps. */
@@ -14,12 +14,11 @@ type AppWindow = Pick<BrowserWindow, "isDestroyed" | "isVisible" | "isFullScreen
 };
 const silentSince = new WeakMap<AppContents, number>();
 
-const asks = (event: "goat2:before-quit" | "goat2:before-close") => `(async () => {
+const BEFORE_CLOSE = `(async () => {
   const waits = [];
-  window.dispatchEvent(new CustomEvent("${event}", { detail: { waits } }));
+  window.dispatchEvent(new CustomEvent("goat2:before-close", { detail: { waits } }));
   await Promise.all(waits);
 })()`;
-const SHOWN_AGAIN = 'window.dispatchEvent(new Event("goat2:shown-again"))';
 
 async function atMost(ms: number, done: Promise<unknown>, late?: () => void): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -27,39 +26,37 @@ async function atMost(ms: number, done: Promise<unknown>, late?: () => void): Pr
   clearTimeout(timer);
 }
 
-async function finish(contents: AppContents, script: string, gone?: Promise<void>): Promise<void> {
-  if (contents.isDestroyed() || Date.now() - (silentSince.get(contents) ?? -Infinity) < AGAIN_MS) return;
-  const answer = contents.executeJavaScript(script).catch(() => undefined);
-  await atMost(ANSWER_MS, gone ? Promise.race([answer, gone]) : answer, () => silentSince.set(contents, Date.now()));
+async function finish(contents: AppContents, over?: Promise<void>): Promise<void> {
+  if (contents.isDestroyed()) return;
+  const answer = contents.executeJavaScript(BEFORE_CLOSE).catch(() => undefined);
+  await atMost(ANSWER_MS, over ? Promise.race([answer, over]) : answer, () => silentSince.set(contents, Date.now()));
 }
-
-/** A window that does not answer, or has nothing to wait for, never holds the quit for longer. */
-export async function finishWindows(contents: readonly AppContents[]): Promise<void> {
-  await Promise.all(contents.map((one) => finish(one, asks("goat2:before-quit"))));
-}
-
-const goesOn = ({ webContents }: AppWindow) => void webContents.executeJavaScript(SHOWN_AGAIN).catch(() => undefined);
+const isSilent = (contents: AppContents) => Date.now() - (silentSince.get(contents) ?? -Infinity) < AGAIN_MS;
 
 /**
- * Takes a window off the screen and then waits for its apps: many store an open text field only when they hear that
- * nobody sees them any more. Answers whether nobody showed the window again meanwhile.
+ * Tells the apps that nobody sees them any more, which many wait for before they store an open text field, and waits for
+ * them. A window that does not answer, or has nothing to wait for, never holds an update for longer.
  */
-async function putAway(win: AppWindow): Promise<boolean> {
-  if (win.isDestroyed() || win.webContents.isDestroyed()) return true;
-  let isAway = true, watch: ReturnType<typeof setInterval> | undefined;
-  const over = new Promise<void>((resolve) => {
-    const shown = () => {
-      if (!isAway || win.isDestroyed()) return;
-      isAway = false;
-      goesOn(win);
-      resolve();
-    };
-    win.once("show", shown);
-    win.webContents.once("destroyed", () => resolve());
-    // macOS says nothing of a window that comes back within a moment.
-    watch = setInterval(() => { if (isHidden && !win.isDestroyed() && win.isVisible()) shown(); }, 50);
+export async function finishWindows(contents: readonly AppContents[]): Promise<void> {
+  await Promise.all(contents.map((one) => (isSilent(one) ? undefined : finish(one))));
+}
+
+/** The window stays after all. */
+export function goesOn(contents: AppContents): void {
+  if (!contents.isDestroyed()) void contents.executeJavaScript('window.dispatchEvent(new Event("goat2:shown-again"))').catch(() => undefined);
+}
+
+const ended = (win: AppWindow) => new Promise<void>((resolve) => { win.webContents.once("destroyed", () => resolve()); });
+
+async function putAway(win: AppWindow, canComeBack: boolean): Promise<void> {
+  let isHidden = false, watch: ReturnType<typeof setInterval> | undefined;
+  const shown = new Promise<void>((resolve) => {
+    // The system does not always say that a window is shown again, and can say it while this one still leaves full screen.
+    if (canComeBack) watch = setInterval(() => { if (isHidden && !win.isDestroyed() && win.isVisible()) resolve(); }, 50);
   });
-  let isHidden = false;
+  // Without this the page of a window that an agent works in would go on as if it was seen.
+  win.webContents.setBackgroundThrottling(true);
+  const done = finish(win.webContents, Promise.race([ended(win), shown]));
   // A full screen window that is only hidden leaves an empty space behind on macOS.
   if (win.isFullScreen()) {
     await atMost(FULL_SCREEN_MS, new Promise<void>((resolve) => {
@@ -67,43 +64,39 @@ async function putAway(win: AppWindow): Promise<boolean> {
       win.setFullScreen(false);
     }));
   }
-  if (!win.isDestroyed()) {
-    // Without this the page of a window that an agent works in would go on as if it was seen.
-    win.webContents.setBackgroundThrottling(true);
-    win.hide();
-    isHidden = true;
-    await finish(win.webContents, asks("goat2:before-close"), over);
-  }
+  if (!win.isDestroyed()) win.hide();
+  isHidden = true;
+  await done;
   clearInterval(watch);
-  return isAway;
 }
 
 /** For a quit that nobody can stop any more, except an error. The answer then brings the windows back. */
 export async function putWindowsAway(windows: readonly AppWindow[]): Promise<() => void> {
-  const seen = windows.filter((win) => !win.isDestroyed() && win.isVisible());
-  await Promise.all(windows.map(putAway));
+  const live = windows.filter((win) => !win.isDestroyed() && !win.webContents.isDestroyed());
+  const seen = live.filter((win) => win.isVisible());
+  // Somebody can show a window again meanwhile, and GOAT still quits. One that nobody sees, as a minimized one, stays as it is.
+  await Promise.all(live.map((win) => (isSilent(win.webContents) ? win.hide() : seen.includes(win) ? putAway(win, false) : finish(win.webContents, ended(win)))));
   return () => {
-    for (const win of windows) {
-      if (win.isDestroyed()) continue;
-      if (seen.includes(win)) win.show();
-      goesOn(win);
-    }
+    for (const win of seen) if (!win.isDestroyed()) win.show();
+    for (const win of live) if (!win.isDestroyed()) goesOn(win.webContents);
   };
 }
 
 /** A window that is closed is gone for the person at once, and ends when its apps are done. Shown again before that, it goes on. */
-export function closeWhenStored(win: AppWindow, { isQuitting, onAway }: { readonly isQuitting: () => boolean; readonly onAway: () => void }): void {
+export function closeWhenStored(win: AppWindow, { hasWaited, onAway }: { readonly hasWaited: () => boolean; readonly onAway: () => void }): void {
   let state: "open" | "away" | "done" = "open";
   win.on("close", (event) => {
-    // A quit has waited already, and a window that stayed would end it.
-    if (state === "done" || isQuitting() || win.webContents.isDestroyed()) return;
+    // At the end of a quit a window that stayed would end the quit.
+    if (state === "done" || hasWaited() || win.webContents.isDestroyed()) return;
     event.preventDefault();
     if (state === "away") return;
     state = "away";
     onAway();
-    void putAway(win).then((isAway) => {
-      state = isAway ? "done" : "open";
-      if (isAway && !win.isDestroyed()) win.close();
+    void putAway(win, true).then(() => {
+      if (win.isDestroyed()) return;
+      state = win.isVisible() ? "open" : "done";
+      if (state === "open") goesOn(win.webContents);
+      else win.close();
     });
   });
 }

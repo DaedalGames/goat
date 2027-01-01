@@ -67,7 +67,7 @@ export function attachMainWindowLifecycle(
     readonly liveWindowCount: () => number;
     readonly log: (line: string) => void;
     readonly onClosed: () => void;
-    readonly isQuitting: () => boolean;
+    readonly hasWaited: () => boolean;
     /** The person closed the window. It is gone for them, and ends a moment later. */
     readonly onAway: () => void;
     readonly onShown: () => void;

@@ -51,7 +51,7 @@ interface AppPagesState {
   readonly left: Readonly<Record<string, number>>;
   /** Pages that came back from that. They had no area, and until an app fitted itself into it again the person does not see it. */
   readonly back: Readonly<Record<string, number>>;
-  /** GOAT is about to quit and waits for its apps. */
+  /** GOAT is about to update and waits for its apps. */
   readonly isSaving: boolean;
 }
 
@@ -195,7 +195,9 @@ export function noteAppPageSettles(id: string, load: number, at: number, lastCha
 
 export function noteAppPageHost(id: string, load: number, tellHost: (finishing: boolean) => Promise<boolean>): void {
   const use = uses.get(id);
-  if (use && isLoaded(id, load)) use.tellHost = tellHost;
+  if (!use || !isLoaded(id, load)) return;
+  use.tellHost = tellHost;
+  if (use.endingAt !== null) void tellHost(true);
 }
 
 export function noteAppPageVisibility(id: string, load: number, tellPage: (hidden: boolean) => void): void {
@@ -265,41 +267,32 @@ function goesOn(id: string, use: Use): void {
   void use.tellHost?.(false).then((isThere) => { if (!isThere && uses.get(id) === use) use.isDead = true; });
 }
 
-/** The window was closed or quits. It is out of sight then, and can be shown again before it ends. */
+/** The window goes: it was closed, or GOAT quits or updates. It can still stay after that. */
 let isAway = false;
 export const isWindowAway = () => isAway;
 
-/** The pages only store what was done in them last, and get no more calls, until the window ends or is shown again. */
+/** The pages only store what was done in them last, and get no more calls, until the window ends or stays after all. */
 async function finishWindow(): Promise<void> {
   isAway = true;
   settle();
+  const from = Date.now();
   while (isAway && uses.size > 0) {
     const now = Date.now();
     const left = Math.max(...[...uses.values()].map((use) => finishedAt(use, now))) - now;
-    if (left <= 0) return;
+    if (left <= 0) break;
+    // Seen only before an update, whose windows stay on screen until GOAT quits.
+    if (now - from > UNNOTICED_MS) useAppPages.setState({ isSaving: true });
     await new Promise((resolve) => setTimeout(resolve, Math.min(left, 50)));
   }
+  useAppPages.setState({ isSaving: false });
 }
+/** The desktop app asks (finishWindows.ts). */
 const beforeClose = (event: Event) => (event as CustomEvent<{ waits: Promise<void>[] }>).detail.waits.push(finishWindow());
-const shownAgain = () => {
+// Also between two hosts, when no page is followed.
+window.addEventListener("goat2:shown-again", () => {
   isAway = false;
   settle();
-};
-
-/** Waits until every page stored what was done in it last. */
-async function finishPages(): Promise<void> {
-  const from = Date.now();
-  for (;;) {
-    // Nobody waits for a press here: most change nothing, and the person sees how long a quit takes.
-    const left = Math.max(0, ...[...uses.values()].map((use) => (use.isDead ? 0 : Math.min(use.settlesAt, from + FINISH_MS)))) - Date.now();
-    if (left <= 0) return useAppPages.setState({ isSaving: false });
-    if (Date.now() - from > UNNOTICED_MS) useAppPages.setState({ isSaving: true });
-    await new Promise((resolve) => setTimeout(resolve, Math.min(left, 50)));
-  }
-}
-
-/** The desktop app asks before an update (finishWindows.ts), which the person may still stop. */
-const beforeQuit = (event: Event) => (event as CustomEvent<{ waits: Promise<void>[] }>).detail.waits.push(finishPages());
+});
 
 /** The page is gone from the screen, because its document did not come or went. The thread says so when words went with it. */
 export function noteAppPageFailed(id: string, load: number): void {
@@ -518,11 +511,10 @@ export function startAppPages(host: HostClient | null): () => void {
     memory.subscribe(settle),
     host ? cardsSubscribeOf(host)(settle) : () => undefined,
   ];
-  const asked = { "goat2:before-quit": beforeQuit, "goat2:before-close": beforeClose, "goat2:shown-again": shownAgain };
-  for (const [name, listener] of Object.entries(asked)) window.addEventListener(name, listener);
+  window.addEventListener("goat2:before-close", beforeClose);
   settle();
   return () => {
-    for (const [name, listener] of Object.entries(asked)) window.removeEventListener(name, listener);
+    window.removeEventListener("goat2:before-close", beforeClose);
     for (const stop of stops) stop();
     clearTimeout(timer);
     // The window draws everything again when its host started again. What was not stored is gone then, and the thread says so.

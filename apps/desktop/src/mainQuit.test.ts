@@ -195,10 +195,10 @@ it("takes the windows away after the question, and stops the host once the apps 
   assert.equal(quit.isShown(), true);
   answer.resolve({ response: 1 });
   await flushMicrotasks();
-  assert.deepEqual([quit.isShown(), quit.counts().hostStopCalls], [false, 0]);
+  assert.deepEqual([quit.isShown(), quit.counts().hostStopCalls, quit.mainQuit.hasWaited()], [false, 0, false]);
   stored.resolve();
   await flushMicrotasks();
-  assert.equal(quit.counts().hostStopCalls, 1);
+  assert.deepEqual([quit.counts().hostStopCalls, quit.mainQuit.hasWaited()], [1, true]);
   // A host that cannot go on without GOAT keeps it, and the windows come back before the warning.
   const shown: boolean[] = [];
   const stays = createHarness({ detaches: false, dialogHandler: async () => { shown.push(stays.isShown()); return { response: 0 }; }, executeJavaScript: async () => undefined });

@@ -200,7 +200,7 @@ describe("pinned apps on the rail", () => {
     noteAppPageDead(id, running()[0]!);
     await ask({ threadId: "thr-2", open: false }, () => expect(running()).toEqual([]));
     expect(useAppPages.getState().ended[id]?.unsaved).toBe("change");
-    // A quit waits for the same time, and says so once it lasts.
+    // A window that goes waits for the same time, and says so once it lasts.
     await ask({ threadId: "thr-2" }, () => expect(running()).toHaveLength(1));
     let isDone = false;
     const asks = (event: string) => {
@@ -210,21 +210,25 @@ describe("pinned apps on the rail", () => {
       void Promise.all(waits).then(() => { isDone = true; });
     };
     const quits = async (at: number, ms: number) => {
+      window.dispatchEvent(new Event("goat2:shown-again"));
       settles(at);
-      asks("goat2:before-quit");
+      asks("goat2:before-close");
       await passes(ms);
       return [isDone, useAppPages.getState().isSaving];
     };
-    expect(await quits(0, 0)).toEqual([true, false]);
+    expect(await quits(0, 200)).toEqual([false, false]);
+    expect(await quits(0, 400)).toEqual([true, false]);
     expect(await quits(Infinity, 500)).toEqual([false, true]);
     await passes(3_600);
     expect(useAppPages.getState().isSaving).toBe(false);
-    // A window that goes tells its pages. They get no calls, and a moment to store what they kept until then.
+    window.dispatchEvent(new Event("goat2:shown-again"));
+    // It tells its pages. They get no calls, and a moment to store what they kept until then.
     settles(0);
     const load2 = running()[0]!, sees: boolean[] = [];
-    noteAppPageHost(id, load2, async (finishing) => { told.push(finishing); return true; });
     noteAppPageVisibility(id, load2, (hidden) => { sees.push(hidden); });
     asks("goat2:before-close");
+    // Its session can be there only now.
+    noteAppPageHost(id, load2, async (finishing) => { told.push(finishing); return true; });
     await passes(900);
     expect([isDone, sees, told.at(-1)]).toEqual([false, [true], true]);
     const answered = answers.length;

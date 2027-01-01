@@ -20,11 +20,11 @@ it("does not wait for good for a window that never answers", async (test) => {
 });
 
 type Listener = (event: { preventDefault(): void }) => void;
-function fakeWindow({ isFullScreen = false } = {}) {
+function fakeWindow({ isFullScreen = false, isVisible = true } = {}) {
   const did: string[] = [], listeners = new Map<string, Listener[]>();
   const on = (name: string, listener: Listener) => { listeners.set(name, [...(listeners.get(name) ?? []), listener]); };
   const stored = Promise.withResolvers<void>();
-  const at = { isVisible: true, isFullScreen };
+  const at = { isVisible, isFullScreen };
   const emit = (name: string) => {
     let isPrevented = false;
     for (const listener of listeners.get(name) ?? []) listener({ preventDefault: () => { isPrevented = true; } });
@@ -32,7 +32,8 @@ function fakeWindow({ isFullScreen = false } = {}) {
   };
   const win = {
     on, once: on, isDestroyed: () => false, isVisible: () => at.isVisible, isFullScreen: () => at.isFullScreen,
-    setFullScreen: (full: boolean) => { at.isFullScreen = full; did.push("leaves full screen"); emit("leave-full-screen"); },
+    // macOS can say that the window is shown while it leaves full screen.
+    setFullScreen: () => { did.push("leaves full screen"); setImmediate(() => { emit("show"); at.isFullScreen = false; emit("leave-full-screen"); }); },
     hide: () => { at.isVisible = false; did.push("hides"); }, show: () => { at.isVisible = true; did.push("shows"); },
     close: () => { if (!emit("close")) did.push("ends"); },
     webContents: {
@@ -45,50 +46,54 @@ function fakeWindow({ isFullScreen = false } = {}) {
   };
   return { win: win as unknown as Parameters<typeof closeWhenStored>[0], did, at, stored };
 }
-const turn = () => new Promise((resolve) => setImmediate(resolve));
+const turn = async () => { for (let n = 0; n < 9; n++) await new Promise((resolve) => setImmediate(resolve)); };
 
 it("takes a closed window away at once, and ends it when its apps are done", async () => {
   const { win, did, stored } = fakeWindow({ isFullScreen: true });
-  let isQuitting = false, popouts = 0;
-  closeWhenStored(win, { isQuitting: () => isQuitting, onAway: () => { popouts += 1; } });
+  let hasWaited = false, away = 0;
+  closeWhenStored(win, { hasWaited: () => hasWaited, onAway: () => { away += 1; } });
   win.close();
   win.close();
   await turn();
-  assert.deepEqual([did, popouts], [["leaves full screen", "hides", "goat2:before-close"], 1]);
+  assert.deepEqual([did, away], [["goat2:before-close", "leaves full screen", "hides"], 1]);
   stored.resolve();
   await turn();
-  assert.equal(did.at(-1), "ends");
-  // A quit has waited already.
-  const quits = fakeWindow();
-  closeWhenStored(quits.win, { isQuitting: () => isQuitting, onAway: () => {} });
-  isQuitting = true;
-  quits.win.close();
-  assert.deepEqual(quits.did, ["ends"]);
+  assert.deepEqual(did.slice(3), ["ends"]);
+  // At the end of a quit every window had its time.
+  const last = fakeWindow();
+  closeWhenStored(last.win, { hasWaited: () => hasWaited, onAway: () => {} });
+  hasWaited = true;
+  last.win.close();
+  assert.deepEqual(last.did, ["ends"]);
 });
 
-it("keeps a window that is shown again before it ended, also when the system says nothing of it", async (test) => {
+it("keeps a closed window that is shown again before it ended, also when the system says nothing of it", async (test) => {
   test.mock.timers.enable({ apis: ["setInterval"] });
   const { win, did, at, stored } = fakeWindow();
-  closeWhenStored(win, { isQuitting: () => false, onAway: () => {} });
+  closeWhenStored(win, { hasWaited: () => false, onAway: () => {} });
   win.close();
   at.isVisible = true;
   test.mock.timers.tick(50);
   await turn();
-  assert.deepEqual(did, ["hides", "goat2:before-close", "goat2:shown-again"]);
+  assert.deepEqual(did, ["goat2:before-close", "hides", "goat2:shown-again"]);
   stored.resolve();
-  await turn();
-  assert.equal(did.length, 3);
   win.close();
   await turn();
   assert.equal(did.at(-1), "ends");
 });
 
-it("brings the windows back when a quit fails, and only those that were there", async () => {
-  const [seen, unseen] = [fakeWindow(), fakeWindow()];
-  unseen.at.isVisible = false;
-  for (const { stored } of [seen, unseen]) stored.resolve();
-  const back = await putWindowsAway([seen.win, unseen.win]);
-  assert.equal(seen.at.isVisible, false);
-  back();
-  assert.deepEqual([seen, unseen].map(({ at, did }) => [at.isVisible, did.at(-1)]), [[true, "goat2:shown-again"], [false, "goat2:shown-again"]]);
+it("waits in a quit also when somebody shows a window again, and brings back what was seen when the quit fails", async (test) => {
+  test.mock.timers.enable({ apis: ["setInterval"] });
+  const [seen, minimized] = [fakeWindow(), fakeWindow({ isVisible: false })];
+  let back: (() => void) | undefined;
+  void putWindowsAway([seen.win, minimized.win]).then((done) => { back = done; });
+  minimized.stored.resolve();
+  seen.at.isVisible = true;
+  test.mock.timers.tick(500);
+  await turn();
+  assert.equal(back, undefined);
+  seen.stored.resolve();
+  await turn();
+  back!();
+  assert.deepEqual([seen.did, minimized.did], [["goat2:before-close", "hides", "shows", "goat2:shown-again"], ["goat2:before-close", "goat2:shown-again"]]);
 });

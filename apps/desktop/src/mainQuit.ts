@@ -225,7 +225,8 @@ function showBoxOf(ctx: MainQuitContext, opts: Electron.MessageBoxOptions) {
 export function createMainQuit(ctx: MainQuitContext): {
   finishWillQuit(event: Electron.Event): void;
   registerBeforeQuit(): void;
-  isQuitting(): boolean;
+  /** The windows had their time, and end with the app now. */
+  hasWaited(): boolean;
 } {
   const platform = ctx.platform ?? process.platform;
   const onSig = ctx.onSignal ?? ((s: "SIGINT" | "SIGTERM" | "SIGHUP", fn: () => void) => { process.on(s, fn); });
@@ -397,5 +398,5 @@ export function createMainQuit(ctx: MainQuitContext): {
     if (platform === "win32") (ctx.app as MainQuitApp).on("session-end", quitNow);
   }
 
-  return { finishWillQuit, registerBeforeQuit, isQuitting: () => quitting };
+  return { finishWillQuit, registerBeforeQuit, hasWaited: () => hostStopped };
 }

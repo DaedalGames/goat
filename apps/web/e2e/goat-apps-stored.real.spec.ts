@@ -2,7 +2,7 @@
 // discipline-allow: test-bloat-ratio It proves host, window, agent and the page of an app together, also while the window of the desktop app closes. No unit suite can.
 // An edit that an agent was told is done has to be there again, whatever ends the page right after the answer. GOAT Canvas at
 // its pinned commit, in the window of the desktop app (GOAT2_E2E_WINDOW=electron). On Linux it needs an X server (DISPLAY).
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, type Frame, type Page } from "@playwright/test";
@@ -178,11 +178,12 @@ for (const colorScheme of ["light", "dark"] as const) {
     const store = (text: string) => ({ path: "app.too_large.echo", args: { text } });
     const [, stored] = await rig.tell(threadId, [manage("open"), store("1")]);
     isOk(stored);
-    // As the desktop app asks before it quits.
-    await page.evaluate(() => { window.dispatchEvent(new CustomEvent("goat2:before-quit", { detail: { waits: [] } })); });
+    // As the desktop app does before an update, which then does not come.
+    await page.evaluate(() => { window.dispatchEvent(new CustomEvent("goat2:before-close", { detail: { waits: [] } })); });
     await expect(page.getByText("GOAT is saving your apps")).toBeVisible();
     await shot(page, "apps-saving-" + colorScheme);
     await expect(page.getByText("GOAT is saving your apps")).toHaveCount(0);
+    await page.evaluate(() => { window.dispatchEvent(new Event("goat2:shown-again")); });
     const [, closed] = await rig.tell(threadId, [store("1234567890"), manage("close")]);
     expect(closed?.ok, said(closed)).toBe(false);
     expect(closed?.text).toContain("app_change_not_stored");
@@ -201,6 +202,7 @@ const windowsOf = (rig: AppsRig) => rig.desktop!.evaluate(({ BrowserWindow }) =>
 // The red button, the menu and this send a window the same action. Command-W closes only tabs.
 const closeWindow = (rig: AppsRig) => rig.desktop!.evaluate(({ BrowserWindow }) => { BrowserWindow.getAllWindows()[0]!.close(); });
 const isOnScreen = async (rig: AppsRig) => (await windowsOf(rig)).some((one) => one.isVisible);
+const clickDock = (rig: AppsRig) => rig.desktop!.evaluate(({ app }) => { app.emit("activate"); });
 const isGone = (rig: AppsRig) => expect.poll(async () => (await windowsOf(rig)).length).toBe(0);
 const GOES = {
   // Elsewhere the last window takes GOAT with it.
@@ -212,6 +214,21 @@ const GOES = {
     await quits;
   },
   "GOAT quits": (rig: AppsRig) => rig.quitDesktop(),
+  // The app takes no more commands once it quits, so it clicks by itself, and says so.
+  "GOAT quits and somebody clicks it in the Dock meanwhile": async (rig: AppsRig) => {
+    const clicked = join(rig.dir, "clicked");
+    await rig.desktop!.evaluate(({ app, BrowserWindow }, path) => {
+      const watch = setInterval(() => {
+        const [win] = BrowserWindow.getAllWindows();
+        if (!win || win.isVisible()) return;
+        clearInterval(watch);
+        app.emit("activate");
+        process.getBuiltinModule("fs").writeFileSync(path, String(win.isVisible()));
+      }, 20);
+    }, clicked);
+    await rig.quitDesktop();
+    expect(readFileSync(clicked, "utf8")).toBe("true");
+  },
 };
 /** Fields of an app that the person is in, and what they write goes in. */
 const FIELDS = {
@@ -256,15 +273,17 @@ for (const [how, goes] of inElectron ? Object.entries(GOES) : []) {
 }
 
 if (inElectron && process.platform === "darwin") {
-  test("a window that is opened again right after it was closed is the same one, with one page of the app", async ({ page, rig }) => {
+  for (const [how, opens] of Object.entries({
+    "in the Dock": clickDock,
+    "by a link": (rig: AppsRig, threadId: string) => rig.desktop!.evaluate(({ app }, url) => { app.emit("open-url", { preventDefault() {} }, url); }, "goat-thread://v1/" + threadId),
+  })) test("a window that is opened again " + how + " right after it was closed is the same one, with one page of the app", async ({ page, rig }) => {
     const { second, layer } = await twoThreads(page, rig, "on screen");
     await storedDesign(page, rig, second, layer);
     const [before] = await windowsOf(rig);
     isOk((await rig.tell(second, [rename(layer, "Opened again.")]))[0]);
     await closeWindow(rig);
     expect(await isOnScreen(rig)).toBe(false);
-    // A click on GOAT in the Dock.
-    await rig.desktop!.evaluate(({ app }) => { app.emit("activate"); });
+    await opens(rig, second);
     await page.waitForTimeout(6_000);
     expect(await windowsOf(rig)).toEqual([{ id: before!.id, isVisible: true }]);
     await expect(page.locator('[data-goat-app-thread="' + second + '"]')).toHaveCount(1);
@@ -272,10 +291,9 @@ if (inElectron && process.platform === "darwin") {
     expect(await becomesStored(page, rig, "And it goes on.")).toBe(true);
   });
 
-  test("an app hears once that its window goes, once that it is back and nothing when the person only goes elsewhere, and cannot keep the window", async ({ page, rig }) => {
+  test("an app hears once that its window goes, once that it is back and nothing when the person only goes elsewhere", async ({ page, rig }) => {
     const { path, edit } = localApp(rig, "watcher"), WATCHER = { ...CANVAS, id: "watcher", name: "Notes watcher" };
-    edit("dist/index.html", (html) => html + "<button>Press</button><script>window.seen = []; document.addEventListener('visibilitychange', () => seen.push(document.visibilityState + ' ' + document.hidden));"
-      + "addEventListener('beforeunload', (event) => { event.preventDefault(); event.returnValue = true; });</script>");
+    edit("dist/index.html", (html) => html + "<button>Press</button><script>window.seen = []; document.addEventListener('visibilitychange', () => seen.push(document.visibilityState + ' ' + document.hidden));</script>");
     await rig.rpc("install_local", { path, bundleId: (await rig.rpc("preview_local", { path })).json.bundleId });
     const [first] = [await rig.agent([], { title: FIRST }), await rig.agent([], { title: SECOND })];
     await goat(page, rig);
@@ -284,17 +302,14 @@ if (inElectron && process.platform === "darwin") {
     await show(page, FIRST);
     const watcher = await frameOf(page, WATCHER);
     const seen = () => watcher.evaluate(() => (window as unknown as { seen: string[] }).seen);
-    // Only a page that was pressed can ask to stay.
     await watcher.getByRole("button", { name: "Press" }).click();
     await show(page, SECOND);
     await show(page, FIRST);
     expect(await seen()).toEqual([]);
     await closeWindow(rig);
     await expect.poll(seen).toEqual(["hidden true"]);
-    await rig.desktop!.evaluate(({ app }) => { app.emit("activate"); });
+    await clickDock(rig);
     await expect.poll(seen).toEqual(["hidden true", "visible false"]);
-    await closeWindow(rig);
-    await isGone(rig);
   });
 
   test("an agent that works on while the window is closed hears ok only for what is stored", async ({ page, rig }) => {
@@ -314,6 +329,7 @@ if (inElectron && process.platform === "darwin") {
     await isGone(rig);
     isOver = true;
     await works;
+    expect(last).toContain("Step");
     expect(isInDesign(rig, last)).toBe(true);
   });
 }

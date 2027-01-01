@@ -68,7 +68,7 @@ export class AppsRig {
   private readonly endStarted = () => {
     this.noteStarted();
     // A number can belong to another program by now.
-    for (const pid of this.started) if (programOf(pid).startsWith(dirname(hostBin) + sep)) process.kill(pid, "SIGKILL");
+    for (const pid of this.started) if (programOf(pid).startsWith(dirname(hostBin) + sep)) try { process.kill(pid, "SIGKILL"); } catch { /* it ended by itself */ }
     this.started.clear();
   };
 
@@ -81,7 +81,9 @@ export class AppsRig {
   private noteStarted() {
     for (const file of ["host.json", "pen/daemon.json"]) {
       const path = join(this.dataDir, file);
-      if (existsSync(path)) this.started.add((JSON.parse(readFileSync(path, "utf8")) as { pid: number }).pid);
+      // A host that was killed while it wrote can leave half a record.
+      const pid = existsSync(path) ? /"pid": ?(\d+)/.exec(readFileSync(path, "utf8"))?.[1] : undefined;
+      if (pid) this.started.add(Number(pid));
     }
   }
 
