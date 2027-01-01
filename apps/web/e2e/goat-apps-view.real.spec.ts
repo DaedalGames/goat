@@ -1,8 +1,7 @@
 // discipline-allow: test-no-duplicate-sibling-file goat-apps.real.spec.ts runs in Chromium, and what this covers exists only in Electron
 // discipline-allow: test-bloat-ratio It drives apps/desktop/src/appPages, crates/goat2-host and apps/web together.
-// Agents in the page of an app beside a person who types, in the real window of the desktop app on a real host. The keys of
-// the person come from the X server, because the focus that Playwright gives a page is not the one of the keyboard.
-// It needs xdotool, a window manager and GOAT2_E2E_DESKTOP=1.
+// Agents in the page of an app beside a person who types, in the real window of the desktop app. The person's keys come from
+// xdotool, because Playwright gives a page no real focus. Needs an X server, a window manager and GOAT2_E2E_DESKTOP=1.
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
