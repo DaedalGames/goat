@@ -112,7 +112,9 @@ test("agents work in the page of an app while the person types, and the person g
     const long = await atWork(a, ofA!);
     let isWorking = true;
     const ended = long.answer.then((answer) => { isWorking = false; return answer; });
-    expect(await cell(b, "await t.observe(); await t.click({ x: 8, y: 320 });")).toMatch(/laneMs\W+0\b/);
+    const beside = await cell(b, "await t.observe(); await t.click({ x: 8, y: 320 });");
+    expect(beside).toMatch(/status\W+completed/);
+    expect(beside).toMatch(/laneMs\W+0\b/);
     expect(isWorking, "the first agent is still at work").toBe(true);
     expect(await ended).toContain("went on");
 

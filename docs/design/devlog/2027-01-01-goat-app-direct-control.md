@@ -2,7 +2,7 @@
 
 ## Scope
 
-Base `bccea66027f`, branch `feat/perm-4b2-app-pages`. When the tools of an app fail, hang or do not exist, the agent of a thread can look at
+Base `bccea66027f`, with goat2 merged at `02529d34073`, branch `feat/perm-4b2-app-pages`. When the tools of an app fail, hang or do not exist, the agent of a thread can look at
 the app's open page and use the mouse and the keyboard in it. It is the page the person sees in that thread. Off unless
 `GOAT2_APP_PAGE_VIEWS=1` is set for the desktop, which passes it to its host.
 
@@ -41,8 +41,9 @@ In the real GOAT window (Electron on Linux, Xvfb) with a real host and goat-canv
 - The person's click into the app ended the agent's batch with `user_in_control`. The app's switch for agents ended a running batch.
 - Tab and Shift+Tab went in, through and out. Ctrl+B worked from inside the app. Two attempts at a download left no file.
 
-`apps/web/e2e/goat-apps-view.real.spec.ts` repeats all of this. `goat-apps-threads.real.spec.ts` runs its nine cases with the views as
-well (`GOAT2_E2E_VIEWS=1`), with real keys and presses. The results on the last head are in the PR.
+`apps/web/e2e/goat-apps-view.real.spec.ts` repeats this, except Shift+Tab and Ctrl+B from inside the app, and an agent's Tab while the
+person types. `goat-apps-threads.real.spec.ts` runs its nine cases with the views as well (`GOAT2_E2E_VIEWS=1`). The cases about the
+keyboard use real keys and presses there. The results on the last head are in the PR.
 
 NOT RUN: macOS. NOT RUN: Windows. NOT RUN: composition with a Korean or Japanese input method, a screen reader, zoom, full screen,
 two displays, sleep.
@@ -68,8 +69,11 @@ The last round, at `c4288d383d0`, found no P0 or P1, two P2 and nine P3. Fixed:
 - P2. Closing a window threw in the middle of ending its pages, because Electron does not even give the id of contents that are gone.
   The pages went on unseen.
 - Each step is checked against the run that its batch belongs to, and an archived thread does nothing more in a page.
-- A page that main does not open, or whose process ends, says so and offers to load the app again. It stayed blank.
+- A page that main does not open, or whose own document crashes, says so and offers to load the app again. It stayed blank.
 - The cases check every answer of the agents, that one finishes while the other is still at work, and that the sandbox starts no download.
+
+A second look at `66dad89949b` found four P3. A step without a run is refused now, and each session of a page has a name of its own, so
+that a late event of the old one does not hit the new one. The crash of an app's own process is open, see below.
 
 Before that, agents of two threads in the same app had waited for each other, because their pages have the same short id.
 
@@ -78,7 +82,8 @@ Before that, agents of two threads in the same app had waited for each other, be
 - GOAT's shortcuts work only from a page that an agent can reach. The full tab of an app, and the older of two windows that show one
   thread, do not pass them on.
 - When a shortcut opens a dialog of GOAT from inside an app, the first letters typed within about 0.4 seconds can still go to the app.
-- Touch and pen do not count as the person's input yet. Only the mouse and the keys do.
+- Touch and pen are untested. Main looks for the mouse and the keys of the person only.
+- A crash of the app's own process probably leaves the page blank. Main hears only of the document around the app. Untested.
 - With a web server for development (`GOAT2_WEB_URL`) the views do not load.
 - Whether a select box or a file field that an agent presses opens a menu of the system, which could take the keyboard.
 

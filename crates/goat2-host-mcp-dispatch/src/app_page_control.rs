@@ -47,7 +47,7 @@ pub(crate) fn caller(host: &Host, thread: &ThreadId) -> Option<Caller> {
     let goes_on = !runtime.stopping
         && runtime.fenced.is_none()
         && card.archived_at.is_none()
-        && crate::screen::claim_run::current().is_none_or(|run| run == run_id.as_str());
+        && crate::screen::claim_run::current().is_some_and(|run| run == run_id.as_str());
     (goes_on && card.active_run_id.as_ref() == Some(&run_id)).then(|| Caller {
         thread_id: thread.clone(),
         run_id,
