@@ -183,7 +183,10 @@ impl Rig {
         who: GoatAppCaller,
         path: &str,
     ) -> Result<Value, String> {
-        let done = (self.hub.dispatch(who, Some("thr_1"), path, json!({}))).await;
+        let (thread, args) = (Some("thr_1"), json!({}));
+        let ready = self.hub.prepare(who, thread, path, &args).await;
+        ready.map_err(|e| e.reason)?;
+        let done = self.hub.dispatch(who, thread, path, args).await;
         done.map(|(v, _)| v["result"].clone()).map_err(|e| e.reason)
     }
 

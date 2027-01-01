@@ -50,8 +50,9 @@ export function appPagesToEnd(uses: readonly AppPageUse[], now: number, limits: 
   const worth = (use: AppPageUse) => (use.unsaved === "yes" ? 3 : use.unsaved === "maybe" ? 2 : use.isThreadRunning && use.isUsedInTurn ? 1 : 0);
   // A page that was asked for just now is about to get its call. It never ends for the pages of other threads, which would
   // refuse that call, and no other page ends for it. So for a minute there can be more pages than [total].
-  // Not with an older host: each of its pages holds a connection, and the browser has only six.
-  const isAwaited = (use: AppPageUse) => most === MAX_APP_PAGES && now - use.askedAt < BROWSER_REQUEST_GRACE_MS;
+  // With an older host only the newest one counts: each of its pages holds a connection, and the browser has only six.
+  const newest = Math.max(...uses.map((use) => use.askedAt));
+  const isAwaited = (use: AppPageUse) => now - use.askedAt < BROWSER_REQUEST_GRACE_MS && (most === MAX_APP_PAGES || use.askedAt === newest);
   const rest = uses.filter((use) => kept.has(use.id) && !use.isBusy && !isAwaited(use)).toSorted((a, b) => worth(a) - worth(b) || a.usedAt - b.usedAt);
   let left = uses.filter((use) => kept.has(use.id) && !isAwaited(use)).length;
   for (const use of rest) {

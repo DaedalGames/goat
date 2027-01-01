@@ -3,19 +3,11 @@
 // An app belongs to the thread it was opened in, on a real host with two threads and GOAT Canvas at its pinned commit.
 import { expect, type Frame, type Page } from "@playwright/test";
 import type { AgentAnswer, AppsRig } from "./support/goatAppsHost.ts";
-import { type App, CANVAS, canvasSaved, frameOf, frameSelector, goat, hub, install, localApp, openTab, pageIn, ready, retype, said, shot, stored, storedKeys, test } from "./support/goatApps.ts";
+import { type App, CANVAS, canvasSaved, frameOf, frameSelector, goat, hub, install, localApp, openTab, pageIn, ready, retype, said, shot, show, stored, storedKeys, test } from "./support/goatApps.ts";
 
 test.describe("threads", () => {
   const DRAWING = "Drawing thread", OTHER = "Other thread";
   const PAD: App = { id: "scratchpad", name: "Notes scratchpad", repoUrl: "", commitSha: "" };
-  /** Chooses a thread in the list, where those without news are in a section that starts folded. */
-  async function show(page: Page, title: string) {
-    const list = page.getByRole("region", { name: "Threads", exact: true });
-    const row = list.getByText(title, { exact: true }).first(), folded = list.getByRole("button", { name: /^Threads \d+$/, expanded: false });
-    await row.or(folded).first().waitFor();
-    if (!await row.isVisible()) await folded.click();
-    await row.click();
-  }
   const dock = (page: Page) => page.locator("[data-goat-app-dock]");
   const layer = (frame: Frame, text: string) => frame.locator("[data-layer-id]", { hasText: new RegExp("^" + text + "$") });
   const find = (query: string) => ({ path: "app.goat_canvas.find_layers", args: { query } });
@@ -124,19 +116,10 @@ test.describe("threads", () => {
     await types("while it loads");
     expect(said((await opened)[0])).toContain("there");
     await types("once it is there");
-    for (const way of ["focus", "window", "label", "validity", "dialog"]) {
-      await show(page, DRAWING);
-      if (way === "focus") await page.getByRole("button", { name: "Toggle right panel" }).click();
-      const frame = await frameOf(page, { ...PAD, id: "grabber" });
-      await frame.getByRole("button", { name: way }).click();
-      await show(page, OTHER);
-      await types("right after the person pressed " + way + " in it");
-      const got = await (await pageIn(page, 'iframe[data-goat-app-frame="grabber"]', "attached")).evaluate(() => (window as unknown as { got: string }).got);
-      expect(got, way).toBe("");
-    }
     // Beside the thread on screen: a question of the app that comes while the person thinks about the next word waits for
     // them, and a press into the app right after a word gives it the keys.
     await show(page, DRAWING);
+    await page.getByRole("button", { name: "Toggle right panel" }).click();
     const beside = await frameOf(page, { ...PAD, id: "grabber" });
     await beside.getByRole("button", { name: "later" }).click();
     await composer.click();
@@ -149,6 +132,16 @@ test.describe("threads", () => {
     await page.keyboard.type("for the app");
     await expect(beside.locator("#box input")).toHaveValue("for the app");
     await expect(composer).toHaveText("one two");
+    await page.keyboard.press("Escape");
+    for (const way of ["focus", "window", "label", "validity", "dialog"]) {
+      await show(page, DRAWING);
+      const frame = await frameOf(page, { ...PAD, id: "grabber" });
+      await frame.getByRole("button", { name: way }).click();
+      await show(page, OTHER);
+      await types("right after the person pressed " + way + " in it");
+      const got = await (await pageIn(page, 'iframe[data-goat-app-frame="grabber"]', "attached")).evaluate(() => (window as unknown as { got: string }).got);
+      expect(got, way).toBe("");
+    }
   });
 
   test("an app that the person left a moment ago answers its agent, with a picture too, and is whole when they come back at once", async ({ page, rig }) => {

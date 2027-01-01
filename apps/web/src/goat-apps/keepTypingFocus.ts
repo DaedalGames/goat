@@ -15,8 +15,9 @@ export function keepTypingFocus(root: HTMLElement): () => void {
     const page = document.activeElement;
     if (!(page instanceof HTMLIFrameElement) || !root.contains(page)) return;
     // Nobody can give the focus to a page that is not on screen. One beside the person can have it, by a press, by Tab or
-    // from a screen reader, but not while they type elsewhere.
-    if (!page.closest("[inert]") && performance.now() - typedAt > (page.matches(":hover") ? TYPING_MS : MAY_FOCUS_MS)) return;
+    // from a screen reader, but not while they type elsewhere. A tap does not tell the window where it was.
+    const mayBePressed = page.matches(":hover") || navigator.maxTouchPoints > 0;
+    if (!page.closest("[inert]") && performance.now() - typedAt > (mayBePressed ? TYPING_MS : MAY_FOCUS_MS)) return;
     page.blur();
     if (last?.isConnected) last.focus({ preventScroll: true });
   };
@@ -27,10 +28,17 @@ export function keepTypingFocus(root: HTMLElement): () => void {
     else soon();
   }, listening);
   document.addEventListener("focusout", soon, listening);
-  // An input method sends a key as well. The press that ends its syllable is none.
-  document.addEventListener("keydown", ({ key }) => { typedAt = key === "Tab" ? -Infinity : performance.now(); }, listening);
+  document.addEventListener("keydown", ({ key, ctrlKey, metaKey, altKey }) => {
+    if (key === "Tab") typedAt = -Infinity;
+    // Commands, also those of a screen reader, are no words.
+    else if (!ctrlKey && !metaKey && !altKey && !["Control", "Meta", "Alt", "Shift"].includes(key)) typedAt = performance.now();
+  }, listening);
+  // Dictation writes without keys. A press that ends a syllable of an input method writes too, and is no typing.
+  document.addEventListener("beforeinput", ({ isComposing, inputType }) => {
+    if (!isComposing && !inputType.includes("Composition")) typedAt = performance.now();
+  }, listening);
   // The pointer comes from elsewhere onto a page, so the person is on the way to it.
-  document.addEventListener("pointerover", ({ target }) => { if (target instanceof HTMLIFrameElement) typedAt = -Infinity; }, listening);
+  document.addEventListener("pointerover", ({ target }) => { if (target instanceof HTMLIFrameElement && root.contains(target)) typedAt = -Infinity; }, listening);
   window.addEventListener("blur", soon, { signal: controller.signal });
   return () => controller.abort();
 }

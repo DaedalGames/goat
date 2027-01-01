@@ -120,26 +120,39 @@ pub(crate) async fn dispatch(
         LIST | MANAGE => for_owner(host, caller, path, args).await,
         _ => match hub(host) {
             Ok(apps) => {
-                let thread = thread_of(host, caller);
-                let mut who = self::who(host, caller).await;
-                match apps.prepare(who, thread, path, &args).await {
-                    Ok(true) => who = self::who(host, caller).await,
-                    Ok(false) => {}
-                    Err(refused) => return (*refused).into(),
+                let mut done = call(host, &apps, caller, path, args.clone()).await;
+                // Only a page that went before it saw the call answers so. Nothing has happened yet.
+                if done.as_ref().is_err_and(|refused| refused.retryable) {
+                    done = call(host, &apps, caller, path, args).await;
                 }
-                Ok(match apps.dispatch(who, thread, path, args).await {
-                    Ok((value, images)) => SurfaceResult::Ok {
-                        value,
-                        meta: None,
-                        images,
-                    },
-                    Err(refused) => (*refused).into(),
-                })
+                done.or_else(|refused| Ok((*refused).into()))
             }
             Err(gone) => Err((*gone).into()),
         },
     };
     done.unwrap_or_else(|refused| refused)
+}
+
+/// One try of a call of an app. Who calls is looked at again after a wait for the page, in which somebody from outside can
+/// have got a part in the run.
+async fn call(
+    host: &Host,
+    apps: &Arc<AppsHub>,
+    caller: &Caller,
+    path: &str,
+    args: Value,
+) -> Result<SurfaceResult, Box<SurfaceError>> {
+    let thread = thread_of(host, caller);
+    let mut who = self::who(host, caller).await;
+    if apps.prepare(who, thread, path, &args).await? {
+        who = self::who(host, caller).await;
+    }
+    let (value, images) = apps.dispatch(who, thread, path, args).await?;
+    Ok(SurfaceResult::Ok {
+        value,
+        meta: None,
+        images,
+    })
 }
 
 async fn for_owner(

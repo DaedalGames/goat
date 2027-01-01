@@ -143,14 +143,23 @@ const isLoaded = (id: string, load: number) => useAppPages.getState().pages[id]?
 /** A write of the page before can still end after the page loaded again. It says nothing about the new one. */
 export function noteUnsavedInput(id: string, load: number, unsaved: Unsaved): void {
   const use = uses.get(id);
-  if (!use || !isLoaded(id, load)) return;
+  if (!use || use.isDead || !isLoaded(id, load)) return;
   if (unsaved !== "no") use.pressedAt = Date.now();
   use.unsaved = unsaved;
   use.usedAt = Date.now();
   if (unsaved === "no") settle();
 }
 
-/** The page cannot answer any more: it did not open, it left its own document, or the host ended it. */
+/** The page is gone from the screen, because its document did not come or went. The thread says so when words went with it. */
+export function noteAppPageFailed(id: string, load: number): void {
+  const page = useAppPages.getState().pages[id];
+  const use = uses.get(id);
+  if (!page || !use || page.load !== load) return;
+  if (use.unsaved === "yes") useAppPages.setState(({ ended }) => ({ ended: { ...ended, [id]: { ...page, unsaved: "yes" } } }));
+  Object.assign(use, { unsaved: "no", isDead: true });
+}
+
+/** The page cannot answer any more: it left its own document, or the host ended it. */
 export function noteAppPageDead(id: string, load: number): void {
   const use = uses.get(id);
   if (use && isLoaded(id, load)) use.isDead = true;

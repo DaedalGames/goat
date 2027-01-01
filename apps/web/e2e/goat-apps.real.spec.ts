@@ -6,7 +6,7 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 import { _electron, expect, type Frame, type Page } from "@playwright/test";
 import { AGENT, AppsRig, prompt } from "./support/goatAppsHost.ts";
-import { type App, CANVAS, canvasSaved, frameOf, frameSelector, goat, hub, install, localApp, newWindow, NOVEL, openTab, ready, retype, said, shot, stored, storedKeys, test } from "./support/goatApps.ts";
+import { type App, CANVAS, canvasSaved, frameOf, frameSelector, goat, hub, install, localApp, newWindow, NOVEL, openTab, ready, retype, said, shot, show, stored, storedKeys, test } from "./support/goatApps.ts";
 
 const OLDER_CANVAS = "505c6253089a5019d3508316af9a3fa717702866";
 const NO_SUCH_COMMIT = "0123456789abcdef0123456789abcdef01234567";
@@ -345,9 +345,11 @@ test.describe("agents", () => {
   test("the owner's agent opens an app and uses its tools, and the open page follows", async ({ page, rig }) => {
     await install(rig, CANVAS, NOVEL);
     await goat(page, rig);
-    const { threadId, answers } = await rig.agent([{ path: "goat_apps.list" }, { path: "goat_apps.manage", args: { action: "open", args: { appId: "goat-canvas", slot: "tab" }, clientRequestId: "open-1" } }]);
+    const { threadId, answers } = await rig.agent([{ path: "goat_apps.list" }, { path: "goat_apps.manage", args: { action: "open", args: { appId: "goat-canvas", slot: "tab" }, clientRequestId: "open-1" } }], { title: "Agent" });
     expect(answers[0]!.text).toContain("goat-novel");
     expect(said(answers[1])).toContain("askedWindows");
+    await page.getByRole("button", { name: "Threads" }).first().click();
+    await show(page, "Agent");
     const app = await ready(await frameOf(page, CANVAS), CANVAS);
     await canvasSaved(app);
     const [found] = await rig.tell(threadId, [{ path: "app.goat_canvas.find_layers", args: { query: "Choose Team", tag: "button" } }]);
@@ -404,7 +406,6 @@ test.describe("an app's life", () => {
     await page.keyboard.press("Enter");
     await expect(question(page)).toHaveCount(0);
     app = await openTab(page, NOVEL);
-    await startWriting(app);
     await expect(writer(app)).toHaveValue("지우면 안 되는 원고");
     await toHub(page);
     await remove.focus();

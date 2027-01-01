@@ -87,7 +87,8 @@ browser tab gets its place on the page back and an app does not.
 - `events` waits for all pages of a window in one request. A call is handed out until the window says that it has it, so a
   wait that is cut off loses no call.
 - A call for a tool that the page has not registered yet waits until the page is ten seconds old.
-- After the wait for a page the host looks again who calls and whether the app is still open to them.
+- After the wait for a page the host looks again who calls and whether the app is still open to them. A page that closes
+  before it saw the call is opened once more, with the same checks. A call that the page has seen is never repeated.
 - The host ends the pages of a thread that has been archived or deleted for 90 seconds, in case no window did.
 
 ### Several agents in one document

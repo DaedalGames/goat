@@ -12,7 +12,7 @@ import { isHostedWeb } from "../hosted/hostedHttp.ts";
 import { useWebT } from "../i18n/index.ts";
 import { useStableCallback } from "../lib/useLatest.ts";
 import { attachPage, isInjected, openPage, type PageSession } from "./appPageFrame.ts";
-import { appPageOpened, noteAppPageDead, noteUnsavedInput, reloadAppPage, startAppPages, useAppPages, type AppPage } from "./appPages.ts";
+import { appPageOpened, noteAppPageFailed, reloadAppPage, startAppPages, useAppPages, type AppPage } from "./appPages.ts";
 import { closeGoatAppRender, resolveAppsHttpTransport } from "./appsApi.ts";
 import { keepTypingFocus } from "./keepTypingFocus.ts";
 import type { AppOpenRender } from "./types.ts";
@@ -103,8 +103,7 @@ function useAppRender(page: AppPage) {
   /** The page shows why, and the next agent that needs it loads it again. */
   const failed = (message: string) => {
     session.current.loaded?.();
-    noteUnsavedInput(id, load, "no");
-    noteAppPageDead(id, load);
+    noteAppPageFailed(id, load);
     setOpenError(message);
   };
 

@@ -19,7 +19,7 @@ it("ends idle pages by the written limits, and words of the person that are not 
   expect(ends(null, [...many(12, { unsaved: "yes" }), use("turn", 1, { isThreadRunning: true, isUsedInTurn: true })])).toEqual(["turn"]);
   expect(ends("critical", many(6, { unsaved: "yes" })), "memory alone never costs words").toEqual([]);
   expect(ends(null, many(13, { unsaved: "yes" }))).toEqual(["p0"]);
-  expect(ends(null, [use("new", 0), ...many(3, { isThreadRunning: true })], 3), "an older host").toEqual(["p0"]);
+  expect(ends(null, many(4, { isThreadRunning: true }), 3), "an older host").toEqual(["p0"]);
 });
 
 it("never ends the page that a call of another thread waits for, and no other page for it", () => {
@@ -27,4 +27,5 @@ it("never ends the page that a call of another thread waits for, and no other pa
     const total = appPageLimits(memory).total;
     expect(ends(memory, [...many(total, { unsaved: "maybe" }), use("new", 0), use("another", 0.5)]), String(memory)).toEqual([]);
   }
+  expect(ends(null, [...many(3, { unsaved: "maybe" }), use("new", 0), use("another", 0.5)], 3), "an older host, one more than its three").toEqual(["another"]);
 });

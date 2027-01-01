@@ -40,8 +40,14 @@ export function GoatAppFrame(props: GoatAppFrameProps) {
   // The app as the host had it when it opened the page.
   const app = page?.app ?? props.app;
   const activeSelection = useGoatAppSelectionChip(id);
-  if (!app.manifest.ui) return props.noPage;
   const { name } = app.manifest;
+  const notice = ended ? (
+    <div className="goat-app-inline-error" role="status" data-goat-app-ended={ended.unsaved}>
+      <span>{t(ended.unsaved === "yes" ? "goatApps.frame.endedUnsaved" : "goatApps.frame.ended", { name })}</span>{" "}
+      <button type="button" className="goat-app-btn-secondary" onClick={() => forgetEndedAppPage(id)}>{t("goatApps.actions.close")}</button>
+    </div>
+  ) : null;
+  if (!app.manifest.ui) return <>{notice}{props.noPage}</>;
   const changed = page !== undefined && pageKey(page.app) !== pageKey(props.app);
   const reload = () => {
     // An older host gives no revisions, so what it knows now has to be asked.
@@ -108,12 +114,7 @@ export function GoatAppFrame(props: GoatAppFrameProps) {
         </div>
       </header>
 
-      {ended ? (
-        <div className="goat-app-inline-error" role="status" data-goat-app-ended={ended.unsaved}>
-          <span>{t(ended.unsaved === "yes" ? "goatApps.frame.endedUnsaved" : "goatApps.frame.ended", { name })}</span>{" "}
-          <button type="button" className="goat-app-btn-secondary" onClick={() => forgetEndedAppPage(id)}>{t("goatApps.actions.close")}</button>
-        </div>
-      ) : null}
+      {notice}
       {changed ? (
         <div className="goat-app-inline-error" role="alert" data-goat-app-changed="">
           <span>{t("goatApps.frame.changed", { name })}</span>{" "}

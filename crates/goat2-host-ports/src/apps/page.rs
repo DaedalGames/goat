@@ -29,7 +29,7 @@ const OFFERS: usize = 2;
 /// A window ends the page of an archived thread after a minute, in which the archive can be undone. The host makes sure of it.
 const ARCHIVE_GRACE: Duration = Duration::from_secs(90);
 /// More pages than any window keeps.
-const MAX_PAGES: usize = 64;
+const MAX_PAGES: usize = 256;
 
 /// What an agent wants of the page of its thread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

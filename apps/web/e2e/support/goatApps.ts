@@ -67,6 +67,14 @@ export async function openTab(page: Page, app: App): Promise<Frame> {
   await page.locator('[data-sidebar-app="' + app.id + '"]').click();
   return ready(await frameOf(page, app), app);
 }
+/** Chooses a thread in the list, where those without news are in a section that starts folded. */
+export async function show(page: Page, title: string) {
+  const list = page.getByRole("region", { name: "Threads", exact: true });
+  const row = list.getByText(title, { exact: true }).first(), folded = list.getByRole("button", { name: /^Threads \d+$/, expanded: false });
+  await row.or(folded).first().waitFor();
+  if (!await row.isVisible()) await folded.click();
+  await row.click();
+}
 export async function ready(frame: Frame, app: App) {
   await frame.locator(app.id === CANVAS.id ? '[data-layer-id="demo-hero"]' : ".app").first().waitFor();
   return frame;
