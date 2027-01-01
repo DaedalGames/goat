@@ -32,10 +32,10 @@ pub(super) enum TabLane {
 impl TabLane {
     /// Each thread has a page of its own of an app, under the same id. Agents of two threads work in theirs at once.
     pub(super) fn in_thread(tab_id: &str, thread: &str) -> Self {
-        if tab_id.starts_with(app_pages::PREFIX) {
-            return Self::Other(format!("{thread}/{tab_id}"));
-        }
-        Self::of(tab_id)
+        app_pages::app_named(tab_id).map_or_else(
+            || Self::of(tab_id),
+            |app| Self::Other(format!("{thread}/{app}")),
+        )
     }
 
     pub(super) fn of(tab_id: &str) -> Self {

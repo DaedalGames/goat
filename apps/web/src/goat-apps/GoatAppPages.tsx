@@ -155,7 +155,7 @@ function useAppRender(page: AppPage) {
   const attachView = useStableCallback((slot: HTMLElement | null) => {
     const views = appViews(page);
     return slot && views && resolvedRenderSrc
-      ? attachAppPageView(views, slot, { page: id, app: app.manifest.id, name: app.manifest.name, thread: page.threadId === null ? null : page.place, url: resolvedRenderSrc, allowForms: app.permissions.network === true }, attachFrame)
+      ? attachAppPageView(views, slot, { page: id, app: app.manifest.id, name: app.manifest.name, thread: page.threadId === null ? null : page.place, url: resolvedRenderSrc, allowForms: app.permissions.network === true }, attachFrame, () => failed(t("goatApps.frame.stopped")))
       : undefined;
   });
 

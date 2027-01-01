@@ -21,6 +21,9 @@ export const FREE_FOR_MS = 1_000;
 const UNSEEN = { width: 1280, height: 800 };
 
 interface Page {
+  /** Its place among the pages, and the id of its contents. A window that is gone names neither. */
+  readonly key: string;
+  readonly contentsId: number;
   readonly request: AppPageRequest;
   readonly owner: WebContents;
   readonly view: WebContentsView;
@@ -192,9 +195,9 @@ export function createAppPageViews(deps: AppPageViewsDeps) {
   const end = (page: Page) => {
     hide(page);
     if (hasKeyboard(deps, page)) page.owner.focus();
-    pages.delete(keyOf(page.owner, page.request.page));
+    pages.delete(page.key);
     if (page.tabId !== null) void bindLatest(page.tabId);
-    byContents.delete(page.view.webContents.id);
+    byContents.delete(page.contentsId);
     const win = page.owner.isDestroyed() ? null : deps.windowOf(page.owner);
     win?.contentView.removeChildView(page.view);
     page.view.webContents.close();
@@ -214,15 +217,16 @@ export function createAppPageViews(deps: AppPageViewsDeps) {
   const open = async (owner: WebContents, request: AppPageRequest): Promise<boolean> => {
     const win = deps.windowOf(owner);
     if (!win || !isAppPageUrl(request.url)) return false;
-    const old = pages.get(keyOf(owner, request.page));
+    const key = keyOf(owner, request.page);
+    const old = pages.get(key);
     if (old) end(old);
     const view = deps.makeView({ webPreferences: { session, preload: deps.preload, sandbox: true, contextIsolation: true, nodeIntegration: false, nodeIntegrationInSubFrames: false, webSecurity: true, webviewTag: false, navigateOnDragDrop: false, focusOnNavigation: false, backgroundThrottling: false, spellcheck: false } });
     const contents = view.webContents;
     const url = appAddress(request.app);
     const mask = addressMask([shellOrigin + "/app-page", new URL(request.url).origin + "/"], url);
     const guest = appPageContents(contents, { owner, url, title: request.name, mask });
-    const page: Page = { request, owner, view, guest, shell: shellOrigin + "/app-page?" + randomBytes(16).toString("hex"), tabId: request.thread === null ? null : runtimeTabIdFor(request.thread, APP_TAB_PREFIX + request.app), shown: false, loaded: false, tabbedAt: 0, lease: undefined };
-    pages.set(keyOf(owner, request.page), page);
+    const page: Page = { key, contentsId: contents.id, request, owner, view, guest, shell: shellOrigin + "/app-page?" + randomBytes(16).toString("hex"), tabId: request.thread === null ? null : runtimeTabIdFor(request.thread, APP_TAB_PREFIX + request.app), shown: false, loaded: false, tabbedAt: 0, lease: undefined };
+    pages.set(key, page);
     byContents.set(contents.id, page);
     guardContents(contents, request.url);
     watchPerson(page);
@@ -239,7 +243,7 @@ export function createAppPageViews(deps: AppPageViewsDeps) {
     view.setBounds({ x: 0, y: 0, ...UNSEEN });
     win.contentView.addChildView(view);
     await contents.loadURL(page.shell).catch((error: unknown) => deps.log("app page did not load: " + String(error)));
-    const isOpen = () => pages.get(keyOf(owner, request.page)) === page;
+    const isOpen = () => pages.get(key) === page;
     page.loaded = true;
     if (isOpen() && page.tabId !== null) await bindLatest(page.tabId);
     return isOpen();

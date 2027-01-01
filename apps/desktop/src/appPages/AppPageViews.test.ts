@@ -200,6 +200,12 @@ describe("the pages of apps", () => {
     await new Promise(setImmediate);
     assert.equal(now.page.close.mock.callCount(), 2);
     assert.equal(bound(), 3);
+    // Electron answers nothing about a window that is gone, not even its id.
+    await now.open(now.owner);
+    now.owner.isDestroyed = () => true;
+    Object.defineProperty(now.owner, "id", { get: () => { throw new TypeError("Object has been destroyed"); } });
+    now.owner.emit("destroyed");
+    assert.equal(now.page.close.mock.callCount(), 3);
   });
 
   it("give the port of an app to GOAT's window only from the document around the app", async () => {

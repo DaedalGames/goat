@@ -45,6 +45,18 @@ it("watches its place no more when it ended while the page opened", async () => 
   expect(views.close).toHaveBeenCalledTimes(1);
 });
 
+it("says when main did not open the page, and when its process is gone", async () => {
+  const failed = vi.fn();
+  attachAppPageView({ ...views, open: async () => false } as unknown as AppPageViews, slot, PAGE, () => undefined, failed);
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(failed).toHaveBeenCalledTimes(1);
+  detach();
+  detach = attachAppPageView(views as unknown as AppPageViews, slot, PAGE, () => undefined, failed);
+  hears({ page: PAGE.page, type: "gone" } as Event);
+  expect(failed).toHaveBeenCalledTimes(2);
+});
+
 const lastSaid = () => views.place.mock.calls.at(-1)?.[0].free as boolean | undefined;
 
 it("is free only when the browser is certain that nothing lies over it", () => {

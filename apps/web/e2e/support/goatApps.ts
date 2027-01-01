@@ -108,15 +108,18 @@ export async function pageIn(page: Page, selector: string, state: "visible" | "a
 }
 /** The app in the view that the desktop app draws now. Main may have put it away for a moment. */
 async function inView(page: Page): Promise<Frame> {
+  const app = desktop;
+  if (!app) throw new Error("the desktop app has not started");
   let found: Frame | undefined;
   await expect.poll(async () => {
-    const urls = await desktop!.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().flatMap((win) => win.contentView.children)
+    const urls = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().flatMap((win) => win.contentView.children)
       .filter((view) => view.getVisible()).map((view) => (view as Electron.WebContentsView).webContents?.getURL()));
     const drawn = page.context().pages().filter((each) => each !== page && urls.includes(each.url()));
     found = (await appFrames(drawn))[0];
     return drawn.length === 1 && found !== undefined;
   }).toBe(true);
-  return found!;
+  if (!found) throw new Error("the app has no page of its own");
+  return found;
 }
 /** The pages of apps, on screen or not. */
 export async function appFrames(pages: readonly Page[]): Promise<Frame[]> {

@@ -60,7 +60,7 @@ test("agents work in the page of an app while the person types, and the person g
     const cell = async (thread: string, code: string) => (await rig.tell(thread, [cellCall(code)]))[0]!.text;
     /** As an agent that looks before it types: the editor opens a moment after the press, and a busy app takes longer. */
     const retype = async (thread: string, frame: Frame, from: RegExp, to: string) => {
-      await cell(thread, "await t.observe(); await t.click(" + await middle(frame, from) + ", { count: 2 });");
+      expect(await cell(thread, "await t.observe(); await t.click(" + await middle(frame, from) + ", { count: 2 });")).toMatch(/status\W+completed/);
       await expect(frame.locator("[data-layer-id][contenteditable]", { hasText: from })).toBeFocused();
       return cell(thread, 'await t.press("Ctrl+a"); await t.type("' + to + '"); await t.press("Enter");');
     };
@@ -97,10 +97,7 @@ test("agents work in the page of an app while the person types, and the person g
     while (typing) {
       const [first, second] = ["팀으로 시작 " + edits, "저장소 연결 " + edits];
       const answers = await Promise.all([retype(a, ofA!, left, first), retype(b, ofB!, right, second)]);
-      for (const answer of answers) {
-        expect(answer, "edit " + edits).toMatch(/status\W+completed/);
-        expect(answer, "neither waited for the other, each has a page of its own").toMatch(/laneMs\W+0\b/);
-      }
+      for (const answer of answers) expect(answer, "edit " + edits).toMatch(/status\W+completed/);
       for (const frame of [ofA!, ofB!]) for (const text of [first, second]) await expect(layer(frame, new RegExp("^" + text + "$")).last()).toBeAttached();
       [left, right] = [new RegExp("^" + first + "$"), new RegExp("^" + second + "$")];
       edits += 1;
@@ -111,8 +108,16 @@ test("agents work in the page of an app while the person types, and the person g
     expect(edits).toBeGreaterThan(1);
     for (const text of [left, right]) await expect(layer(mine!, text).last(), "and the third page has both").toBeAttached();
 
+    // While one agent is in the middle of a long batch, the other one does all of its work in the page of its own thread.
+    const long = await atWork(a, ofA!);
+    let isWorking = true;
+    const ended = long.answer.then((answer) => { isWorking = false; return answer; });
+    expect(await cell(b, "await t.observe(); await t.click({ x: 8, y: 320 });")).toMatch(/laneMs\W+0\b/);
+    expect(isWorking, "the first agent is still at work").toBe(true);
+    expect(await ended).toContain("went on");
+
     // An agent's Tab over the edge of the app leaves the keyboard where it is.
-    await cell(a, 'for (let n = 0; n < 40; n += 1) await t.press("Tab"); return 1;');
+    expect(await cell(a, 'for (let n = 0; n < 40; n += 1) await t.press("Tab"); return "all of them";')).toContain("all of them");
     expect(await keyboardAt(app)).toBe(page.url());
 
     // Two batches that an agent sends at once into its page go one after the other, letter for letter.
@@ -207,16 +212,18 @@ test("agents work in the page of an app while the person types, and the person g
       document.body.append(link);
     });
     const pressed = () => ofA!.evaluate(() => (window as unknown as { pressed?: number }).pressed ?? 0);
-    await cell(a, "await t.observe(); await t.click({ x: 120, y: 220 });");
+    await expect.poll(() => cell(a, 'return "let in";'), { intervals: [500] }).toContain("let in");
+    expect(await cell(a, "await t.observe(); await t.click({ x: 120, y: 220 });")).toMatch(/status\W+completed/);
     await expect.poll(pressed).toBe(1);
     await pressAt(app, view!.x + 120, view!.y + 220);
     await expect.poll(pressed).toBe(2);
+    expect(await tries(), "the sandbox of the app lets neither press start one").toEqual({ app: 0, plain: 0 });
     await app.evaluate(() => {
       const { sessions } = globalThis as unknown as { sessions: Record<"app" | "plain", Electron.Session> };
       for (const each of [sessions.app, sessions.plain]) each.downloadURL("data:text/plain,words");
     });
     await expect.poll(() => readdirSync(files)).toEqual(["plain.txt"]);
-    await expect.poll(tries, "the sandbox stops the first two, the session the third").toEqual({ app: 1, plain: 1 });
+    await expect.poll(tries, "the session stops the one that gets past it").toEqual({ app: 1, plain: 1 });
 
     // The switch of the app for agents ends a batch in the middle, and lets nobody in again.
     const switched = await atWork(b, ofB!);

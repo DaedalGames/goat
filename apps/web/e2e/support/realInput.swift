@@ -22,7 +22,9 @@ case "click" where words.count == 3:
   guard let x = Double(words[1]), let y = Double(words[2]) else { fail("click needs two numbers") }
   let at = CGPoint(x: x, y: y)
   for type in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
-    send(CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: at, mouseButton: .left))
+    let event = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: at, mouseButton: .left)
+    if type != .mouseMoved { event?.setIntegerValueField(.mouseEventClickState, value: 1) }
+    send(event)
     usleep(20_000)
   }
 case "key" where words.count >= 2:

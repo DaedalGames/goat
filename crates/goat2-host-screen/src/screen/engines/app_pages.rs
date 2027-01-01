@@ -9,7 +9,7 @@ use tokio::time::{Instant, timeout_at};
 use super::RoutingTabPort;
 
 /// How an agent names the page of an app, in its own thread: "app:goat-canvas".
-pub(crate) const PREFIX: &str = "app:";
+const PREFIX: &str = "app:";
 
 /// What an agent may do in the page of an app. Nothing here leaves the page, reads its requests or runs code in it. The
 /// desktop checks the same list (apps/desktop/src/appPages/appPageRelay.ts).
@@ -53,11 +53,16 @@ fn app_of(request: &ScreenTabRequest) -> Option<String> {
         ScreenTabRequest::SelectTab { tab_id, .. } => tab_id.as_ref()?.as_str(),
         _ => owned.as_ref()?.tab_id.as_str(),
     };
+    app_named(id)
+}
+
+/// The app that the id of a tab names, if it is the page of one.
+pub(crate) fn app_named(tab_id: &str) -> Option<String> {
     // The desktop names a tab by its place as well: [environment, thread, null, id].
-    let parts = serde_json::from_str::<[Option<String>; 4]>(id).ok();
+    let parts = serde_json::from_str::<[Option<String>; 4]>(tab_id).ok();
     let id = parts
         .and_then(|[.., id]| id)
-        .unwrap_or_else(|| id.to_owned());
+        .unwrap_or_else(|| tab_id.to_owned());
     id.strip_prefix(PREFIX).map(str::to_owned)
 }
 
@@ -77,7 +82,8 @@ impl RoutingTabPort {
             return Err(ScreenTabRefusalReason::UnsupportedOp);
         }
         let authorizer = self.app_pages.get().cloned();
-        let authorizer = authorizer.ok_or(ScreenTabRefusalReason::TabClosed)?;
+        let authorizer = authorizer
+            .ok_or_else(|| ScreenTabRefusalReason::Unknown("app_not_available".to_owned()))?;
         let asked = async {
             if matches!(request, ScreenTabRequest::ClaimExternalTab { .. }) {
                 authorizer.open(thread, &app_id).await?;

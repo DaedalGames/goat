@@ -2,18 +2,19 @@
 // Keys and presses that come from the system, as those of a person do, to the window in front. On Linux xdotool sends them
 // (an X server and a window manager have to run), on macOS realInput.swift, which needs the Accessibility permission.
 import { execFile, execFileSync } from "node:child_process";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 
-const run = promisify(execFile);
+const run = (program: string, args: string[]) => promisify(execFile)(program, args, { windowsHide: true });
 const onMac = process.platform === "darwin";
 let built: string | undefined;
 function macInput() {
   if (!built) {
-    const program = join(mkdtempSync(join(tmpdir(), "goat-real-input-")), "input");
-    execFileSync("swiftc", [join(import.meta.dirname, "realInput.swift"), "-o", program]);
+    const folder = mkdtempSync(join(tmpdir(), "goat-real-input-")), program = join(folder, "input");
+    process.once("exit", () => rmSync(folder, { recursive: true, force: true }));
+    execFileSync("swiftc", [join(import.meta.dirname, "realInput.swift"), "-o", program], { windowsHide: true });
     built = program;
   }
   return built;

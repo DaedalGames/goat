@@ -38,12 +38,16 @@ impl AppPages {
     }
 }
 
-/// The run that works in a thread now. One that is being stopped starts nothing more.
+/// The run that works in a thread now, if the batch that asks is its own. One that is being stopped, or whose thread is
+/// archived, starts nothing more.
 fn caller(host: &Host, thread: &ThreadId) -> Option<Caller> {
     let runtime = host.runtime_of(thread)?;
     let run_id = runtime.active_run.clone()?;
     let card = host.store().card(thread)?;
-    let goes_on = !runtime.stopping && runtime.fenced.is_none();
+    let goes_on = !runtime.stopping
+        && runtime.fenced.is_none()
+        && card.archived_at.is_none()
+        && crate::screen::claim_run::current().is_none_or(|run| run == run_id.as_str());
     (goes_on && card.active_run_id.as_ref() == Some(&run_id)).then(|| Caller {
         thread_id: thread.clone(),
         run_id,

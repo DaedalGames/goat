@@ -26,7 +26,7 @@ function frameOf(slot: HTMLElement) {
   return { frame: frame as unknown as HTMLIFrameElement, source };
 }
 
-export function attachAppPageView(views: AppPageViews, slot: HTMLElement, request: Request, attachFrame: (frame: HTMLIFrameElement) => (() => void) | undefined): () => void {
+export function attachAppPageView(views: AppPageViews, slot: HTMLElement, request: Request, attachFrame: (frame: HTMLIFrameElement) => (() => void) | undefined, failed: () => void = () => {}): () => void {
   const { page } = request;
   const { frame, source } = frameOf(slot);
   const detach = attachFrame(frame);
@@ -62,6 +62,7 @@ export function attachAppPageView(views: AppPageViews, slot: HTMLElement, reques
   };
   const stopEvents = views.onEvent((event) => {
     if (event.page !== page) return;
+    if (event.type === "gone") failed();
     if (event.type === "focus") activeBefore = document.activeElement;
     if (event.type === "load") frame.dispatchEvent(new Event("load"));
     if (event.type === "tabOut") {
@@ -91,8 +92,10 @@ export function attachAppPageView(views: AppPageViews, slot: HTMLElement, reques
   window.addEventListener("message", onPort);
   window.addEventListener("keydown", onKey, true);
   slot.addEventListener("focus", onFocus);
-  void views.open(request).then(() => {
-    if (!ended) seen.observe(slot);
+  void views.open(request).catch(() => false).then((isOpen) => {
+    if (ended) return;
+    if (isOpen) seen.observe(slot);
+    else failed();
   });
   return () => {
     ended = true;

@@ -6,7 +6,7 @@
 // (GOAT2_PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH).
 import { expect, type Frame, type Locator, type Page } from "@playwright/test";
 import type { AgentAnswer, AppsRig } from "./support/goatAppsHost.ts";
-import { type App, appFrames, CANVAS, canvasSaved, connectionOf, frameOf, frameSelector, goat, hub, install, localApp, openTab, person, ready, retype, said, shot, show, stored, storedKeys, test } from "./support/goatApps.ts";
+import { type App, appFrames, CANVAS, canvasSaved, connectionOf, frameOf, goat, hub, install, localApp, openTab, person, ready, retype, said, shot, show, stored, storedKeys, test } from "./support/goatApps.ts";
 
 test.describe("threads", () => {
   const DRAWING = "Drawing thread", OTHER = "Other thread";
@@ -110,7 +110,7 @@ test.describe("threads", () => {
       await page.getByRole("button", { name: "Threads" }).first().click();
       await show(page, DRAWING);
       expect(await pad.getByLabel("Draft").inputValue()).toBe("typed and never saved");
-      await expect(page.locator(frameSelector(PAD))).toBeVisible();
+      expect(await frameOf(page, PAD) === pad, "the same page is on screen").toBe(true);
     }
     // Nor does it end when the window loses its host, in order or not. The page works again by itself once the host is back.
     for (const end of ["SIGTERM", "SIGKILL"] as const) {
@@ -122,7 +122,7 @@ test.describe("threads", () => {
       const [said_] = await rig.tell(drawing, [{ path: "app.scratchpad.echo", args: { text: "after " + end } }]);
       expect(said_!.text, said(said_)).toContain("after " + end);
       expect(await pad.getByLabel("Draft").inputValue(), end).toBe("typed and never saved");
-      await expect(page.locator(frameSelector(PAD))).toBeVisible();
+      expect(await frameOf(page, PAD) === pad, "the same page is on screen").toBe(true);
     }
   });
 
