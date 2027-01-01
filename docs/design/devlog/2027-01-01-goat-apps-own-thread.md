@@ -78,10 +78,13 @@ browser tab gets its place on the page back and an app does not.
   is not an agent's. A key whose last write failed is not saved.
 - A call counts for 16 seconds at most. The host stops waiting after 15, and an app that never answers would otherwise
   keep its page out of all limits.
-- A lost connection to the host ends no page. Until this was corrected, the window emptied its list of apps whenever it
-  dropped the addresses of pictures, which it does when a connection closes, and every page seemed uninstalled. Only
-  another account empties the list now. In the hosted web, where the addresses go at sign-out too, apps are not offered.
-- No end is silent. The thread shows that GOAT closed the app, and whether something was not saved.
+- A page survives a lost connection when the same host comes back. Until this was corrected, the window emptied its list of
+  apps whenever it dropped the addresses of pictures, which it does when a connection closes, and every page seemed
+  uninstalled. Only another account empties the list now. In the hosted web, where the addresses go at sign-out too, apps
+  are not offered.
+- When the desktop app starts a new host, that host has a new token, the window is drawn again and every page loads again.
+  In a thread the panel then says when something was not saved. On the Apps page nothing says so.
+- In a thread no end is silent. The thread shows that GOAT closed the app, and whether something was not saved.
 
 ### How the host and the window talk
 
