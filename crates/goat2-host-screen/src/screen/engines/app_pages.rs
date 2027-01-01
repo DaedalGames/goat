@@ -9,7 +9,7 @@ use tokio::time::{Instant, timeout_at};
 use super::RoutingTabPort;
 
 /// How an agent names the page of an app, in its own thread: "app:goat-canvas".
-const PREFIX: &str = "app:";
+pub(crate) const PREFIX: &str = "app:";
 
 /// What an agent may do in the page of an app. Nothing here leaves the page, reads its requests or runs code in it. The
 /// desktop checks the same list (apps/desktop/src/appPages/appPageRelay.ts).

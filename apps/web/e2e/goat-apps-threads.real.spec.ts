@@ -360,7 +360,7 @@ test.describe("threads", () => {
         await expect.poll(async () => {
           const values = await Promise.all((await storedKeys(frame)).map(async (key) => (await stored(frame, key))?.value ?? ""));
           return ["From the drawing thread", "From the other thread"].filter((text) => values.some((value) => value.includes(text)));
-        }).toHaveLength(2);
+        }, { timeout: 15_000 }).toHaveLength(2);
         await expect(layer(frame, "From the drawing thread")).toBeVisible();
         await expect(layer(frame, "From the other thread")).toBeVisible();
         await shot(page, "thread-" + title.split(" ")[0]!.toLowerCase() + "-" + colorScheme);

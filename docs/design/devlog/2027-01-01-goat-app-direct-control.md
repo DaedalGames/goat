@@ -58,6 +58,77 @@ The first round at `119815d7c1a` found no P0 and one P1. All eleven findings are
 - Pages now end when GOAT's window loads again, crashes or closes. Apps with the network permission stay in iframes, as intended.
 - An agent's Tab counted as the person's when the person had the focus in the app. Main asks for the person's own Tab.
 
+## Checks on macOS, for whoever runs them
+
+NOT RUN. The keys and presses for macOS (`apps/web/e2e/support/realInput.swift`) were written on Linux and never compiled or used on a Mac.
+
+Use a Mac that nobody works on, never the owner's. The screen has to be unlocked, and nobody may touch the keyboard or the mouse
+meanwhile, because the tests send real keys to the window in front. The program that starts them (the terminal, or GOAT) needs the
+Accessibility permission, which a person gives in System Settings. Without it the tests stop and say so.
+
+### Build
+
+From the root of a checkout of `feat/perm-4b2-app-pages`:
+
+```sh
+scripts/disk-preflight.sh && pnpm install --frozen-lockfile
+cargo build --locked -p goat2-host -p goat2-acp-mcp-bridge -p goat2-pen-cli
+(cd apps/web && pnpm build) && (cd apps/desktop && pnpm build)
+```
+
+### Automatic cases
+
+In `apps/web`. Each case starts a desktop app and a host of its own in `~/.cache/goat2/scratch/goat-apps-e2e`.
+
+```sh
+# A. Agents and a person in one window
+GOAT2_E2E_DESKTOP=1 pnpm exec playwright test -c playwright.goat-apps-real.config.ts goat-apps-view --repeat-each 3
+# B. Two threads, with the views
+GOAT2_E2E_WINDOW=electron GOAT2_E2E_VIEWS=1 pnpm exec playwright test -c playwright.goat-apps-real.config.ts goat-apps-threads
+# C. The same with iframes, to compare
+GOAT2_E2E_WINDOW=electron pnpm exec playwright test -c playwright.goat-apps-real.config.ts goat-apps-threads
+```
+
+| Run | It proves |
+|---|---|
+| A | A person types in the message box while two agents edit one design, each in the page of its own thread. No key is lost, the keyboard stays with the message box, and neither agent waits for the other. |
+| A | A press or a key of the person in the app ends the agent's work there. So does the app's switch for agents. |
+| A | Whatever GOAT draws over the app hides it. The person's typing goes on behind a notice, and a dialog gets the keyboard. |
+| A | Two batches that one agent sends at once do not mix. A download of the app leaves no file, while the same one without the rules of app pages does. |
+| B | An app that grabs the focus all the time gets no key that was meant for GOAT. The keys go where the person pressed last, also with Tab. |
+| B | A page keeps its unsaved text when the person goes elsewhere and when the window loses its connection twice. |
+| B | Two threads and the person change one design at once, and all pages and the stored design have every change. |
+
+B sends its syllables to the page as an input method would, but not through the system. Real composition has to be tried by hand.
+
+### By hand
+
+```sh
+cd apps/desktop
+S=~/.cache/goat2/scratch/perm4-hand; rm -rf "$S"; mkdir -p "$S/.goat2-dev"
+env -i HOME="$HOME" USER="$USER" PATH="$PATH" TMPDIR="$TMPDIR" LANG="$LANG" GOAT2_DATA_DIR="$S/.goat2-dev" GOAT2_HOST_PORT=47391 \
+  GOAT2_SHELL_PROBE=0 GOAT2_APP_PAGE_VIEWS=1 pnpm exec electron .
+```
+
+The port has to be free. Continue without signing in, install GOAT Canvas under Apps, open a thread and show Canvas in its right panel.
+To be sure that the app has a view, open the command palette over it: the app turns into a still picture.
+
+| Try | Expected |
+|---|---|
+| Korean (2-Set), then Japanese (Hiragana). Double-click a text in Canvas, type 한글 입력 and にほんご with conversion, press Enter. Then the same in the message box, and change between the two in the middle of a syllable. | Each syllable once and in the right place. The candidate window is beside the text. |
+| Type Korean in the message box while an agent works in the app. | Nothing is lost, and no syllable is cut in two. |
+| With the focus in the app: Cmd+K, Cmd+B, Cmd+W, Cmd+Q, Cmd+plus, minus and zero, Cmd+C, V, X, A and Z. | GOAT's commands work as they do beside the app. Editing stays in the app. |
+| Tab and Shift+Tab through the whole window. | In, through and out of the app, in both directions. |
+| VoiceOver. Move into the app, read it, move out. Open the palette over it. | The app is reached by its name and read. The still picture is not. |
+| Resize the panel and the window, zoom GOAT in and out, enter and leave full screen. | The app stays inside its panel, without an edge beside it, and at GOAT's zoom. |
+| Two screens with different scale. Drag the window from one to the other, and leave it across both. | The app is sharp and in place. Presses land where they are made. |
+| Light and dark, changed while the app is open. | GOAT and the app change, without a flash of the other one. |
+| Minimize, hide with Cmd+H, and put the Mac to sleep for a minute, each with text in the app that is not saved. | The text is still there, and the app answers. |
+| Menus, toasts, the find bar, a question and an approval card of GOAT over the app. | GOAT is always on top and can be pressed. |
+
+Write down the Mac, the version of macOS, the head of the branch, and a screenshot of whatever is not as expected. Afterwards quit the
+app and delete the scratch folder.
+
 ## Still to do
 
 Merge #8267 and the pointer fix for #8237 when they are on goat2, and repeat the runs above.

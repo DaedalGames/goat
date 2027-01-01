@@ -1,15 +1,15 @@
 // discipline-allow: test-no-duplicate-sibling-file goat-apps.real.spec.ts runs in Chromium, and what this covers exists only in Electron
 // discipline-allow: test-bloat-ratio It drives apps/desktop/src/appPages, crates/goat2-host and apps/web together.
 // Agents in the page of an app beside a person who types, in the real window of the desktop app. The person's keys come from
-// xdotool, because Playwright gives a page no real focus. Needs an X server, a window manager and GOAT2_E2E_DESKTOP=1.
-import { execFile } from "node:child_process";
+// the system (support/realInput.ts), because Playwright gives a page no real focus. Needs GOAT2_E2E_DESKTOP=1.
 import { randomUUID } from "node:crypto";
-import { promisify } from "node:util";
+import { mkdirSync, readdirSync } from "node:fs";
+import { join } from "node:path";
 import { expect, test, type ElectronApplication, type Frame, type Page } from "@playwright/test";
 import { AppsRig } from "./support/goatAppsHost.ts";
 import { CANVAS, canvasSaved, hub } from "./support/goatApps.ts";
+import { clickAt, typeText } from "./support/realInput.ts";
 
-const xdotool = (...args: string[]) => promisify(execFile)("xdotool", args);
 
 /** The pages of the app, without GOAT's own document around each. */
 async function pagesOf(app: ElectronApplication, count: number): Promise<Frame[]> {
@@ -30,14 +30,20 @@ async function middle(frame: Frame, text: RegExp) {
   const box = (await layer(frame, text).last().boundingBox())!;
   return JSON.stringify({ x: Math.round(box.x + box.width / 2), y: Math.round(box.y + box.height / 2) });
 }
+/** Canvas fits its view some time after it opened, which moves everything. */
+const still = (frame: Frame, text: RegExp) => expect(async () => {
+  const before = await middle(frame, text);
+  await frame.page().waitForTimeout(1_500);
+  expect(await middle(frame, text)).toBe(before);
+}).toPass();
 const pressAt = async (app: ElectronApplication, x: number, y: number) => {
   const at = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((win) => win.isVisible())!.getContentBounds());
-  await xdotool("mousemove", String(Math.round(at.x + x)), String(Math.round(at.y + y)), "click", "1");
+  await clickAt(at.x + x, at.y + y);
 };
 
 test("agents work in the page of an app while the person types, and the person goes first @desktop", async ({}) => {
   const rig = new AppsRig("view");
-  const page = await rig.startDesktop({ GOAT2_APP_PAGE_VIEWS: "1", DISPLAY: process.env.DISPLAY! });
+  const page = await rig.startDesktop({ GOAT2_APP_PAGE_VIEWS: "1", ...(process.env.DISPLAY && { DISPLAY: process.env.DISPLAY }) });
   const app = rig.desktop!;
   try {
     await page.getByRole("button", { name: /Continue without signing in|로그인 없이/ }).click();
@@ -50,7 +56,8 @@ test("agents work in the page of an app while the person types, and the person g
     const agentWithPage = async (title: string) => (await rig.agent([{ path: "goat_apps.open", args: { appId: CANVAS.id, clientRequestId: randomUUID() } }], { title, runtimeMode: "full-access" })).threadId;
     const a = await agentWithPage("Agent A"), b = await agentWithPage("Agent B");
     const [, ofA, ofB] = await pagesOf(app, 3);
-    const cell = async (thread: string, code: string) => (await rig.tell(thread, [{ path: "screen.run", args: { code: 'const t = await screen.openTab({ app: "' + CANVAS.id + '" });\n' + code } }]))[0]!.text;
+    const cellCall = (code: string) => ({ path: "screen.run", args: { code: 'const t = await screen.openTab({ app: "' + CANVAS.id + '" });\n' + code } });
+    const cell = async (thread: string, code: string) => (await rig.tell(thread, [cellCall(code)]))[0]!.text;
     /** As an agent that looks before it types: the editor opens a moment after the press, and a busy app takes longer. */
     const retype = async (thread: string, frame: Frame, from: RegExp, to: string) => {
       await cell(thread, "await t.observe(); await t.click(" + await middle(frame, from) + ", { count: 2 });");
@@ -80,16 +87,20 @@ test("agents work in the page of an app while the person types, and the person g
     await pressAt(app, box.x + 40, box.y + box.height / 2);
     await expect.poll(() => keyboardAt(app)).toBe(page.url());
 
+    await Promise.all([still(ofA!, /^Choose Team$/), still(ofB!, /^Connect a repository$/)]);
     const words = Array.from({ length: 90 }, (_, n) => "w" + n + "qz").join(" ");
     let typing = true;
-    const person = xdotool("type", "--delay", "28", words).finally(() => { typing = false; });
+    const person = typeText(words, 28).finally(() => { typing = false; });
     const keyboard = new Set<string>();
     const watch = (async () => { while (typing) keyboard.add(await keyboardAt(app)); })();
     let left = /^Choose Team$/, right = /^Connect a repository$/, edits = 0;
     while (typing) {
       const [first, second] = ["팀으로 시작 " + edits, "저장소 연결 " + edits];
       const answers = await Promise.all([retype(a, ofA!, left, first), retype(b, ofB!, right, second)]);
-      for (const answer of answers) expect(answer, "edit " + edits).toMatch(/status\W+completed/);
+      for (const answer of answers) {
+        expect(answer, "edit " + edits).toMatch(/status\W+completed/);
+        expect(answer, "neither waited for the other, each has a page of its own").toMatch(/laneMs\W+0\b/);
+      }
       for (const frame of [ofA!, ofB!]) for (const text of [first, second]) await expect(layer(frame, new RegExp("^" + text + "$")).last()).toBeAttached();
       [left, right] = [new RegExp("^" + first + "$"), new RegExp("^" + second + "$")];
       edits += 1;
@@ -103,6 +114,21 @@ test("agents work in the page of an app while the person types, and the person g
     // An agent's Tab over the edge of the app leaves the keyboard where it is.
     await cell(a, 'for (let n = 0; n < 40; n += 1) await t.press("Tab"); return 1;');
     expect(await keyboardAt(app)).toBe(page.url());
+
+    // Two batches that an agent sends at once into its page go one after the other, letter for letter.
+    await ofB!.evaluate(() => {
+      for (const [n, id] of ["first", "second"].entries()) {
+        const field = document.createElement("input");
+        field.id = id;
+        field.style.cssText = "position:fixed;left:40px;width:300px;height:40px;z-index:99999;top:" + (100 + n * 60) + "px";
+        document.body.append(field);
+      }
+    });
+    const spell = (y: number, word: string) => cellCall("await t.observe(); await t.click({ x: 120, y: " + y + ' }); for (const c of "' + word + '") await t.type(c);');
+    await rig.tell(b, [spell(120, "가나다라마바사"), { ...spell(180, "abcdefg"), beside: true }]);
+    await expect(ofB!.locator("#first")).toHaveValue("가나다라마바사");
+    await expect(ofB!.locator("#second")).toHaveValue("abcdefg");
+    await ofB!.evaluate(() => { for (const id of ["first", "second"]) document.getElementById(id)!.remove(); });
 
     // Nothing that leaves the page.
     for (const code of ['await t.navigate("https://example.com")', "await t.reload()", 'await t.evaluate("1")', "await t.close()"]) expect(await cell(a, code), code).toContain("unsupported_op");
@@ -135,7 +161,7 @@ test("agents work in the page of an app while the person types, and the person g
     await intoField();
     await expect.poll(() => cell(a, 'return "let in";'), { intervals: [500] }).toContain("let in");
     const overtaken = await atWork(a, ofA!);
-    await xdotool("type", "--delay", "28", "the person goes on");
+    await typeText("the person goes on", 28);
     expect(await overtaken.answer).toContain("user_in_control");
     await expect(field).toHaveValue("the person goes on");
 
@@ -147,7 +173,7 @@ test("agents work in the page of an app while the person types, and the person g
       document.body.append(notice);
     });
     await expect.poll(async () => (await drawn(app)).length).toBe(0);
-    await xdotool("type", "--delay", "28", " behind a notice");
+    await typeText(" behind a notice", 28);
     await expect(field).toHaveValue("the person goes on behind a notice");
     await page.evaluate(() => document.getElementById("notice-of-goat")!.remove());
     await expect.poll(async () => (await drawn(app)).length).toBe(1);
@@ -158,15 +184,50 @@ test("agents work in the page of an app while the person types, and the person g
     await page.keyboard.press("Escape");
     await expect.poll(async () => (await drawn(app)).length).toBe(1);
 
+    // No file of the app reaches the disk, whoever presses and also when something gets past its sandbox. Every session here
+    // would write what it is given, and a session without the rules of app pages does.
+    const files = join(rig.dir, "downloads");
+    mkdirSync(files);
+    await app.evaluate(({ BrowserWindow, session }, folder) => {
+      const ofApp = (BrowserWindow.getAllWindows().flatMap((win) => win.contentView.children).find((view) => view.getVisible()) as Electron.WebContentsView).webContents.session;
+      const tries = { app: 0, plain: 0 };
+      for (const [name, each] of [["app", ofApp], ["plain", session.fromPartition("plain")]] as const) {
+        each.on("will-download", (_event, item) => { tries[name] += 1; item.setSavePath(folder + "/" + name + ".txt"); });
+      }
+      Object.assign(globalThis, { tries, sessions: { app: ofApp, plain: session.fromPartition("plain") } });
+    }, files);
+    const tries = () => app.evaluate(() => (globalThis as unknown as { tries: { app: number; plain: number } }).tries);
+    await ofA!.evaluate(() => {
+      const link = document.createElement("a");
+      link.textContent = "save";
+      link.download = "of-the-app.txt";
+      link.href = URL.createObjectURL(new Blob(["words"]));
+      link.style.cssText = "position:fixed;left:40px;top:200px;width:300px;height:40px;z-index:99999;background:#fff";
+      link.addEventListener("click", () => { (window as unknown as { pressed: number }).pressed = ((window as unknown as { pressed?: number }).pressed ?? 0) + 1; });
+      document.body.append(link);
+    });
+    const pressed = () => ofA!.evaluate(() => (window as unknown as { pressed?: number }).pressed ?? 0);
+    await cell(a, "await t.observe(); await t.click({ x: 120, y: 220 });");
+    await expect.poll(pressed).toBe(1);
+    await pressAt(app, view!.x + 120, view!.y + 220);
+    await expect.poll(pressed).toBe(2);
+    await app.evaluate(() => {
+      const { sessions } = globalThis as unknown as { sessions: Record<"app" | "plain", Electron.Session> };
+      for (const each of [sessions.app, sessions.plain]) each.downloadURL("data:text/plain,words");
+    });
+    await expect.poll(() => readdirSync(files)).toEqual(["plain.txt"]);
+    await expect.poll(tries, "the sandbox stops the first two, the session the third").toEqual({ app: 1, plain: 1 });
+    await page.waitForTimeout(1_000);
+    expect(readdirSync(files)).toEqual(["plain.txt"]);
+
     // The switch of the app for agents ends a batch in the middle, and lets nobody in again.
     const switched = await atWork(b, ofB!);
-await rig.rpc("set_permissions", { appId: CANVAS.id, permissions: { localAgent: false, bots: false } });
+    await rig.rpc("set_permissions", { appId: CANVAS.id, permissions: { localAgent: false, bots: false } });
     expect(await switched.answer).toContain("app_not_available");
     expect(await cell(b, "return 1;")).toContain("app_not_available");
   } finally {
-    rig.ws.close();
-    // A window that is asked to close waits for the person while an agent is still at work.
-    await app.evaluate(({ app }) => app.exit(0)).catch(() => undefined);
-    rig.killDesktopHost();
+    // A window that is asked to close waits for the person while an agent is still at work, as after a failure.
+    await app.evaluate(({ app }) => { setTimeout(() => app.exit(0), 10_000); }).catch(() => undefined);
+    await rig.stop();
   }
 });

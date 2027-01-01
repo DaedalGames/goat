@@ -1,0 +1,33 @@
+// Keys and presses that come from the system, as those of a person do, to the window in front. On Linux xdotool sends them
+// (an X server and a window manager have to run), on macOS realInput.swift, which needs the Accessibility permission.
+import { execFile, execFileSync } from "node:child_process";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
+
+const run = promisify(execFile);
+const onMac = process.platform === "darwin";
+let built: string | undefined;
+function macInput() {
+  if (!built) {
+    const program = join(mkdtempSync(join(tmpdir(), "goat-real-input-")), "input");
+    execFileSync("swiftc", [join(import.meta.dirname, "realInput.swift"), "-o", program]);
+    built = program;
+  }
+  return built;
+}
+
+/** In the coordinates of the screen. */
+export async function clickAt(x: number, y: number) {
+  const at = [String(Math.round(x)), String(Math.round(y))];
+  await (onMac ? run(macInput(), ["click", ...at]) : run("xdotool", ["mousemove", ...at, "click", "1"]));
+}
+/** One of Playwright's names, such as ControlOrMeta+a, Shift+Tab or Escape. */
+export async function pressKey(name: string) {
+  const parts = name.split("+");
+  await (onMac ? run(macInput(), ["key", ...parts]) : run("xdotool", ["key", parts.map((part) => ({ ControlOrMeta: "ctrl", Shift: "shift" })[part] ?? part).join("+")]));
+}
+export async function typeText(text: string, delayMs: number) {
+  await (onMac ? run(macInput(), ["type", String(delayMs), text]) : run("xdotool", ["type", "--delay", String(delayMs), text]));
+}
